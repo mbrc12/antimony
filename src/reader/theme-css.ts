@@ -64,6 +64,8 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     overflow: hidden;
     background: var(--page-bg);
     -webkit-tap-highlight-color: transparent;
+    /* Theme switches ease instead of flashing one frame. */
+    transition: background-color 180ms ease;
   }
   /* Shrink the pagination viewport so every column has the same gutters. */
   body {
@@ -89,6 +91,7 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     text-align: var(--text-align);
     -webkit-hyphens: var(--hyphens);
     hyphens: var(--hyphens);
+    transition: color 180ms ease;
   }
   #reader-content > * {
     padding-left: var(--page-pad-x);
@@ -110,6 +113,14 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   }
   html[data-reading-mode="continuous"] #reader-content {
     column-width: auto;
+  }
+  /* Continuous scroll renders a tall page; cull blocks far offscreen so the
+     compositor stops paying for them. contain-intrinsic-size: auto keeps
+     each block's last rendered height once it has been seen, so the scroll
+     position stays stable. Unsupported engines ignore both lines. */
+  html[data-reading-mode="continuous"] #reader-content section > * {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 300px;
   }
 
   /* ── placeholder element styles — every value user-directed ── */

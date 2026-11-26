@@ -1,8 +1,7 @@
 import { forwardRef, useCallback, useRef, useState, type ComponentRef } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
-import Svg, { Text as SvgText } from 'react-native-svg';
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
@@ -118,7 +117,13 @@ function SettingsControls({ value, onChange }: SettingsProps) {
         </>
       )}
       <TextSize value={value.fontSize} theme={theme} onChange={(fontSize) => onChange({ fontSize })} />
-      <ThemeGrid value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} />
+      <SettingsDropdown
+        label="Page theme"
+        value={value.theme}
+        options={THEME_IDS.map((id) => ({ value: id, label: pageThemes[id].label }))}
+        theme={theme}
+        onChange={(newTheme) => onChange({ theme: newTheme })}
+      />
       <FontDropdown value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} fontError={fontError} />
       <SteppedSlider
         label="Line spacing"
@@ -229,60 +234,9 @@ function TextSize({ value, theme, onChange }: { value: number; theme: PageTheme;
   );
 }
 
-type FontPreviewProps = SettingsProps & { theme: PageTheme; fontsReady: boolean };
-
-function ThemeGrid({ value, theme, onChange, fontsReady }: FontPreviewProps) {
-  const systemFont = readerFonts.find((font) => font.id === value.font)?.systemFamily;
-  const previewFamily = fontsReady ? fontFamily(value.font) : systemFont;
-  return (
-    <View style={styles.section}>
-      <Text style={{ color: theme.ink }}>Page theme</Text>
-      <View style={styles.grid}>
-        {THEME_IDS.map((id) => {
-          const preview = pageThemes[id];
-          const selected = id === value.theme;
-          return (
-            <Pressable
-              key={id}
-              accessibilityRole="button"
-              accessibilityLabel={preview.label}
-              accessibilityState={{ selected }}
-              onPress={() => onChange({ theme: id })}
-              style={({ pressed }) => [styles.swatch, {
-                backgroundColor: pressed ? preview.pressed : preview.background,
-                borderColor: selected ? readerAccent : theme.border,
-              }]}
-            >
-              <ThemeSample color={preview.ink} fontFamily={previewFamily} />
-            </Pressable>
-          );
-        })}
-      </View>
-    </View>
-  );
-}
-
-function ThemeSample({ color, fontFamily }: { color: string; fontFamily?: string }) {
-  const size = controls.themePreviewFontSize;
-  return (
-    <Svg width="100%" height="100%" pointerEvents="none">
-      {/* The baseline sits below center so the visible letters are centered. */}
-      <SvgText
-        x="50%"
-        y="50%"
-        dy={size * 0.34}
-        textAnchor="middle"
-        fontSize={size}
-        fontFamily={fontFamily}
-        fill={color}
-      >
-        Aa
-      </SvgText>
-    </Svg>
-  );
-}
-
-function FontDropdown({ value, theme, onChange, fontsReady, fontError }: FontPreviewProps & {
+function FontDropdown({ value, theme, onChange, fontsReady, fontError }: SettingsProps & {
+  theme: PageTheme;
+  fontsReady: boolean;
   fontError: Error | null;
 }) {
   const insets = useSafeAreaInsets();
@@ -386,12 +340,9 @@ const styles = StyleSheet.create({
   },
   content: { paddingHorizontal: 16, gap: 16 },
   title: { fontSize: 18, fontWeight: '600' },
-  section: { gap: 8 },
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   stepper: { flexDirection: 'row', alignItems: 'center' },
   sizeValue: { minWidth: 26, textAlign: 'center', fontVariant: ['tabular-nums'] },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
-  swatch: { width: '22%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 10, borderWidth: 2 },
   fontPicker: { flexShrink: 1 },
   fontStatus: { paddingHorizontal: 8, paddingVertical: 6 },
   fontRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 8, borderRadius: 8 },

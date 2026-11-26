@@ -193,7 +193,7 @@
     "lineHeight": 1.6,
     "lineHeightSteps": [1.2, 1.4, 1.6, 1.8, 2],
     "margin": 18,
-    "marginSteps": [8, 12, 18, 24, 32],
+    "marginSteps": [8, 12, 18, 24, 32, 40, 48],
     "pagePaddingTop": 12,
     "pagePaddingBottom": 16,
     "indentParagraphs": false,
@@ -213,7 +213,6 @@
   "readerControls": {
     "drawerHeight": "45%",
     "drawerCornerRadius": 24,
-    "themePreviewFontSize": 22,
     "fontMenuMinWidth": 224,
     "fontMenuMaxHeight": 264,
     "iconButton": { "targetSize": 44, "iconSize": 21, "cornerRadius": 12 },

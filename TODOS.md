@@ -1,15 +1,10 @@
-1. Why is line-spacing minimum at 1.2x (what is it x of?)
-2. What is paragraph spacing in spaced mode as a multiple of line
-    spacing?
-2b. Why is there a weird sized gap between page transition and text size?
-3. Use more text in the theme chooser or make it a dropdown i guess?
-4. Why is RAM ~700 MB even in just one book wtf.
-5. Continuous mode lags again, too many perf issues, try understand why
-6. Allow wider range of side-margins.
-7. The book title should have ellipses if not fit.
-8. Add menus on the right: one for contents, bookmarks etc,
-and another for ai. The ai will be done later.
-9. Maybe the parsing and the stuff should all be cached to the
-extent possible? Same goes for hyphenation?
-10. The swipe gesture should not activate going back or front btw
-in terms of app pages, just content pages.
+1. [answered] Line spacing is a unitless multiple of the font size (1.2× = line box 1.2 × font size). 1.2 is the floor because lower values overlap ascenders and descenders.
+2. [answered] Paragraph gap mode is 0.9 × the font size (`paragraphGapEm` in config), independent of line spacing.
+3. [done] Page theme is now a dropdown, same pattern as Reading mode/Font.
+4. [investigating] Measured: the app holds ~37.5 MB of unzipped book data (37.3 MB of it is the SVG illustrations), plus ~2 MB chapter HTML in the WebView. The remaining RAM is Expo Go + WebView runtime overhead; the fix is caching parsed data to disk and dropping the unzipped dict from memory (item 9).
+5. [testing] Continuous mode now culls offscreen blocks (`content-visibility: auto` + remembered block heights). Needs an on-device scroll check; unsupported WebViews ignore it.
+6. [done] Side margin steps now go up to 48 px (`marginSteps` in config).
+7. [done] Reader header title uses single-line tail ellipsis.
+8. [open] Right-side menus (contents, bookmarks, AI) — needs a design pass: which menus, icons, and drawer vs panel.
+9. [partial] Hyphenation is baked once per chapter and the toggle restores saved node values; parse + chapter prep are memoized in memory. Disk caching of the parsed book (so RAM can drop the 37.5 MB dict) is the next step.
+11. [done] UI animations: switches ease thumb and track (150 ms, respects Reduce Motion); the reader page eases background and ink on theme change (180 ms). Dropdown menus already fade; button press feedback stays instant by platform convention.

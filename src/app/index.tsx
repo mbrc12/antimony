@@ -190,6 +190,7 @@ function ReaderHeader({
         {/* middle text */}
         <Text
           numberOfLines={1}
+          ellipsizeMode="tail"
           className="flex-1 text-center text-base"
           style={{ color: pageTheme.ink }}
         >
