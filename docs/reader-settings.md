@@ -17,4 +17,6 @@
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
   - Page turn: Fast fade blends the outgoing page into the incoming page without a blank frame. Instant skips the animation. Reduce Motion and older WebViews also use Instant.
 - Changing between continuous and paginated reading keeps the nearest visible text when possible. Both modes currently read the sample chapter.
-- Chapter images are embedded as data URLs so WebView loading does not rely on local-file URL access. Paginated mode caps image height to the usable page and keeps figures together where possible.
+- Chapter images are embedded as data URLs so WebView loading does not rely on local-file URL access. Paginated mode caps image height to the usable page and keeps figures together where possible. The default width cap is element-level, so a book's own figure rules (half-page plates, full-width scans) override it.
+- The book's own stylesheets are kept and layered under the reader's. Anything the reader does not define comes from the book: small-caps centered chapter headers, verse line indentation, `b`/`strong` styling, and so on. Image filters are the exception — the Tint images switch is the only inversion, because book dark-mode rules would otherwise follow the system setting instead of the page theme.
+- Book CSS is adapted for the WebView's HTML parser: `@charset`/`@namespace` headers are dropped and `epub|type` namespace selectors are rewritten to the literal escaped `epub:type` form, which is how the attribute appears outside XML parsing.

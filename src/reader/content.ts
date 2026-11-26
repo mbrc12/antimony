@@ -1,9 +1,10 @@
 /**
  * Chapter HTML preparation — pure TS, no React Native imports.
  *
- * Takes one spine item's XHTML from the unzipped book and returns clean
- * body HTML for the reader WebView:
- *   - strips the book's stylesheets (the reader owns all typography)
+ * Takes one spine item's XHTML from the unzipped book and returns body HTML
+ * for the reader WebView:
+ *   - inlines the book's own stylesheets (the reader's CSS overrides them
+ *     where it defines values, so unstyled details survive from the book)
  *   - embeds referenced image bytes as data URLs so WebView loading does not
  *     depend on local-file URL access or a baseUrl
  */
@@ -39,11 +40,34 @@ export function chapterBody(input: ChapterBodyInput): ChapterBody {
 
   const bodyMatch = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html);
   if (!bodyMatch) throw new Error(`no <body> in ${item.path}`);
+  const headHtml = html.slice(0, bodyMatch.index);
   let body = bodyMatch[1];
 
-  // book styles out — the reader injects its own CSS
+  // The book's stylesheets stay in play: head <link>s are resolved from the
+  // zip and inlined, head <style>s are kept, and body <style>s stay in place.
+  // The reader's own sheet (in <head>) loses ties on order but wins on
+  // specificity (#reader-content), so everything the reader does not define
+  // renders as the publisher intended.
+  const bookStyles: string[] = [];
+  for (const tag of headHtml.matchAll(/<link\b[^>]*>/gi)) {
+    if (!/rel\s*=\s*["']?stylesheet/i.test(tag[0])) continue;
+    const href = /href\s*=\s*["']([^"']+)["']/i.exec(tag[0])?.[1];
+    if (!href) continue;
+    try {
+      const bytes = files[resolvePath(itemDir, href)];
+      if (bytes) bookStyles.push(inlineBookCss(new TextDecoder().decode(bytes)));
+    } catch {
+      // stylesheet missing from the zip — skip it
+    }
+  }
+  for (const block of headHtml.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    bookStyles.push(inlineBookCss(block[1]));
+  }
+  const bookCss = bookStyles.map((css) => `<style>${css}</style>`).join('');
+
+  // A <link> inside the body would still try to load a relative URL and
+  // fail; drop the tag (its bytes are already inlined above).
   body = body.replace(/<link\b[^>]*>/gi, '');
-  body = body.replace(/<style\b[\s\S]*?<\/style>/gi, '');
 
   // Inline image bytes: WebViews can reject relative/file:// URLs even when
   // the same cache path works in the native image component. Reuse the encoded
@@ -61,11 +85,24 @@ export function chapterBody(input: ChapterBodyInput): ChapterBody {
     },
   );
 
-  return { bodyHtml: body, path: item.path };
+  return { bodyHtml: bookCss + body, path: item.path };
 }
 
 function dirOf(path: string): string {
   return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+}
+
+/**
+ * Adapt a book stylesheet to the reader's HTML context. The WebView parses
+ * the chapter as HTML, not XML: attributes keep their literal "epub:type"
+ * name instead of entering the EPUB namespace, so `epub|type` selectors
+ * never match and `@charset`/`@namespace` headers are dead syntax.
+ */
+function inlineBookCss(css: string): string {
+  return css
+    .replace(/@charset[^;]*;/gi, '')
+    .replace(/@namespace[^;]*;/gi, '')
+    .replace(/epub\|/g, 'epub\\:');
 }
 
 /**

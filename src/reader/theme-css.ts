@@ -83,6 +83,12 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     font-family: var(--font-family);
     font-size: var(--font-px);
     line-height: var(--line-height);
+    /* Alignment and hyphenation ride inheritance: a book rule on any
+       element (centered heading, poem, epigraph) always beats them, with
+       no per-vocabulary exclusion list. */
+    text-align: var(--text-align);
+    -webkit-hyphens: var(--hyphens);
+    hyphens: var(--hyphens);
   }
   #reader-content > * {
     padding-left: var(--page-pad-x);
@@ -107,44 +113,54 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   }
 
   /* ── placeholder element styles — every value user-directed ── */
-  #reader-content p {
+  #reader-content p:not(hgroup *, [epub\\:type~="z3998:poem"] *, [epub\\:type~="z3998:song"] *, [epub\\:type~="z3998:verse"] *) {
     margin: 0 0 ${config.reader.paragraphGapEm}em;
-    text-align: var(--text-align);
-    -webkit-hyphens: var(--hyphens);
-    hyphens: var(--hyphens);
   }
-  #reader-content p:not([epub\\:type]):not(hgroup *, figure *, [epub\\:type~="z3998:poem"] *) {
+  #reader-content p:not([epub\\:type]):not(hgroup *, header *, figure *, [epub\\:type~="z3998:poem"] *):not(hgroup + p, h1 + p, h2 + p, h3 + p, h4 + p, h5 + p, h6 + p, header + p, hr + p) {
     margin-block-end: var(--paragraph-gap);
     text-indent: var(--paragraph-indent);
   }
-  #reader-content h1, #reader-content h2, #reader-content h3 {
+  /* Headings inside an hgroup are the book's centered title block: the
+     book's spacing and sizing apply there, ours applies to standalone
+     headings only. */
+  #reader-content :is(h1, h2, h3):not(hgroup *) {
     margin: 1.4em 0 0.7em;
     line-height: 1.25;
   }
-  #reader-content h2 { font-size: 1.3em; }
-  #reader-content blockquote {
-    margin: 1em 0;
-    padding-left: 1em;
-  }
+  #reader-content h2:not(hgroup *) { font-size: 1.3em; }
+  /* Element-level defaults: a book's own blockquote and figure insets win. */
+  blockquote { margin: 1em 0; padding-left: 1em; }
   #reader-content img, #reader-content figure img {
     display: block;
     width: auto;
     height: auto;
-    max-width: 100%;
     max-height: calc(100vh - ${config.reader.pagePaddingTop + config.reader.pagePaddingBottom}px - 4em);
     object-fit: contain;
     break-inside: avoid;
     margin: 1em auto;
   }
-  #reader-content figure { margin: 1em 0; break-inside: avoid; }
+  #reader-content figure { break-inside: avoid; }
   #reader-content figure img { margin-block: 0; }
+  /* Default width cap only. Kept element-level so a book's own figure
+     rules (half-page plates, full-width scans) override it. */
+  img { max-width: 100%; }
+  figure { margin: 1em 0; }
   #reader-content a {
     color: var(--link);
     -webkit-tap-highlight-color: var(--pressed);
   }
-  #reader-content hr { border: none; border-top: 1px solid var(--ink-dimmed); margin: 1.5em 0; }
-  #reader-content em { font-style: italic; }
+  #reader-content hr { border: none; border-top: 1px solid var(--ink-dimmed); }
+  /* Element-level so a book's centered scene breaks (margin: auto) win. */
+  hr { margin: 1.5em 0; }
   #reader-content ::selection { background: var(--selection); }
+  /* Image filters are reader-owned. Books invert images under a
+     prefers-color-scheme media query, which follows the system setting
+     rather than the selected page theme; neutralize it so the Tint images
+     switch is the only inversion mechanism. */
+  #reader-content :is(img, svg) {
+    filter: none;
+    background: none;
+  }
   html[data-tint-images="true"] #reader-content :is(img, svg) {
     filter: url(#reader-image-tint);
   }
