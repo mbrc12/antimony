@@ -26,8 +26,9 @@
  *   ReaderHeader()   — header band  ← design here
  *   ReaderFooter()   — footer band ← design here
  */
-import { useMemo, useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { StyleSheet, Text, View, useWindowDimensions, Linking } from 'react-native';
+import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -38,7 +39,8 @@ import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
-import { chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
+import { bodyMatterIndex, chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
+import { resolvePath } from '@/epub/parse';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
 import type { ReadingProgress } from '@/reader/reading-runtime';
@@ -151,7 +153,8 @@ function ReaderScreen({
   meta: BookMeta;
   files: Record<string, Uint8Array>;
   texts: Map<number, string>;
-  initial: { index: number; body: string };
+  /** opening chapter, already prepared; absent when state predates it */
+  initial?: { index: number; body: string };
   readImage: ReadEntry;
   cover: Parameters<typeof BookCover>[0]['cover'];
 }) {
@@ -159,9 +162,14 @@ function ReaderScreen({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [progress, setProgress] = useState<ReadingProgress | null>(null);
   const [preferences, setPreferences] = useState(defaultReaderPreferences);
-  const [chapterIndex, setChapterIndex] = useState(() => initial.index);
+  const [chapterIndex, setChapterIndex] = useState(
+    () => initial?.index ?? bodyMatterIndex(meta),
+  );
   // 'end' when the reader arrives from the next chapter (backwards)
   const [startAt, setStartAt] = useState<'start' | 'end'>('start');
+  // In-chapter target of a link or contents entry
+  const [anchor, setAnchor] = useState<string | undefined>(undefined);
+  const [anchorJump, setAnchorJump] = useState(0);
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
@@ -171,8 +179,10 @@ function ReaderScreen({
   const chapterPosition = chapters.findIndex((chapter) => chapter.index === chapterIndex);
 
   // Prepared text is warmed at load; image data URLs are built once per
-  // chapter on first visit and then reused for the session.
-  const inlined = useRef(new Map<number, string>([[initial.index, initial.body]]));
+  // chapter and reused, and neighbours are built ahead of a turn.
+  const inlined = useRef(new Map<number, string>(
+    initial ? [[initial.index, initial.body]] : [],
+  ));
   const chapter = useMemo(() => {
     const cached = inlined.current.get(chapterIndex);
     if (cached) return cached;
@@ -183,7 +193,32 @@ function ReaderScreen({
     return body;
   }, [meta, files, readImage, texts, chapterIndex]);
 
-  /** Move to a neighbouring chapter; -1 arrives on its last page. */
+  // Build the chapters either side of the current one while the reader is
+  // idle, so a chapter turn does not pay for its HTML.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const neighbours = [chapters[chapterPosition + 1], chapters[chapterPosition - 1]];
+      for (const neighbour of neighbours) {
+        if (!neighbour || inlined.current.has(neighbour.index)) continue;
+        const text = texts.get(neighbour.index);
+        if (!text) continue;
+        try {
+          inlined.current.set(neighbour.index, inlineChapterImages({
+            text, meta, files, readImage, spineIndex: neighbour.index,
+          }));
+        } catch {
+          // A chapter that cannot be prepared loads on demand instead.
+        }
+      }
+      const keep = new Set<number | undefined>([chapterIndex, ...neighbours.map((n) => n?.index)]);
+      for (const key of [...inlined.current.keys()]) {
+        if (!keep.has(key)) inlined.current.delete(key);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [chapters, chapterPosition, chapterIndex, meta, files, readImage, texts]);
+
+  /** Move to a neighbouring chapter: backwards opens on its last page. */
   const moveChapter = (direction: 1 | -1): void => {
     const target = chapters[chapterPosition + direction];
     if (!target) return;
@@ -199,11 +234,43 @@ function ReaderScreen({
     setChapterIndex(entry.index);
   };
 
+  /**
+   * Links inside the book. External URLs leave the app; internal targets are
+   * resolved against the current chapter, then routed or scrolled to.
+   */
+  const followLink = (href: string): void => {
+    if (/^(https?:|mailto:|tel:)/i.test(href)) {
+      Linking.openURL(href).catch(() => {});
+      return;
+    }
+    const hash = href.indexOf('#');
+    const pathPart = hash === -1 ? href : href.slice(0, hash);
+    const fragment = hash === -1 ? '' : decodeURIComponent(href.slice(hash + 1));
+    if (!pathPart && fragment) {
+      setAnchor(fragment);
+      setAnchorJump((jump) => jump + 1);
+      return;
+    }
+    const current = meta.spine[chapterIndex];
+    const base = current && current.path.includes('/')
+      ? current.path.slice(0, current.path.lastIndexOf('/'))
+      : '';
+    const targetPath = pathPart ? resolvePath(base, pathPart) : current?.path;
+    const chapter = chapters.find((candidate) => candidate.path === targetPath);
+    if (!chapter) return;
+    setProgress(null);
+    setStartAt('start');
+    setAnchor(fragment || undefined);
+    if (chapter.index === chapterIndex) setAnchorJump((jump) => jump + 1);
+    else setChapterIndex(chapter.index);
+  };
+
   const onMessage = (message: ReaderHtmlMessage): void => {
     // center tap: hide/show the bar CONTENTS (slots stay reserved)
     if (message.type === 'toggle') setChromeVisible((v) => !v);
     if (message.type === 'progress') setProgress(message.progress);
     if (message.type === 'chapter') moveChapter(message.direction);
+    if (message.type === 'link') followLink(message.href);
   };
 
   return (
@@ -225,6 +292,8 @@ function ReaderScreen({
           bodyHtml={chapter}
           language={meta.languages[0]}
           startAt={startAt}
+          anchor={anchor}
+          anchorJump={anchorJump}
           preferences={preferences}
           onMessage={onMessage}
         />

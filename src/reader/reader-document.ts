@@ -9,15 +9,19 @@ export function buildReaderDocument(
   language?: string,
   hyphenate?: boolean,
   startAt: 'start' | 'end' = 'start',
+  anchor?: string,
 ): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
-<html lang="${lang}" data-start-at="${startAt}" data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
+<html lang="${lang}" data-pending data-anchor="${anchor && /^[A-Za-z0-9_.:-]+$/.test(anchor) ? anchor : ''}" data-start-at="${startAt}" data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
 <style>
 html { -webkit-locale: '${lang}'; }
+/* Hidden until the reader's font and layout are applied, so the text never
+   reflows in front of the reader. */
+html[data-pending] #reader-scroll, html[data-pending] body { visibility: hidden; }
 ${css}
 /* Snapshot only the book page, with the paper color in both frames. */
 :root { view-transition-name: none; }

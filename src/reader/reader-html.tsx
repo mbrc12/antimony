@@ -13,11 +13,17 @@ export type ReaderHtmlMessage =
   | { type: 'toggle' }
   | { type: 'progress'; progress: ReadingProgress }
   /** page turn past a chapter edge, or continuous scroll off the end */
-  | { type: 'chapter'; direction: 1 | -1 };
+  | { type: 'chapter'; direction: 1 | -1 }
+  /** a tapped link; the app resolves internal targets and external URLs */
+  | { type: 'link'; href: string };
 
 interface ReaderHtmlProps {
   bodyHtml: string;
   language: string | undefined;
+  /** Element id to scroll to in this chapter. */
+  anchor?: string;
+  /** Bump to jump to `anchor` in the document already loaded. */
+  anchorJump?: number;
   /** Start on the first page, or the last page when arriving backwards. */
   startAt?: 'start' | 'end';
   preferences: ReaderPreferences;
@@ -30,32 +36,46 @@ const INITIAL_FLOW: ReadingFlow = {
   pageTransition: defaultReaderPreferences.pageTransition,
 };
 
-export function ReaderHtml({ bodyHtml, language, startAt = 'start', preferences, onMessage }: ReaderHtmlProps) {
+export function ReaderHtml({
+  bodyHtml,
+  language,
+  startAt = 'start',
+  anchor,
+  anchorJump,
+  preferences,
+  onMessage,
+}: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
   const [documentVersion, setDocumentVersion] = useState(0);
   const { theme, font, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = preferences;
   const { readingMode, pageDirection, pageTransition } = preferences;
+  // The document is built with the CURRENT preferences so its first paint is
+  // already correct, then revealed once the font is applied.
   const source = useMemo(
     () => ({
-      // Hyphenation is baked into bodyHtml and gated by the runtime, so the
-      // initial document captures the current toggle once; later changes go
-      // through setLayout instead of rebuilding the WebView.
       html: buildReaderDocument(
         bodyHtml,
-        readerCss(pageThemes[defaultReaderPreferences.theme], {
-          ...defaultReaderPreferences,
-          hyphenate: preferences.hyphenate,
-        }),
-        INITIAL_FLOW,
+        readerCss(pageThemes[preferences.theme], preferences),
+        { readingMode, pageDirection, pageTransition },
         language,
         preferences.hyphenate,
         startAt,
+        anchor,
       ),
     }),
-    // Deliberate: preferences.hyphenate is read once per document build.
+    // Deliberate: preferences are read when a document is built (chapter
+    // change); edits reach the loaded document through setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [bodyHtml, language, startAt],
+    [bodyHtml, language, startAt, anchor],
   );
+
+  // Jump inside the loaded chapter (contents entry or same-chapter link).
+  useEffect(() => {
+    if (!documentVersion || !anchorJump) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.setAnchor(' + JSON.stringify(anchor ?? '') + '); true;',
+    );
+  }, [documentVersion, anchorJump, anchor]);
 
   useEffect(() => {
     if (documentVersion) send('setFlow', { readingMode, pageDirection, pageTransition });

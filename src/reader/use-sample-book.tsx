@@ -39,6 +39,7 @@ export type SampleBookPhase =
       texts: Map<number, string>;
       /** opening chapter with images already embedded */
       initial: { index: number; body: string };
+
       readImage: ReadEntry;
       cover?: BookCover;
     };
@@ -108,10 +109,15 @@ export function useSampleBook(): { phase: SampleBookPhase } {
         // The opening chapter gets its images embedded now, so the first
         // page paints without a second pass.
         const startIndex = bodyMatterIndex(meta);
-        const startText = texts.get(startIndex) ?? '';
         const initial = {
           index: startIndex,
-          body: inlineChapterImages({ text: startText, meta, files, readImage, spineIndex: startIndex }),
+          body: inlineChapterImages({
+            text: texts.get(startIndex) ?? '',
+            meta,
+            files,
+            readImage,
+            spineIndex: startIndex,
+          }),
         };
 
         // Keep the cover on screen long enough to read when loading is fast.
@@ -120,7 +126,16 @@ export function useSampleBook(): { phase: SampleBookPhase } {
           await new Promise((resolve) => setTimeout(resolve, controls.loadingMinMs - elapsed));
         }
 
-        setPhase({ status: 'ready', meta, files, zipBytes, texts, initial, readImage, cover });
+        setPhase({
+          status: 'ready',
+          meta,
+          files,
+          zipBytes,
+          texts,
+          initial,
+          readImage,
+          cover,
+        });
       } catch (e) {
         if (!cancelled) {
           setPhase({

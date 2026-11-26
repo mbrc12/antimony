@@ -33,6 +33,8 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   // Chapter boundaries: the runtime asks the app for the neighbouring
   // document; the app swaps the WebView source and passes a start position.
   let chapterRequested = false;
+  // A link target (chapter.xhtml#anchor) to scroll to once layout settles.
+  let pendingAnchor = root.dataset.anchor || '';
   // Backwards navigation lands on the chapter's last page and stays there
   // until the reader interacts, even as fonts and images settle the layout.
   let pinToEnd = root.dataset.startAt === 'end';
@@ -65,6 +67,7 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   async function turn(delta) {
     if (!paginated() || pageTransition) return;
     pinToEnd = false;
+    pendingAnchor = '';
     const pages = pageCount();
     if (page + delta > pages) return requestChapter(1);
     if (page + delta < 1) return requestChapter(-1);
@@ -151,7 +154,35 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     post({ type: 'chapter', direction });
   }
 
+  /** Arriving backwards opens on the chapter's last page. */
+  function setStart(mode) {
+    pinToEnd = mode === 'end';
+    remeasure();
+  }
+
+  /** Scroll to the element a link pointed at; false when it is gone. */
+  function applyAnchor() {
+    if (!pendingAnchor) return false;
+    const target = document.getElementById(pendingAnchor)
+      || document.getElementsByName(pendingAnchor)[0];
+    if (!target) {
+      pendingAnchor = '';
+      return false;
+    }
+    if (paginated()) {
+      const left = target.getBoundingClientRect().left
+        - viewport.getBoundingClientRect().left + viewport.scrollLeft;
+      showPage(Math.floor(left / pageWidth()) + 1);
+    } else {
+      scrolling().scrollTop += target.getBoundingClientRect().top
+        - parseFloat(getComputedStyle(document.body).paddingTop);
+      reportProgress();
+    }
+    return true;
+  }
+
   function remeasure() {
+    if (applyAnchor()) return;
     if (paginated()) {
       if (pinToEnd) page = pageCount();
       showPage(page);
@@ -167,11 +198,16 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     layoutFrame = requestAnimationFrame(remeasure);
   }
 
+  function reveal() {
+    delete root.dataset.pending;
+  }
+
   function setFont(font) {
     fontSheet.textContent = font.faces;
     setVars({ '--font-family': font.stack });
     // Trigger font loading before waiting for the new metrics.
     content.getBoundingClientRect();
+    reveal();
     scheduleRemeasure();
     document.fonts.ready.then(scheduleRemeasure);
   }
@@ -246,7 +282,15 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     const dy = end.clientY - start.clientY;
     if (Math.max(Math.abs(dx), Math.abs(dy)) < swipeThreshold) return;
     ignoreClickUntil = Date.now() + 350;
-    if (!paginated()) return;
+    if (!paginated()) {
+      // Continuous reading is one document per chapter: swiping past an edge
+      // moves to the neighbouring chapter.
+      const atTop = scrolling().scrollTop <= 0;
+      const atEnd = scrollLimit() > 0 && scrolling().scrollTop >= scrollLimit() - 2;
+      if (dy > 0 && atTop) requestChapter(-1);
+      else if (dy < 0 && atEnd) requestChapter(1);
+      return;
+    }
     const vertical = flow.pageDirection === 'vertical';
     const along = vertical ? dy : dx;
     const across = vertical ? dx : dy;
@@ -256,7 +300,14 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   }, { passive: true });
 
   document.addEventListener('click', (event) => {
-    if (event.target.closest?.('a')) { event.preventDefault(); return; }
+    const link = event.target.closest?.('a');
+    if (link) {
+      event.preventDefault();
+      const href = link.getAttribute('href') || '';
+      // The app knows the spine: it opens external links and resolves the rest.
+      if (href && !href.startsWith('javascript:')) post({ type: 'link', href });
+      return;
+    }
     if (Date.now() < ignoreClickUntil || hasSelection()) return;
     if (paginated()) {
       const vertical = flow.pageDirection === 'vertical';
@@ -288,6 +339,7 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     setFlow,
     setAppearance,
     setFont,
+    setStart,
     setLayout(vars) {
       setVars(vars);
       if ('--hyphens' in vars) applyHyphens(vars['--hyphens'] !== 'none');
@@ -296,6 +348,8 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   };
   if (root.dataset.hyphenate === 'false') applyHyphens(false);
   remeasure();
+  // If the app never sends a font (or fails to), do not stay blank.
+  setTimeout(reveal, 900);
   post({ type: 'ready' });
 })();
 `;
