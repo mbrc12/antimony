@@ -200,10 +200,18 @@
     "paragraphIndentEm": 1.25,
     "paragraphGapEm": 0.9,
     "justify": false,
-    "hyphenate": false
+    "hyphenate": false,
+    "tintImages": false,
+    "readingMode": "paginated",
+    "pageDirection": "horizontal",
+    "pageTransition": "fade"
+  },
+  "pagination": {
+    "swipeThreshold": 40,
+    "crossfadeMs": 140
   },
   "readerControls": {
-    "drawerSnapPoints": ["45%", "92%"],
+    "drawerHeight": "45%",
     "drawerCornerRadius": 24,
     "themePreviewFontSize": 22,
     "fontPreviewSize": 17,

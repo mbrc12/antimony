@@ -17,7 +17,7 @@
  *     reserved, so the reading viewport never resizes and pagination never
  *     reflows. Center tap FADES the contents of both bars (and their
  *     hairlines) out/in — the reserved slots stay.
- *   - left/right thirds page-turn
+ *   - page turns follow the selected swipe direction in paginated mode
  *   - every visual value below is a placeholder, user-directed
  *
  * Section map:
@@ -39,8 +39,8 @@ import { useSampleBook } from '@/reader/use-sample-book';
 import { bodyMatterIndex, chapterBody } from '@/reader/content';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
+import type { ReadingProgress } from '@/reader/reading-runtime';
 import type { BookMeta } from '@/epub/types';
-import type { RawImageReport } from '@/images/import';
 import { pageThemes, type PageTheme } from '@/theme/colors';
 
 /** Chrome fade duration (ms) — placeholder, tune freely. */
@@ -79,7 +79,7 @@ export default function Reader() {
         <Text className="text-destructive p-4">failed: {phase.message}</Text>
       )}
       {phase.status === 'ready' && (
-        <ReaderScreen meta={phase.meta} images={phase.images} files={phase.files} />
+        <ReaderScreen meta={phase.meta} files={phase.files} />
       )}
     </View>
   );
@@ -89,33 +89,27 @@ export default function Reader() {
 
 function ReaderScreen({
   meta,
-  images,
   files,
 }: {
   meta: BookMeta;
-  images: RawImageReport;
   files: Record<string, Uint8Array>;
 }) {
   // ── reader state (the settings drawer controls these) ──
   const [chromeVisible, setChromeVisible] = useState(true);
-  const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
+  const [progress, setProgress] = useState<ReadingProgress | null>(null);
   const [preferences, setPreferences] = useState(defaultReaderPreferences);
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
 
   const chapter = useMemo(
-    () => chapterBody({ meta, files, images, spineIndex: bodyMatterIndex(meta) }),
-    [meta, files, images],
+    () => chapterBody({ meta, files, spineIndex: bodyMatterIndex(meta) }),
+    [meta, files],
   );
 
   const onMessage = (message: ReaderHtmlMessage): void => {
     // center tap: hide/show the bar CONTENTS (slots stay reserved)
     if (message.type === 'toggle') setChromeVisible((v) => !v);
-    if (message.type === 'ready' || message.type === 'progress') {
-      setPage(message.page);
-      setPages(message.pages);
-    }
+    if (message.type === 'progress') setProgress(message.progress);
   };
 
   return (
@@ -134,7 +128,6 @@ function ReaderScreen({
       <View style={{ flex: 1 }}>
         <ReaderHtml
           bodyHtml={chapter.bodyHtml}
-          baseUrl={images.cacheDir}
           language={meta.languages[0]}
           preferences={preferences}
           onMessage={onMessage}
@@ -142,7 +135,7 @@ function ReaderScreen({
       </View>
 
       {/* footer: solid bar, space reserved at the bottom (always on) */}
-      <ReaderFooter visible={chromeVisible} page={page} pages={pages} pageTheme={pageTheme} />
+      <ReaderFooter visible={chromeVisible} progress={progress} pageTheme={pageTheme} />
 
       <ReaderSettingsSheet
         ref={settingsRef}
@@ -216,17 +209,18 @@ function ReaderHeader({
 
 function ReaderFooter({
   visible,
-  page,
-  pages,
+  progress,
   pageTheme,
 }: {
   /** contents shown; the slot (and its size) is always reserved */
   visible: boolean;
-  page: number;
-  pages: number;
+  progress: ReadingProgress | null;
   pageTheme: PageTheme;
 }) {
   const insets = useSafeAreaInsets();
+  const label = progress?.mode === 'paginated'
+    ? `page ${progress.page} / ${progress.pages} · ${Math.round((progress.page / progress.pages) * 100)}%`
+    : progress ? `${Math.round(progress.fraction * 100)}%` : ' ';
 
   // hairline fades with the contents; its 1px slot stays reserved
   const border = useAnimatedStyle(() => ({
@@ -248,7 +242,7 @@ function ReaderFooter({
       <FadeContents visible={visible}>
         {/* progress details — placeholder until the user directs the content */}
         <Text className="text-center text-xs" style={{ color: pageTheme.inkDimmed }}>
-          page {page} / {pages} · {pages > 0 ? Math.round((page / pages) * 100) : 0}%
+          {label}
         </Text>
       </FadeContents>
       <Animated.View style={[StyleSheet.absoluteFill, border]} pointerEvents="none" />

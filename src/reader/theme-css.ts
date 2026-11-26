@@ -8,7 +8,7 @@
 
 import { readerAccent, type PageTheme } from '@/theme/colors';
 import config from '@/theme/config.json';
-import type { ReaderPreferences } from './preferences';
+import type { ReaderPreferences, ReadingFlow } from './preferences';
 
 /** PageTheme → CSS custom properties (also used for live theme changes). */
 export function pageThemeVars(t: PageTheme): Record<string, string> {
@@ -23,7 +23,7 @@ export function pageThemeVars(t: PageTheme): Record<string, string> {
   };
 }
 
-export type TextLayout = Omit<ReaderPreferences, 'theme' | 'font'>;
+export type TextLayout = Omit<ReaderPreferences, 'theme' | 'font' | 'tintImages' | keyof ReadingFlow>;
 
 export function textLayoutVars(layout: TextLayout) {
   const { fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = layout;
@@ -89,6 +89,23 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     padding-right: var(--page-pad-x);
   }
 
+  html[data-reading-mode="paginated"] #reader-scroll {
+    touch-action: none;
+  }
+  html[data-reading-mode="continuous"] {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  html[data-reading-mode="continuous"] body,
+  html[data-reading-mode="continuous"] #reader-scroll,
+  html[data-reading-mode="continuous"] #reader-content {
+    height: auto;
+    overflow: visible;
+  }
+  html[data-reading-mode="continuous"] #reader-content {
+    column-width: auto;
+  }
+
   /* ── placeholder element styles — every value user-directed ── */
   #reader-content p {
     margin: 0 0 ${config.reader.paragraphGapEm}em;
@@ -111,10 +128,16 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   }
   #reader-content img, #reader-content figure img {
     display: block;
+    width: auto;
+    height: auto;
     max-width: 100%;
+    max-height: calc(100vh - ${config.reader.pagePaddingTop + config.reader.pagePaddingBottom}px - 4em);
+    object-fit: contain;
+    break-inside: avoid;
     margin: 1em auto;
   }
   #reader-content figure { margin: 1em 0; break-inside: avoid; }
+  #reader-content figure img { margin-block: 0; }
   #reader-content a {
     color: var(--link);
     -webkit-tap-highlight-color: var(--pressed);
@@ -122,7 +145,8 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   #reader-content hr { border: none; border-top: 1px solid var(--ink-dimmed); margin: 1.5em 0; }
   #reader-content em { font-style: italic; }
   #reader-content ::selection { background: var(--selection); }
-  /* illustrations marked black-on-transparent follow the page ink */
-  #reader-content img.tintable { filter: none; }
+  html[data-tint-images="true"] #reader-content :is(img, svg) {
+    filter: url(#reader-image-tint);
+  }
 `;
 }

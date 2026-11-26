@@ -357,9 +357,12 @@ function findCover(
 // ------------------------------------------------------------------- main
 
 export function parseEpub(data: Uint8Array): BookMeta {
-  const warnings: string[] = [];
+  return parseEpubFiles(unzipSync(data), data.byteLength);
+}
 
-  const files = unzipSync(data);
+/** Parse entries already extracted by the caller, without unzipping again. */
+export function parseEpubFiles(files: Record<string, Uint8Array>, zipBytes: number): BookMeta {
+  const warnings: string[] = [];
   const mimetypeEntry = files['mimetype'];
   if (!mimetypeEntry || decodeText(mimetypeEntry).trim() !== 'application/epub+zip') {
     warnings.push('mimetype entry missing or wrong (book may still be readable)');
@@ -616,7 +619,7 @@ export function parseEpub(data: Uint8Array): BookMeta {
     opfPath,
     rootDir,
     pageDirection,
-    zipBytes: data.byteLength,
+    zipBytes,
     warnings,
   };
 }

@@ -3,25 +3,23 @@
 Books embed images as SVG (Alice: 42 illustrations + cover, vector, ink-on-transparent) or raster (JPEG/PNG/GIF/BMP/WebP). The reading surface is a WebView whose engine (WebKit) renders **all** of these natively — so the pipeline is deliberately small:
 
 ```
-unzip → buildImagePlan (dims + tintable flags)
-      → extractImages (raw byte copy to <cache>/images/<bookId>/)
-      → reading WebView loads them via <img src> + baseUrl = the cache dir
+unzip → chapterBody embeds the chapter's image bytes as data URLs
+      → the reading WebView decodes and lays out the images
+      → separate raw cache files serve native previews such as covers
 ```
 
 ## What each piece does
 
 - `src/images/plan.ts` (pure TS, Bun-testable): one plan item per manifest image — intrinsic dimensions (`viewBox` for SVG, header bytes for rasters via `dimensions.ts`), and the tintable flag.
 - `src/images/import.ts`: `extractImages()` — byte-for-byte copy, idempotent (`status: 'cached'` skips existing files). SVG stays SVG; JPEG stays JPEG.
-- `src/reader/content.ts`: rewrites chapter `<img src>` to the cache file names.
+- `src/reader/content.ts`: embeds each chapter image in its original format. The WebView does not need permission to open local image files.
+- In paginated mode, the reader scales tall illustrations to fit inside a page without stretching them.
 
-## Tint policy (unchanged from the approved plan)
+## Tinting
 
-Never baked at import. `tintable: true` requires either an explicit marker
-(`epub:type="se:image.color-depth.black-on-transparent"` on an `<img>`) or a
-conservative SVG scan (no `<image>`, no `<style>`, no gradients, has
-`<path>`). Color art, covers with embedded JPEGs, and raster images are
-never tintable. The flag is recorded per image in the extraction report and
-is the hook for theme-ink recoloring later (CSS inside the WebView).
+- The reader's **Tint images** switch recolors images on display. It leaves the original files unchanged.
+- White maps to the page background and black maps to the theme's `artTint` color. This reverses light and dark tones in dark themes.
+- The filter applies to color and monochrome images. Transparency stays unchanged. The image planner's separate `tintable` flag still describes monochrome art for native previews.
 
 ## History
 
@@ -37,8 +35,7 @@ thumbnails, AI image inputs).
 
 - `bun run scripts/plan-images.ts sample_books/alice-in-wonderland.epub` —
   planner + dimension-parser self-tests (synthetic headers).
-- On-device: the `/debug/epub` screen reuses the reader's exact pipeline
-  (`useSampleBook`) and prints the extraction report + cover sample.
+- On-device: `/debug/epub` prints the extraction report and renders a cover from the native cache. Use the reader to check illustrations in both reading modes.
 - Typecheck: `bunx tsc --noEmit`.
 
 **Testing rule (absolute): only books in `sample_books/` are ever run through the pipeline.**

@@ -1,16 +1,16 @@
 /**
  * Debug screen: parse the bundled sample EPUB, extract its images, and dump
- * the BookMeta + image report. Reuses the reader's exact pipeline
- * (useSampleBook) so the debug view can't drift from the real path.
+ * the metadata and raw image cache report.
  *
  * Intentionally unstyled — structural placeholder only.
  */
+import { useEffect, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { Link } from 'expo-router';
 import { Image } from 'expo-image';
 import { useSampleBook } from '@/reader/use-sample-book';
 import type { BookMeta, TocNode } from '@/epub/types';
-import type { RawImageReport } from '@/images/import';
+import { extractImages, type RawImageReport } from '@/images/import';
 
 function tocLines(nodes: TocNode[], depth: number): string[] {
   const lines: string[] = [];
@@ -29,7 +29,7 @@ export default function EpubDebug() {
       <View style={{ padding: 12 }}>
         {phase.status === 'loading' && <Text>loading alice… {phase.note}</Text>}
         {phase.status === 'error' && <Text>failed: {phase.message}</Text>}
-        {phase.status === 'ready' && <Dump meta={phase.meta} images={phase.images} />}
+        {phase.status === 'ready' && <ImageCacheDump meta={phase.meta} files={phase.files} />}
         <View style={{ marginTop: 24 }}>
           <Text>← back: </Text>
           <Link href="/gallery">gallery</Link>
@@ -37,6 +37,25 @@ export default function EpubDebug() {
       </View>
     </ScrollView>
   );
+}
+
+function ImageCacheDump({ meta, files }: { meta: BookMeta; files: Record<string, Uint8Array> }) {
+  const [images, setImages] = useState<RawImageReport>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let cancelled = false;
+    extractImages({ files, meta }).then((report) => {
+      if (!cancelled) setImages(report);
+    }).catch((error: unknown) => {
+      if (!cancelled) setError(String(error));
+    });
+    return () => { cancelled = true; };
+  }, [files, meta]);
+
+  if (error) return <Text>failed: {error}</Text>;
+  if (!images) return <Text>extracting images…</Text>;
+  return <Dump meta={meta} images={images} />;
 }
 
 function Dump({ meta, images }: { meta: BookMeta; images: RawImageReport }) {

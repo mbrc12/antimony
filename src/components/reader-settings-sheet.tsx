@@ -60,7 +60,7 @@ export const ReaderSettingsSheet = forwardRef<ComponentRef<typeof BottomSheetMod
     return (
       <BottomSheetModal
         ref={ref}
-        snapPoints={controls.drawerSnapPoints}
+        snapPoints={[controls.drawerHeight]}
         enableDynamicSizing={false}
         enablePanDownToClose
         backgroundStyle={[styles.sheet, { backgroundColor: theme.background, borderColor: theme.border }]}
@@ -83,6 +83,40 @@ function SettingsControls({ value, onChange }: SettingsProps) {
   return (
     <>
       <Text style={[styles.title, { color: theme.ink }]}>Reader settings</Text>
+      <SettingsDropdown
+        label="Reading mode"
+        value={value.readingMode}
+        options={[
+          { value: 'continuous', label: 'Continuous' },
+          { value: 'paginated', label: 'Paginated' },
+        ]}
+        theme={theme}
+        onChange={(readingMode) => onChange({ readingMode })}
+      />
+      {value.readingMode === 'paginated' && (
+        <>
+          <SettingsDropdown
+            label="Swipe direction"
+            value={value.pageDirection}
+            options={[
+              { value: 'vertical', label: 'Vertical' },
+              { value: 'horizontal', label: 'Horizontal' },
+            ]}
+            theme={theme}
+            onChange={(pageDirection) => onChange({ pageDirection })}
+          />
+          <SettingsDropdown
+            label="Page transition"
+            value={value.pageTransition}
+            options={[
+              { value: 'fade', label: 'Fast fade' },
+              { value: 'instant', label: 'Instant' },
+            ]}
+            theme={theme}
+            onChange={(pageTransition) => onChange({ pageTransition })}
+          />
+        </>
+      )}
       <TextSize value={value.fontSize} theme={theme} onChange={(fontSize) => onChange({ fontSize })} />
       <ThemeGrid value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} />
       <FontDropdown value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} fontError={fontError} />
@@ -108,7 +142,75 @@ function SettingsControls({ value, onChange }: SettingsProps) {
         onChange={(justify) => onChange({ justify })} />
       <ToggleRow label="Hyphenation" value={value.hyphenate} theme={theme}
         onChange={(hyphenate) => onChange({ hyphenate })} />
+      <ToggleRow label="Tint images" value={value.tintImages} theme={theme}
+        onChange={(tintImages) => onChange({ tintImages })} />
     </>
+  );
+}
+
+function SettingsDropdown<T extends string>({
+  label,
+  value,
+  options,
+  theme,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly { value: T; label: string }[];
+  theme: PageTheme;
+  onChange: (value: T) => void;
+}) {
+  const selected = options.find((option) => option.value === value);
+
+  return (
+    <View style={styles.row}>
+      <Text style={{ color: theme.ink }}>{label}</Text>
+      <DropdownMenu style={styles.fontPicker}>
+        <DropdownMenuTrigger
+          accessibilityLabel={`${label}: ${selected?.label ?? value}`}
+          style={({ pressed }) => [styles.fontRow, {
+            backgroundColor: pressed ? theme.pressed : theme.background,
+          }]}
+        >
+          <Text numberOfLines={1} style={[styles.fontName, { color: theme.ink }]}>
+            {selected?.label ?? value}
+          </Text>
+          <ChevronDown color={theme.ink} size={18} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          sideOffset={4}
+          align="end"
+          style={{
+            minWidth: controls.fontMenuMinWidth,
+            backgroundColor: theme.background,
+            borderColor: theme.border,
+          }}
+        >
+          {options.map((option) => {
+            const isSelected = option.value === value;
+            return (
+              <DropdownMenuItem
+                key={option.value}
+                unstyled
+                textValue={option.label}
+                accessibilityState={{ selected: isSelected }}
+                onPress={() => onChange(option.value)}
+                style={({ pressed }) => [styles.fontRow, {
+                  backgroundColor: pressed ? theme.pressed : theme.background,
+                }]}
+              >
+                <Text style={[styles.fontName, { color: theme.ink }]} numberOfLines={1}>
+                  {option.label}
+                </Text>
+                {isSelected && <Check color={readerAccent} size={18} />}
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </View>
   );
 }
 

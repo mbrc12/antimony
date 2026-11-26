@@ -2,7 +2,13 @@ import config from '@/theme/config.json';
 import { pageThemes, type PageThemeName } from '@/theme/colors';
 import { defaultReaderFont, type ReaderFontId } from './fonts';
 
-export interface ReaderPreferences {
+export interface ReadingFlow {
+  readingMode: 'continuous' | 'paginated';
+  pageDirection: 'horizontal' | 'vertical';
+  pageTransition: 'fade' | 'instant';
+}
+
+export interface ReaderPreferences extends ReadingFlow {
   theme: PageThemeName;
   font: ReaderFontId;
   fontSize: number;
@@ -11,6 +17,7 @@ export interface ReaderPreferences {
   indentParagraphs: boolean;
   justify: boolean;
   hyphenate: boolean;
+  tintImages: boolean;
 }
 
 const defaults = config.reader;
@@ -27,4 +34,8 @@ export const defaultReaderPreferences: ReaderPreferences = {
   indentParagraphs: defaults.indentParagraphs,
   justify: defaults.justify,
   hyphenate: defaults.hyphenate,
+  tintImages: defaults.tintImages,
+  readingMode: defaults.readingMode === 'continuous' ? 'continuous' : 'paginated',
+  pageDirection: defaults.pageDirection === 'vertical' ? 'vertical' : 'horizontal',
+  pageTransition: defaults.pageTransition === 'instant' ? 'instant' : 'fade',
 };

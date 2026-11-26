@@ -1,0 +1,218 @@
+import config from '@/theme/config.json';
+import type { ReadingFlow } from './preferences';
+
+export type ReadingProgress =
+  | { mode: 'continuous'; fraction: number }
+  | { mode: 'paginated'; page: number; pages: number };
+
+// This script runs inside the WebView. CSS columns lay out the same pages
+// for both swipe directions; only the gesture axis changes.
+export function readingRuntime(initialFlow: ReadingFlow): string {
+  return `
+(() => {
+  const swipeThreshold = ${config.pagination.swipeThreshold};
+  let flow = ${JSON.stringify(initialFlow)};
+  const root = document.documentElement;
+  const viewport = document.getElementById('reader-scroll');
+  const content = document.getElementById('reader-content');
+  const fontSheet = document.getElementById('reader-font');
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+  const paginated = () => flow.readingMode === 'paginated';
+  const pageWidth = () => Math.max(1, viewport.clientWidth);
+  const pageCount = () => Math.max(1, Math.ceil(viewport.scrollWidth / pageWidth()));
+  const scrolling = () => document.scrollingElement || root;
+  const scrollLimit = () => Math.max(0, scrolling().scrollHeight - scrolling().clientHeight);
+  let page = 1;
+  let pageTransition;
+  let touch;
+  let ignoreClickUntil = 0;
+  let flowFrame;
+  let lastProgressKey = '';
+
+  function post(message) {
+    window.ReactNativeWebView?.postMessage(JSON.stringify(message));
+  }
+
+  function reportProgress() {
+    const progress = paginated()
+      ? { mode: 'paginated', page, pages: pageCount() }
+      : { mode: 'continuous', fraction: scrollLimit() ? clamp(scrolling().scrollTop / scrollLimit(), 0, 1) : 1 };
+    // The footer displays whole percentages. Do not rerender the native
+    // reader on every scroll frame when the displayed value has not changed.
+    const key = progress.mode === 'paginated'
+      ? 'page:' + progress.page + ':' + progress.pages
+      : 'scroll:' + Math.round(progress.fraction * 100);
+    if (key !== lastProgressKey) {
+      lastProgressKey = key;
+      post({ type: 'progress', progress });
+    }
+  }
+
+  function showPage(number) {
+    page = clamp(number, 1, pageCount());
+    viewport.scrollLeft = (page - 1) * pageWidth();
+    reportProgress();
+  }
+
+  async function turn(delta) {
+    if (!paginated() || pageTransition) return;
+    const target = clamp(page + delta, 1, pageCount());
+    if (target === page) return;
+    if (flow.pageTransition === 'instant' || reduceMotion.matches || !document.startViewTransition) {
+      showPage(target);
+      return;
+    }
+
+    // Capture both pages and blend them at once, without a blank frame.
+    const transition = document.startViewTransition(() => {
+      if (pageTransition === transition && paginated()) showPage(target);
+    });
+    pageTransition = transition;
+    // A skipped transition rejects ready but can still apply the page change.
+    transition.ready.catch(() => {});
+    try {
+      await transition.finished;
+    } finally {
+      if (pageTransition === transition) pageTransition = undefined;
+    }
+  }
+
+  function setVars(vars) {
+    for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
+  }
+
+  function setAppearance({ vars, tintMatrix }) {
+    setVars(vars);
+    root.dataset.tintImages = String(tintMatrix != null);
+    if (tintMatrix != null) {
+      document.getElementById('reader-image-tint-matrix').setAttribute('values', tintMatrix);
+    }
+  }
+
+  function remeasure() {
+    if (paginated()) showPage(page);
+    else reportProgress();
+  }
+
+  let layoutFrame;
+  function scheduleRemeasure() {
+    cancelAnimationFrame(layoutFrame);
+    layoutFrame = requestAnimationFrame(remeasure);
+  }
+
+  function setFont(font) {
+    fontSheet.textContent = font.faces;
+    setVars({ '--font-family': font.stack });
+    // Trigger font loading before waiting for the new metrics.
+    content.getBoundingClientRect();
+    scheduleRemeasure();
+    document.fonts.ready.then(scheduleRemeasure);
+  }
+
+  // Save the text nearest the top of the visible page before changing flow.
+  function readingAnchor() {
+    if (!document.caretRangeFromPoint) return null;
+    const box = viewport.getBoundingClientRect();
+    const x = innerWidth / 2;
+    const start = Math.max(0, box.top);
+    const end = Math.min(innerHeight, box.bottom, start + 120);
+    for (let y = start + 8; y < end; y += 12) {
+      const range = document.caretRangeFromPoint(x, y);
+      if (!range || range.startContainer.nodeType !== Node.TEXT_NODE || !content.contains(range.startContainer)) continue;
+      const rect = range.getBoundingClientRect();
+      if (rect.height && rect.top >= start && rect.bottom <= innerHeight && rect.left >= 0 && rect.left <= innerWidth) return range;
+    }
+    return null;
+  }
+
+  function setFlow(next) {
+    if (flow.readingMode === next.readingMode) {
+      flow = next;
+      return;
+    }
+
+    const anchor = readingAnchor();
+    const fraction = paginated()
+      ? (page - 1) / Math.max(1, pageCount() - 1)
+      : scrolling().scrollTop / Math.max(1, scrollLimit());
+    flow = next;
+    pageTransition?.skipTransition();
+    pageTransition = undefined;
+    root.dataset.readingMode = flow.readingMode;
+    cancelAnimationFrame(flowFrame);
+    flowFrame = requestAnimationFrame(() => {
+      // Read the new layout together, then update scrolling once. This avoids
+      // forcing repeated synchronous layouts of the chapter's SVG figures.
+      const rect = anchor?.getBoundingClientRect();
+      if (paginated()) {
+        const target = rect?.height
+          ? Math.floor((rect.left - viewport.getBoundingClientRect().left + viewport.scrollLeft) / pageWidth()) + 1
+          : Math.round(fraction * (pageCount() - 1)) + 1;
+        scrolling().scrollTop = 0;
+        showPage(target);
+      } else {
+        const target = rect?.height
+          ? scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop)
+          : fraction * scrollLimit();
+        viewport.scrollLeft = 0;
+        scrolling().scrollTop = target;
+        reportProgress();
+      }
+    });
+  }
+
+  function hasSelection() {
+    return window.getSelection()?.isCollapsed === false;
+  }
+
+  document.addEventListener('touchstart', (event) => {
+    touch = event.touches.length === 1 ? event.touches[0] : null;
+  }, { passive: true });
+  document.addEventListener('touchcancel', () => { touch = null; });
+  document.addEventListener('touchend', (event) => {
+    const start = touch;
+    touch = null;
+    if (!start || event.touches.length || hasSelection()) return;
+    const end = Array.from(event.changedTouches).find((item) => item.identifier === start.identifier);
+    if (!end) return;
+    const dx = end.clientX - start.clientX;
+    const dy = end.clientY - start.clientY;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < swipeThreshold) return;
+    ignoreClickUntil = Date.now() + 350;
+    if (!paginated()) return;
+    const vertical = flow.pageDirection === 'vertical';
+    const along = vertical ? dy : dx;
+    const across = vertical ? dx : dy;
+    if (Math.abs(along) >= swipeThreshold && Math.abs(along) > Math.abs(across)) {
+      turn(along < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+
+  document.addEventListener('click', (event) => {
+    if (event.target.closest?.('a')) { event.preventDefault(); return; }
+    if (Date.now() < ignoreClickUntil || hasSelection()) return;
+    if (paginated()) {
+      const vertical = flow.pageDirection === 'vertical';
+      const position = vertical ? event.clientY / innerHeight : event.clientX / innerWidth;
+      if (position < 0.3) { turn(-1); return; }
+      if (position > 0.7) { turn(1); return; }
+    }
+    post({ type: 'toggle' });
+  });
+
+  window.addEventListener('scroll', () => {
+    if (!paginated()) scheduleRemeasure();
+  }, { passive: true });
+  window.addEventListener('resize', scheduleRemeasure);
+  for (const image of document.images) {
+    image.addEventListener('load', scheduleRemeasure);
+    image.addEventListener('error', scheduleRemeasure);
+  }
+
+  window.__reader = { setFlow, setAppearance, setFont, setLayout(vars) { setVars(vars); scheduleRemeasure(); } };
+  post({ type: 'ready' });
+  remeasure();
+})();
+`;
+}

@@ -1,2 +1,2 @@
-export { parseEpub } from './parse';
+export { parseEpub, parseEpubFiles } from './parse';
 export type * from './types';

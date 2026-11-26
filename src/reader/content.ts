@@ -4,19 +4,17 @@
  * Takes one spine item's XHTML from the unzipped book and returns clean
  * body HTML for the reader WebView:
  *   - strips the book's stylesheets (the reader owns all typography)
- *   - rewrites <img src> to the rasterized cache files (as bare file names,
- *     resolved against the WebView baseUrl = the book's cache directory)
+ *   - embeds referenced image bytes as data URLs so WebView loading does not
+ *     depend on local-file URL access or a baseUrl
  */
+import { fromByteArray } from 'base64-js';
 import type { BookMeta } from '@/epub/types';
 import { resolvePath } from '@/epub/parse';
-import type { RawImageReport } from '@/images/import';
 
 export interface ChapterBodyInput {
   meta: BookMeta;
   /** unzipped epub entries */
   files: Record<string, Uint8Array>;
-  /** output of extractImages — raw cache file names */
-  images: RawImageReport;
   /** spine index to render */
   spineIndex: number;
 }
@@ -29,7 +27,7 @@ export interface ChapterBody {
 }
 
 export function chapterBody(input: ChapterBodyInput): ChapterBody {
-  const { meta, files, images, spineIndex } = input;
+  const { meta, files, spineIndex } = input;
 
   const item = meta.spine[spineIndex];
   if (!item) throw new Error(`no spine item at index ${spineIndex}`);
@@ -47,11 +45,20 @@ export function chapterBody(input: ChapterBodyInput): ChapterBody {
   body = body.replace(/<link\b[^>]*>/gi, '');
   body = body.replace(/<style\b[\s\S]*?<\/style>/gi, '');
 
-  // <img src="../images/x.svg"> → "illustration-x.png" (cache file name)
+  // Inline image bytes: WebViews can reject relative/file:// URLs even when
+  // the same cache path works in the native image component. Reuse the encoded
+  // result if the chapter references the same image more than once.
+  const encodedImages = new Map<string, string>();
   body = body.replace(
     /(<img\b[^>]*\bsrc\s*=\s*["'])([^"']+)(["'])/gi,
-    (_m, open: string, src: string, close: string) =>
-      `${open}${cachedImageName({ src, itemDir, meta, images })}${close}`,
+    (_m, open: string, src: string, close: string) => {
+      let dataUrl = encodedImages.get(src);
+      if (dataUrl === undefined) {
+        dataUrl = chapterImageDataUrl({ src, itemDir, meta, files });
+        encodedImages.set(src, dataUrl);
+      }
+      return `${open}${dataUrl}${close}`;
+    },
   );
 
   return { bodyHtml: body, path: item.path };
@@ -62,26 +69,23 @@ function dirOf(path: string): string {
 }
 
 /**
- * src as written in the chapter → resolved zip path → manifest id →
- * the cache file name from the import report. Falls back to the original
- * src when anything in that chain is missing.
+ * Resolve a chapter image to its original EPUB bytes and embed them. The
+ * image cache is intentionally not used here: a local file URI is not a
+ * reliable resource URL for the reader WebView across platforms.
  */
-function cachedImageName(args: {
+function chapterImageDataUrl(args: {
   src: string;
   itemDir: string;
   meta: BookMeta;
-  images: RawImageReport;
+  files: Record<string, Uint8Array>;
 }): string {
-  const { src, itemDir, meta, images } = args;
+  const { src, itemDir, meta, files } = args;
   try {
-    const zipPath = resolvePath(itemDir, src.split('#')[0]);
-    const entry = Object.values(meta.manifest).find((r) => r.path === zipPath);
-    if (!entry) return src;
-    const result = images.byId[entry.id];
-    if (!result || !result.cacheUri) return src;
-    // cacheUri is "<dir>/illustration-x.png"; the WebView's baseUrl is <dir>,
-    // so the bare name resolves correctly
-    return result.cacheName;
+    const zipPath = resolvePath(itemDir, src);
+    const entry = Object.values(meta.manifest).find((resource) => resource.path === zipPath);
+    const bytes = files[zipPath];
+    if (!entry?.mediaType.startsWith('image/') || !bytes) return src;
+    return `data:${entry.mediaType};base64,${fromByteArray(bytes)}`;
   } catch {
     return src;
   }
