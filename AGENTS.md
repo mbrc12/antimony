@@ -17,7 +17,7 @@ This is an Expo/React Native ebook reader ("antimony"). Prioritize mobile-first 
 ## Structure
 
 - `src/epub/` — pure-TS EPUB parsing (no React Native or Node imports). `parse.ts` (EPUB → `BookMeta`), `types.ts` (the internal metadata format, documented in `docs/metadata-format.md`), `index.ts` (public exports).
-- `src/images/` — image normalization (dimensions, planner, WebView rasterizer, cache import).
+- `src/images/` — image pipeline: planner (dims + tintable flags), dimension parsers, raw cache extraction. No rasterizer — the reading WebView renders SVG natively.
 - `src/components/ui/` — reusables widgets (see UI stack above).
 - `src/theme/` — color config + uniwind applier.
 - `src/app/` — Expo Router routes. `index.tsx` = gallery, `debug/epub.tsx` = epub pipeline debug screen.

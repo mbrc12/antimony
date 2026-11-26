@@ -85,6 +85,8 @@ export const uiThemes: Record<'light' | 'dark', UiTheme> = {
 // ─────────────────────────────────────────────────────────── reading pages
 
 export interface PageTheme {
+  /** whether the theme is dark — drives blur tint and chrome adaptation */
+  dark: boolean;
   /** page background */
   background: string;
   /** body text ink */
@@ -103,6 +105,7 @@ export interface PageTheme {
 
 export const pageThemes: Record<'paper-light' | 'sepia' | 'paper-dark' | 'black', PageTheme> = {
   'paper-light': {
+    dark: false,
     background: '#ffffff',
     ink: '#1a1a1a',
     inkDimmed: '#6b6b6b',
@@ -112,6 +115,7 @@ export const pageThemes: Record<'paper-light' | 'sepia' | 'paper-dark' | 'black'
     artTint: '#1a1a1a',
   },
   sepia: {
+    dark: false,
     background: '#f4ecd8',
     ink: '#433422',
     inkDimmed: '#87765c',
@@ -121,6 +125,7 @@ export const pageThemes: Record<'paper-light' | 'sepia' | 'paper-dark' | 'black'
     artTint: '#433422',
   },
   'paper-dark': {
+    dark: true,
     background: '#1e1e1e',
     ink: '#d6d6d6',
     inkDimmed: '#8f8f8f',
@@ -130,6 +135,7 @@ export const pageThemes: Record<'paper-light' | 'sepia' | 'paper-dark' | 'black'
     artTint: '#d6d6d6',
   },
   black: {
+    dark: true,
     background: '#000000',
     ink: '#bdbdbd',
     inkDimmed: '#666666',

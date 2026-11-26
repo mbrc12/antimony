@@ -10,7 +10,6 @@ import { unzipSync } from 'fflate';
 import { parseEpub } from '../src/epub/index';
 import { buildImagePlan } from '../src/images/plan';
 import { imageDimensions } from '../src/images/dimensions';
-import { base64ToBytes, bytesToBase64 } from '../src/images/base64';
 
 const file = process.argv[2];
 if (!file || !file.endsWith('.epub')) {
@@ -85,11 +84,3 @@ bmp.set([0x42, 0x4d]);
 bmp.set([0x20, 0x01, 0, 0], 18); // 288
 bmp.set([0x10, 0x01, 0, 0], 22); // 272
 console.log('bmp 288x272     :', JSON.stringify(imageDimensions(bmp)));
-
-// ---- base64 round-trip with binary data
-const blob = new Uint8Array(300);
-for (let i = 0; i < blob.length; i++) blob[i] = (i * 7 + 13) & 0xff;
-const rt = base64ToBytes(bytesToBase64(blob));
-let same = rt.length === blob.length;
-for (let i = 0; same && i < blob.length; i++) same = rt[i] === blob[i];
-console.log(`base64 round-trip: ${same ? 'ok' : 'FAILED'} (${blob.length} bytes)`);

@@ -15,7 +15,7 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <BottomSheetModalProvider>
-        <Stack />
+        <Stack screenOptions={{ headerShown: false }} />
         <PortalHost />
       </BottomSheetModalProvider>
     </GestureHandlerRootView>
