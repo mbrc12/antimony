@@ -29,7 +29,7 @@
 import { useMemo, useRef, useState, type ComponentRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
-import { router } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, Settings2 } from 'lucide-react-native';
@@ -74,6 +74,9 @@ export default function Reader() {
 
   return (
     <View className="flex-1 bg-background">
+      {/* The reader owns every horizontal touch (page turns). The native
+          swipe-to-pop gesture must not steal them. */}
+      <Stack.Screen options={{ gestureEnabled: false }} />
       {phase.status === 'loading' && <Text className="text-foreground p-4">{phase.note}</Text>}
       {phase.status === 'error' && (
         <Text className="text-destructive p-4">failed: {phase.message}</Text>

@@ -67,6 +67,12 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     /* Theme switches ease instead of flashing one frame. */
     transition: background-color 180ms ease;
   }
+
+  /* Theme changes suppress the color fades while the wipe snapshot runs;
+     the wipe itself lives in the document styles next to the page-turn
+     snapshot rules. Engines without view transitions (and Reduce Motion)
+     keep these color fades. */
+  html.theme-wipe, html.theme-wipe body, html.theme-wipe #reader-content { transition: none; }
   /* Shrink the pagination viewport so every column has the same gutters. */
   body {
     box-sizing: border-box;

@@ -29,6 +29,7 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   let ignoreClickUntil = 0;
   let flowFrame;
   let lastProgressKey = '';
+  let appearanceApplied = false;
 
   function post(message) {
     window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -109,11 +110,29 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   }
 
   function setAppearance({ vars, tintMatrix }) {
-    setVars(vars);
-    root.dataset.tintImages = String(tintMatrix != null);
-    if (tintMatrix != null) {
-      document.getElementById('reader-image-tint-matrix').setAttribute('values', tintMatrix);
+    const apply = () => {
+      setVars(vars);
+      root.dataset.tintImages = String(tintMatrix != null);
+      if (tintMatrix != null) {
+        document.getElementById('reader-image-tint-matrix').setAttribute('values', tintMatrix);
+      }
+    };
+    // Wipe the screen for theme changes (new page background), but not for
+    // the first apply and not for tint-only changes. The class names the
+    // root element only while the transition runs so page turns keep their
+    // own snapshot scope.
+    const themeChanged = appearanceApplied
+      && vars['--page-bg'] != null
+      && vars['--page-bg'] !== root.style.getPropertyValue('--page-bg');
+    appearanceApplied = true;
+    if (!themeChanged || reduceMotion.matches || !document.startViewTransition) {
+      apply();
+      return;
     }
+    root.classList.add('theme-wipe');
+    const transition = document.startViewTransition(apply);
+    transition.ready.catch(() => {});
+    transition.finished.finally(() => root.classList.remove('theme-wipe'));
   }
 
   function remeasure() {

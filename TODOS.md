@@ -8,3 +8,4 @@
 8. [open] Right-side menus (contents, bookmarks, AI) — needs a design pass: which menus, icons, and drawer vs panel.
 9. [partial] Hyphenation is baked once per chapter and the toggle restores saved node values; parse + chapter prep are memoized in memory. Disk caching of the parsed book (so RAM can drop the 37.5 MB dict) is the next step.
 11. [done] UI animations: switches ease thumb and track (150 ms, respects Reduce Motion); the reader page eases background and ink on theme change (180 ms). Dropdown menus already fade; button press feedback stays instant by platform convention.
+12. [done] Theme changes wipe the content top-to-bottom over 360 ms (`themeWipeMs` in config), using the same view-transition snapshots as the page turn. First apply, tint-only changes, Reduce Motion, and WebViews without view transitions fall back to the 180 ms color fade.

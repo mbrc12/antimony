@@ -213,6 +213,7 @@
   "readerControls": {
     "drawerHeight": "45%",
     "drawerCornerRadius": 24,
+    "themeWipeMs": 360,
     "fontMenuMinWidth": 224,
     "fontMenuMaxHeight": 264,
     "iconButton": { "targetSize": 44, "iconSize": 21, "cornerRadius": 12 },

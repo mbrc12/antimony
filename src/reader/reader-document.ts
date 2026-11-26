@@ -24,6 +24,18 @@ html[data-reading-mode="paginated"] #reader-scroll {
   view-transition-name: reader-page;
   background: var(--page-bg);
 }
+/* Theme wipes capture the reader area as its own group and reveal the new
+   colors with a top-to-bottom sweep. Engines without view transitions (and
+   Reduce Motion) keep the simple color fade. */
+html.theme-wipe #reader-scroll { view-transition-name: theme-page; }
+::view-transition-old(theme-page) { animation: none; }
+::view-transition-new(theme-page) {
+  animation: theme-wipe ${config.readerControls.themeWipeMs}ms ease-in-out;
+}
+@keyframes theme-wipe {
+  from { clip-path: inset(0 0 100% 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
 ::view-transition-group(reader-page) {
   animation-duration: ${config.pagination.crossfadeMs}ms;
   animation-timing-function: ease-in-out;
