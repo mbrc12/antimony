@@ -27,26 +27,28 @@
  *   ReaderFooter()   — footer band ← design here
  */
 import { useMemo, useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, List, Settings2 } from 'lucide-react-native';
 import { IconButton } from '@/components/ui/icon-button';
+import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
-import { bodyMatterIndex, chapterBody } from '@/reader/content';
+import { chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
 import type { ReadingProgress } from '@/reader/reading-runtime';
 import type { BookMeta } from '@/epub/types';
-import { pageThemes, type PageTheme } from '@/theme/colors';
+import { pageThemes, readerAccent, type PageTheme } from '@/theme/colors';
+import config from '@/theme/config.json';
 
 /** Chrome fade duration (ms) — placeholder, tune freely. */
 const CHROME_FADE_MS = 180;
+const controls = config.readerControls;
 
 /**
  * Bar contents wrapper: fades with `visible`, untouchable when hidden.
@@ -73,19 +75,65 @@ function FadeContents({
 
 export default function Reader() {
   const { phase } = useSampleBook();
+  const pageTheme = pageThemes[defaultReaderPreferences.theme];
 
   return (
-    <View className="flex-1 bg-background">
+    <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
       {/* The reader owns every horizontal touch (page turns). The native
           swipe-to-pop gesture must not steal them. */}
       <Stack.Screen options={{ gestureEnabled: false }} />
-      {phase.status === 'loading' && <Text className="text-foreground p-4">{phase.note}</Text>}
+      {phase.status === 'loading' && (
+        <LoadingScreen progress={phase.progress} cover={phase.cover} pageTheme={pageTheme} />
+      )}
       {phase.status === 'error' && (
         <Text className="text-destructive p-4">failed: {phase.message}</Text>
       )}
       {phase.status === 'ready' && (
-        <ReaderScreen meta={phase.meta} files={phase.files} />
+        <ReaderScreen
+          meta={phase.meta}
+          files={phase.files}
+          texts={phase.texts}
+          initial={phase.initial}
+          readImage={phase.readImage}
+          cover={phase.cover}
+        />
       )}
+    </View>
+  );
+}
+
+// ─────────────────────────────────────────────── loading screen ← design here
+
+function LoadingScreen({
+  progress,
+  cover,
+  pageTheme,
+}: {
+  progress: number;
+  cover: Parameters<typeof BookCover>[0]['cover'];
+  pageTheme: PageTheme;
+}) {
+  const { width } = useWindowDimensions();
+  const coverWidth = Math.round(width * (parseFloat(controls.loadingCoverWidth) / 100));
+  const barWidth = Math.round(width * (parseFloat(controls.loadingBarWidth) / 100));
+  const percent = Math.max(0, Math.min(1, progress));
+
+  return (
+    <View style={styles.loading}>
+      <BookCover
+        cover={cover}
+        width={coverWidth}
+        height={Math.round(coverWidth * controls.loadingCoverAspect)}
+        placeholderColor={pageTheme.switchOff}
+        radius={controls.coverRadius}
+      />
+      <View
+        accessibilityRole="progressbar"
+        accessibilityValue={{ min: 0, max: 100, now: Math.round(percent * 100) }}
+        style={[styles.barTrack, { width: barWidth, backgroundColor: pageTheme.switchOff }]}
+      >
+        <View style={[styles.barFill, { width: `${percent * 100}%`, backgroundColor: readerAccent }]} />
+      </View>
     </View>
   );
 }
@@ -95,15 +143,23 @@ export default function Reader() {
 function ReaderScreen({
   meta,
   files,
+  texts,
+  initial,
+  readImage,
+  cover: _cover,
 }: {
   meta: BookMeta;
   files: Record<string, Uint8Array>;
+  texts: Map<number, string>;
+  initial: { index: number; body: string };
+  readImage: ReadEntry;
+  cover: Parameters<typeof BookCover>[0]['cover'];
 }) {
   // ── reader state (the settings drawer controls these) ──
   const [chromeVisible, setChromeVisible] = useState(true);
   const [progress, setProgress] = useState<ReadingProgress | null>(null);
   const [preferences, setPreferences] = useState(defaultReaderPreferences);
-  const [chapterIndex, setChapterIndex] = useState(() => bodyMatterIndex(meta));
+  const [chapterIndex, setChapterIndex] = useState(() => initial.index);
   // 'end' when the reader arrives from the next chapter (backwards)
   const [startAt, setStartAt] = useState<'start' | 'end'>('start');
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
@@ -114,10 +170,18 @@ function ReaderScreen({
   const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
   const chapterPosition = chapters.findIndex((chapter) => chapter.index === chapterIndex);
 
-  const chapter = useMemo(
-    () => chapterBody({ meta, files, spineIndex: chapterIndex }),
-    [meta, files, chapterIndex],
-  );
+  // Prepared text is warmed at load; image data URLs are built once per
+  // chapter on first visit and then reused for the session.
+  const inlined = useRef(new Map<number, string>([[initial.index, initial.body]]));
+  const chapter = useMemo(() => {
+    const cached = inlined.current.get(chapterIndex);
+    if (cached) return cached;
+    const text = texts.get(chapterIndex)
+      ?? chapterText({ meta, files, spineIndex: chapterIndex }).bodyHtml;
+    const body = inlineChapterImages({ text, meta, files, readImage, spineIndex: chapterIndex });
+    inlined.current.set(chapterIndex, body);
+    return body;
+  }, [meta, files, readImage, texts, chapterIndex]);
 
   /** Move to a neighbouring chapter; -1 arrives on its last page. */
   const moveChapter = (direction: 1 | -1): void => {
@@ -158,7 +222,7 @@ function ReaderScreen({
       {/* reading area — fixed viewport between the two bars */}
       <View style={{ flex: 1 }}>
         <ReaderHtml
-          bodyHtml={chapter.bodyHtml}
+          bodyHtml={chapter}
           language={meta.languages[0]}
           startAt={startAt}
           preferences={preferences}
@@ -296,3 +360,9 @@ function ReaderFooter({
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 28 },
+  barTrack: { height: controls.loadingBarHeight, borderRadius: controls.loadingBarHeight, overflow: 'hidden' },
+  barFill: { height: '100%', borderRadius: controls.loadingBarHeight },
+});

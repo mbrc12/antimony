@@ -19,10 +19,15 @@ import enGB from 'hyphenation.en-gb';
 import type { BookMeta } from '@/epub/types';
 import { resolvePath } from '@/epub/parse';
 
+/** Reads one zip entry, used for image bytes on demand. */
+export type ReadEntry = (path: string) => Uint8Array | undefined;
+
 export interface ChapterBodyInput {
   meta: BookMeta;
-  /** unzipped epub entries */
+  /** unzipped epub text entries */
   files: Record<string, Uint8Array>;
+  /** lazily read image entries; falls back to `files` when present */
+  readImage?: ReadEntry;
   /** spine index to render */
   spineIndex: number;
 }
@@ -34,7 +39,7 @@ export interface ChapterBody {
   path: string;
 }
 
-export function chapterBody(input: ChapterBodyInput): ChapterBody {
+export function chapterText(input: ChapterBodyInput): ChapterBody {
   const { meta, files, spineIndex } = input;
 
   const item = meta.spine[spineIndex];
@@ -72,31 +77,60 @@ export function chapterBody(input: ChapterBodyInput): ChapterBody {
   }
   const bookCss = bookStyles.map((css) => `<style>${css}</style>`).join('');
 
-  // A <link> inside the body would still try to load a relative URL and
-  // fail; drop the tag (its bytes are already inlined above).
+  // Soft hyphens are baked once per chapter. The toggle is applied to the
+  // loaded document, so baking stays independent of the current setting.
   body = body.replace(/<link\b[^>]*>/gi, '');
-
-  // Inline image bytes: WebViews can reject relative/file:// URLs even when
-  // the same cache path works in the native image component. Reuse the encoded
-  // result if the chapter references the same image more than once.
-  const encodedImages = new Map<string, string>();
-  body = body.replace(
-    /(<img\b[^>]*\bsrc\s*=\s*["'])([^"']+)(["'])/gi,
-    (_m, open: string, src: string, close: string) => {
-      let dataUrl = encodedImages.get(src);
-      if (dataUrl === undefined) {
-        dataUrl = chapterImageDataUrl({ src, itemDir, meta, files });
-        encodedImages.set(src, dataUrl);
-      }
-      return `${open}${dataUrl}${close}`;
-    },
-  );
-
-  // Soft hyphens are baked once per chapter. The toggle stays CSS-only.
   const hyphenator = hyphenatorFor(meta.languages[0]);
   if (hyphenator) body = bakeSoftHyphens(body, hyphenator);
 
   return { bodyHtml: bookCss + body, path: item.path };
+}
+
+interface InlineImagesInput {
+  /** prepared chapter text from chapterText */
+  text: string;
+  meta: BookMeta;
+  files: Record<string, Uint8Array>;
+  readImage?: ReadEntry;
+  spineIndex: number;
+}
+
+/**
+ * Embed a prepared chapter's images as data URLs. WebViews can reject
+ * relative/file:// URLs even when the same cache path works in the native
+ * image component. Callers cache the result per chapter.
+ */
+export function inlineChapterImages(input: InlineImagesInput): string {
+  const { text, meta, files, readImage, spineIndex } = input;
+  const item = meta.spine[spineIndex];
+  if (!item) return text;
+  const itemDir = dirOf(item.path);
+  const encoded = new Map<string, string>();
+  return text.replace(
+    /(<img\b[^>]*\bsrc\s*=\s*["'])([^"']+)(["'])/gi,
+    (_m, open: string, src: string, close: string) => {
+      let dataUrl = encoded.get(src);
+      if (dataUrl === undefined) {
+        dataUrl = chapterImageDataUrl({ src, itemDir, meta, files, readImage });
+        encoded.set(src, dataUrl);
+      }
+      return `${open}${dataUrl}${close}`;
+    },
+  );
+}
+
+/** Prepared text plus embedded images, for one-shot rendering and tests. */
+export function chapterBody(input: ChapterBodyInput): ChapterBody {
+  const prepared = chapterText(input);
+  return {
+    bodyHtml: inlineChapterImages({
+      text: prepared.bodyHtml,
+      meta: input.meta,
+      files: input.files,
+      spineIndex: input.spineIndex,
+    }),
+    path: prepared.path,
+  };
 }
 
 /** Pattern packs the reader bundles, keyed by normalized book language. */
@@ -187,12 +221,13 @@ function chapterImageDataUrl(args: {
   itemDir: string;
   meta: BookMeta;
   files: Record<string, Uint8Array>;
+  readImage?: ReadEntry;
 }): string {
-  const { src, itemDir, meta, files } = args;
+  const { src, itemDir, meta, files, readImage } = args;
   try {
     const zipPath = resolvePath(itemDir, src);
     const entry = Object.values(meta.manifest).find((resource) => resource.path === zipPath);
-    const bytes = files[zipPath];
+    const bytes = files[zipPath] ?? readImage?.(zipPath);
     if (!entry?.mediaType.startsWith('image/') || !bytes) return src;
     return `data:${entry.mediaType};base64,${fromByteArray(bytes)}`;
   } catch {

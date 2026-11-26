@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { Link } from 'expo-router';
 import { Image } from 'expo-image';
+import { unzipSync } from 'fflate';
 import { useSampleBook } from '@/reader/use-sample-book';
 import type { BookMeta, TocNode } from '@/epub/types';
 import { extractImages, type RawImageReport } from '@/images/import';
@@ -27,9 +28,9 @@ export default function EpubDebug() {
   return (
     <ScrollView>
       <View style={{ padding: 12 }}>
-        {phase.status === 'loading' && <Text>loading alice… {phase.note}</Text>}
+        {phase.status === 'loading' && <Text>loading alice… {Math.round(phase.progress * 100)}%</Text>}
         {phase.status === 'error' && <Text>failed: {phase.message}</Text>}
-        {phase.status === 'ready' && <ImageCacheDump meta={phase.meta} files={phase.files} />}
+        {phase.status === 'ready' && <ImageCacheDump meta={phase.meta} zipBytes={phase.zipBytes} />}
         <View style={{ marginTop: 24 }}>
           <Text>← back: </Text>
           <Link href="/gallery">gallery</Link>
@@ -39,19 +40,21 @@ export default function EpubDebug() {
   );
 }
 
-function ImageCacheDump({ meta, files }: { meta: BookMeta; files: Record<string, Uint8Array> }) {
+function ImageCacheDump({ meta, zipBytes }: { meta: BookMeta; zipBytes: Uint8Array }) {
   const [images, setImages] = useState<RawImageReport>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
     let cancelled = false;
+    // The reader unzips text only; this debug view wants every entry.
+    const files = unzipSync(zipBytes);
     extractImages({ files, meta }).then((report) => {
       if (!cancelled) setImages(report);
     }).catch((error: unknown) => {
       if (!cancelled) setError(String(error));
     });
     return () => { cancelled = true; };
-  }, [files, meta]);
+  }, [zipBytes, meta]);
 
   if (error) return <Text>failed: {error}</Text>;
   if (!images) return <Text>extracting images…</Text>;
