@@ -8,10 +8,11 @@ export function buildReaderDocument(
   flow: ReadingFlow,
   language?: string,
   hyphenate?: boolean,
+  startAt: 'start' | 'end' = 'start',
 ): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
-<html lang="${lang}" data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
+<html lang="${lang}" data-start-at="${startAt}" data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>

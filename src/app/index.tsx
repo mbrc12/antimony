@@ -32,10 +32,12 @@ import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated'
 import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ChevronLeft, Settings2 } from 'lucide-react-native';
+import { ChevronLeft, List, Settings2 } from 'lucide-react-native';
 import { IconButton } from '@/components/ui/icon-button';
+import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
+import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, chapterBody } from '@/reader/content';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
@@ -101,18 +103,43 @@ function ReaderScreen({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [progress, setProgress] = useState<ReadingProgress | null>(null);
   const [preferences, setPreferences] = useState(defaultReaderPreferences);
+  const [chapterIndex, setChapterIndex] = useState(() => bodyMatterIndex(meta));
+  // 'end' when the reader arrives from the next chapter (backwards)
+  const [startAt, setStartAt] = useState<'start' | 'end'>('start');
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
+  const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
 
+  const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
+  const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
+  const chapterPosition = chapters.findIndex((chapter) => chapter.index === chapterIndex);
+
   const chapter = useMemo(
-    () => chapterBody({ meta, files, spineIndex: bodyMatterIndex(meta) }),
-    [meta, files],
+    () => chapterBody({ meta, files, spineIndex: chapterIndex }),
+    [meta, files, chapterIndex],
   );
+
+  /** Move to a neighbouring chapter; -1 arrives on its last page. */
+  const moveChapter = (direction: 1 | -1): void => {
+    const target = chapters[chapterPosition + direction];
+    if (!target) return;
+    setProgress(null);
+    setStartAt(direction === -1 ? 'end' : 'start');
+    setChapterIndex(target.index);
+  };
+
+  const openChapter = (entry: ContentsEntry): void => {
+    contentsRef.current?.dismiss();
+    setProgress(null);
+    setStartAt('start');
+    setChapterIndex(entry.index);
+  };
 
   const onMessage = (message: ReaderHtmlMessage): void => {
     // center tap: hide/show the bar CONTENTS (slots stay reserved)
     if (message.type === 'toggle') setChromeVisible((v) => !v);
     if (message.type === 'progress') setProgress(message.progress);
+    if (message.type === 'chapter') moveChapter(message.direction);
   };
 
   return (
@@ -124,6 +151,7 @@ function ReaderScreen({
         title={meta.titles.find((t) => t.type === 'main')?.value ?? 'Untitled'}
         pageTheme={pageTheme}
         onBack={() => router.navigate('/gallery')}
+        onContents={() => contentsRef.current?.present()}
         onSettings={() => settingsRef.current?.present()}
       />
 
@@ -132,6 +160,7 @@ function ReaderScreen({
         <ReaderHtml
           bodyHtml={chapter.bodyHtml}
           language={meta.languages[0]}
+          startAt={startAt}
           preferences={preferences}
           onMessage={onMessage}
         />
@@ -145,6 +174,14 @@ function ReaderScreen({
         value={preferences}
         onChange={(patch) => setPreferences((previous) => ({ ...previous, ...patch }))}
       />
+
+      <ReaderContentsSheet
+        ref={contentsRef}
+        entries={contents}
+        currentIndex={chapterIndex}
+        theme={pageTheme}
+        onSelect={openChapter}
+      />
     </View>
   );
 }
@@ -156,6 +193,7 @@ function ReaderHeader({
   title,
   pageTheme,
   onBack,
+  onContents,
   onSettings,
 }: {
   /** contents shown; the slot (and its size) is always reserved */
@@ -163,6 +201,7 @@ function ReaderHeader({
   title: string;
   pageTheme: PageTheme;
   onBack: () => void;
+  onContents: () => void;
   onSettings: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -199,6 +238,10 @@ function ReaderHeader({
         >
           {title}
         </Text>
+
+        {/* contents — borderless, one icon */}
+        <IconButton icon={List} label="Contents" color={pageTheme.ink}
+          pressedColor={pageTheme.pressed} onPress={onContents} />
 
         {/* settings — borderless, one icon */}
         <IconButton icon={Settings2} label="Reader settings" color={pageTheme.ink}

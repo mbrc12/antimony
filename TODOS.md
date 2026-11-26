@@ -5,7 +5,9 @@
 5. [testing] Continuous mode now culls offscreen blocks (`content-visibility: auto` + remembered block heights). Needs an on-device scroll check; unsupported WebViews ignore it.
 6. [done] Side margin steps now go up to 48 px (`marginSteps` in config).
 7. [done] Reader header title uses single-line tail ellipsis.
-8. [open] Right-side menus (contents, bookmarks, AI) — needs a design pass: which menus, icons, and drawer vs panel.
+8. [done] Contents drawer with Contents and Bookmarks tabs; multi-chapter reading via page turns, continuous scroll, and TOC jumps. Bookmarks tab is an empty placeholder.
 9. [partial] Hyphenation is baked once per chapter and the toggle restores saved node values; parse + chapter prep are memoized in memory. Disk caching of the parsed book (so RAM can drop the 37.5 MB dict) is the next step.
 11. [done] UI animations: switches ease thumb and track (150 ms, respects Reduce Motion); the reader page eases background and ink on theme change (180 ms). Dropdown menus already fade; button press feedback stays instant by platform convention.
 12. [done] Theme changes wipe the content top-to-bottom over 360 ms (`themeWipeMs` in config), using the same view-transition snapshots as the page turn. First apply, tint-only changes, Reduce Motion, and WebViews without view transitions fall back to the 180 ms color fade.
+13. Weird lag at chapter boundaries -- not good.
+14. Links not working at all -- not outside, not internal

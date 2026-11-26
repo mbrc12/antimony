@@ -18,7 +18,10 @@
 - Continuous mode scrolls vertically. Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
   - Page turn: Fast fade blends the outgoing page into the incoming page without a blank frame. Instant skips the animation. Reduce Motion and older WebViews also use Instant.
-- Changing between continuous and paginated reading keeps the nearest visible text when possible. Both modes currently read the sample chapter.
+- The reader shows one spine document at a time. Page turns at a chapter edge load the neighbouring chapter (backwards lands on its last page), and in continuous mode reaching the end of the text loads the next chapter.
+- The header's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
+- Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.
+- Changing between continuous and paginated reading keeps the nearest visible text when possible.
 - Changing the page theme wipes the reader content top-to-bottom (`themeWipeMs` in the configuration). Reduce Motion and older WebViews fall back to a short color fade, and the first paint applies without animation.
 - Chapter images are embedded as data URLs so WebView loading does not rely on local-file URL access. Paginated mode caps image height to the usable page and keeps figures together where possible. The default width cap is element-level, so a book's own figure rules (half-page plates, full-width scans) override it.
 - The book's own stylesheets are kept and layered under the reader's. Anything the reader does not define comes from the book: small-caps centered chapter headers, verse line indentation, `b`/`strong` styling, and so on. Image filters are the exception — the Tint images switch is the only inversion, because book dark-mode rules would otherwise follow the system setting instead of the page theme.

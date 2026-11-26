@@ -30,6 +30,12 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   let flowFrame;
   let lastProgressKey = '';
   let appearanceApplied = false;
+  // Chapter boundaries: the runtime asks the app for the neighbouring
+  // document; the app swaps the WebView source and passes a start position.
+  let chapterRequested = false;
+  // Backwards navigation lands on the chapter's last page and stays there
+  // until the reader interacts, even as fonts and images settle the layout.
+  let pinToEnd = root.dataset.startAt === 'end';
 
   function post(message) {
     window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -58,7 +64,11 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
 
   async function turn(delta) {
     if (!paginated() || pageTransition) return;
-    const target = clamp(page + delta, 1, pageCount());
+    pinToEnd = false;
+    const pages = pageCount();
+    if (page + delta > pages) return requestChapter(1);
+    if (page + delta < 1) return requestChapter(-1);
+    const target = page + delta;
     if (target === page) return;
     if (flow.pageTransition === 'instant' || reduceMotion.matches || !document.startViewTransition) {
       showPage(target);
@@ -135,9 +145,20 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     transition.finished.finally(() => root.classList.remove('theme-wipe'));
   }
 
+  function requestChapter(direction) {
+    if (chapterRequested) return;
+    chapterRequested = true;
+    post({ type: 'chapter', direction });
+  }
+
   function remeasure() {
-    if (paginated()) showPage(page);
-    else reportProgress();
+    if (paginated()) {
+      if (pinToEnd) page = pageCount();
+      showPage(page);
+    } else {
+      if (pinToEnd) scrolling().scrollTop = scrollLimit();
+      reportProgress();
+    }
   }
 
   let layoutFrame;
@@ -247,7 +268,15 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   });
 
   window.addEventListener('scroll', () => {
-    if (!paginated()) scheduleRemeasure();
+    if (!paginated()) {
+      pinToEnd = false;
+      // Reaching the end of one document continues into the next chapter;
+      // reading upward stays put (documents are loaded one at a time).
+      if (!chapterRequested && scrollLimit() > 0 && scrolling().scrollTop >= scrollLimit() - 2) {
+        requestChapter(1);
+      }
+      scheduleRemeasure();
+    }
   }, { passive: true });
   window.addEventListener('resize', scheduleRemeasure);
   for (const image of document.images) {
@@ -266,8 +295,8 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     },
   };
   if (root.dataset.hyphenate === 'false') applyHyphens(false);
-  post({ type: 'ready' });
   remeasure();
+  post({ type: 'ready' });
 })();
 `;
 }

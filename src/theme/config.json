@@ -212,6 +212,8 @@
   },
   "readerControls": {
     "drawerHeight": "45%",
+    "contentsDrawerHeight": "70%",
+    "contentsIndent": 16,
     "drawerCornerRadius": 24,
     "themeWipeMs": 360,
     "fontMenuMinWidth": 224,

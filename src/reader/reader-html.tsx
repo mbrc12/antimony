@@ -11,11 +11,15 @@ import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 export type ReaderHtmlMessage =
   | { type: 'ready' }
   | { type: 'toggle' }
-  | { type: 'progress'; progress: ReadingProgress };
+  | { type: 'progress'; progress: ReadingProgress }
+  /** page turn past a chapter edge, or continuous scroll off the end */
+  | { type: 'chapter'; direction: 1 | -1 };
 
 interface ReaderHtmlProps {
   bodyHtml: string;
   language: string | undefined;
+  /** Start on the first page, or the last page when arriving backwards. */
+  startAt?: 'start' | 'end';
   preferences: ReaderPreferences;
   onMessage(message: ReaderHtmlMessage): void;
 }
@@ -26,7 +30,7 @@ const INITIAL_FLOW: ReadingFlow = {
   pageTransition: defaultReaderPreferences.pageTransition,
 };
 
-export function ReaderHtml({ bodyHtml, language, preferences, onMessage }: ReaderHtmlProps) {
+export function ReaderHtml({ bodyHtml, language, startAt = 'start', preferences, onMessage }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
   const [documentVersion, setDocumentVersion] = useState(0);
   const { theme, font, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = preferences;
@@ -45,11 +49,12 @@ export function ReaderHtml({ bodyHtml, language, preferences, onMessage }: Reade
         INITIAL_FLOW,
         language,
         preferences.hyphenate,
+        startAt,
       ),
     }),
     // Deliberate: preferences.hyphenate is read once per document build.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [bodyHtml, language],
+    [bodyHtml, language, startAt],
   );
 
   useEffect(() => {
