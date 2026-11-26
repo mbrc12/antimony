@@ -2,14 +2,21 @@ import config from '@/theme/config.json';
 import type { ReadingFlow } from './preferences';
 import { readingRuntime } from './reading-runtime';
 
-export function buildReaderDocument(body: string, css: string, flow: ReadingFlow, language?: string): string {
+export function buildReaderDocument(
+  body: string,
+  css: string,
+  flow: ReadingFlow,
+  language?: string,
+  hyphenate?: boolean,
+): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
-<html lang="${lang}" data-reading-mode="${flow.readingMode}">
+<html lang="${lang}" data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
 <style>
+html { -webkit-locale: '${lang}'; }
 ${css}
 /* Snapshot only the book page, with the paper color in both frames. */
 :root { view-transition-name: none; }

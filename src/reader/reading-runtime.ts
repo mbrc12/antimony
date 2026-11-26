@@ -82,6 +82,32 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
   }
 
+  // Hyphenation is baked into the source as U+00AD. Engines disagree on
+  // whether hyphens:none suppresses those characters (WebKit often does
+  // not), so the toggle strips and restores them physically. Node values are
+  // kept so toggling back costs one array pass, not a re-bake.
+  let shyStripped = false;
+  const shyOriginals = [];
+
+  function applyHyphens(on) {
+    if (on === !shyStripped) return;
+    if (on) {
+      for (const [node, value] of shyOriginals) node.nodeValue = value;
+      shyOriginals.length = 0;
+      shyStripped = false;
+    } else {
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.nodeValue.indexOf('\u00AD') !== -1) {
+          shyOriginals.push([node, node.nodeValue]);
+          node.nodeValue = node.nodeValue.replace(/\u00AD/g, '');
+        }
+      }
+      shyStripped = true;
+    }
+  }
+
   function setAppearance({ vars, tintMatrix }) {
     setVars(vars);
     root.dataset.tintImages = String(tintMatrix != null);
@@ -210,7 +236,17 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     image.addEventListener('error', scheduleRemeasure);
   }
 
-  window.__reader = { setFlow, setAppearance, setFont, setLayout(vars) { setVars(vars); scheduleRemeasure(); } };
+  window.__reader = {
+    setFlow,
+    setAppearance,
+    setFont,
+    setLayout(vars) {
+      setVars(vars);
+      if ('--hyphens' in vars) applyHyphens(vars['--hyphens'] !== 'none');
+      scheduleRemeasure();
+    },
+  };
+  if (root.dataset.hyphenate === 'false') applyHyphens(false);
   post({ type: 'ready' });
   remeasure();
 })();

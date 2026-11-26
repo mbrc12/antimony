@@ -20,8 +20,6 @@ interface ReaderHtmlProps {
   onMessage(message: ReaderHtmlMessage): void;
 }
 
-const INITIAL_CSS = readerCss(pageThemes[defaultReaderPreferences.theme], defaultReaderPreferences);
-
 const INITIAL_FLOW: ReadingFlow = {
   readingMode: defaultReaderPreferences.readingMode,
   pageDirection: defaultReaderPreferences.pageDirection,
@@ -34,7 +32,23 @@ export function ReaderHtml({ bodyHtml, language, preferences, onMessage }: Reade
   const { theme, font, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = preferences;
   const { readingMode, pageDirection, pageTransition } = preferences;
   const source = useMemo(
-    () => ({ html: buildReaderDocument(bodyHtml, INITIAL_CSS, INITIAL_FLOW, language) }),
+    () => ({
+      // Hyphenation is baked into bodyHtml and gated by the runtime, so the
+      // initial document captures the current toggle once; later changes go
+      // through setLayout instead of rebuilding the WebView.
+      html: buildReaderDocument(
+        bodyHtml,
+        readerCss(pageThemes[defaultReaderPreferences.theme], {
+          ...defaultReaderPreferences,
+          hyphenate: preferences.hyphenate,
+        }),
+        INITIAL_FLOW,
+        language,
+        preferences.hyphenate,
+      ),
+    }),
+    // Deliberate: preferences.hyphenate is read once per document build.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [bodyHtml, language],
   );
 

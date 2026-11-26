@@ -395,5 +395,5 @@ const styles = StyleSheet.create({
   fontPicker: { flexShrink: 1 },
   fontStatus: { paddingHorizontal: 8, paddingVertical: 6 },
   fontRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 8, borderRadius: 8 },
-  fontName: { flexShrink: 1, fontSize: controls.fontPreviewSize },
+  fontName: { flexShrink: 1 },
 });

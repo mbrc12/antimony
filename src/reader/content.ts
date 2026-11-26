@@ -7,8 +7,15 @@
  *     where it defines values, so unstyled details survive from the book)
  *   - embeds referenced image bytes as data URLs so WebView loading does not
  *     depend on local-file URL access or a baseUrl
+ *   - bakes soft hyphens into the prose. WKWebView's `hyphens: auto` is
+ *     unreliable (dictionaries are often unavailable), but every engine
+ *     breaks lines at U+00AD under the default `hyphens: manual`. The
+ *     Hyphenation toggle is pure CSS either way: `none` hides the baked
+ *     breaks, `auto`/`manual` reveals them.
  */
 import { fromByteArray } from 'base64-js';
+import Hypher from 'hypher';
+import enGB from 'hyphenation.en-gb';
 import type { BookMeta } from '@/epub/types';
 import { resolvePath } from '@/epub/parse';
 
@@ -85,7 +92,72 @@ export function chapterBody(input: ChapterBodyInput): ChapterBody {
     },
   );
 
+  // Soft hyphens are baked once per chapter. The toggle stays CSS-only.
+  const hyphenator = hyphenatorFor(meta.languages[0]);
+  if (hyphenator) body = bakeSoftHyphens(body, hyphenator);
+
   return { bodyHtml: bookCss + body, path: item.path };
+}
+
+/** Pattern packs the reader bundles, keyed by normalized book language. */
+const hyphenationPacks: Record<string, () => Hypher> = {
+  'en-gb': () => new Hypher(enGB),
+};
+
+function hyphenatorFor(language: string | undefined): Hypher | undefined {
+  const pack = hyphenationPacks[(language ?? '').toLowerCase()];
+  return pack?.();
+}
+
+/** Words worth hyphenating: letters, digits never, apostrophes/hyphens kept. */
+const wordPattern = /[\p{L}\p{M}]+(?:['\u2019\u00AD-][\p{L}\p{M}]+)*/gu;
+
+/**
+ * Insert U+00AD at dictionary break points in the chapter's text nodes.
+ * Style/script contents and title blocks (h1-h6, hgroup, header) are left
+ * alone: the book's heading CSS sets `hyphens: none`, and unhyphenated
+ * titles read better anyway.
+ */
+function bakeSoftHyphens(html: string, hyphenator: Hypher): string {
+  const parts = html.split(/(<[^>]+>)/);
+  const skipStack: string[] = [];
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (i % 2 === 1) {
+      const tag = /^<\s*(\/?)([a-zA-Z][^\s>/]*)/.exec(part);
+      if (tag && !part.endsWith('/>')) {
+        const name = tag[2].toLowerCase();
+        if (tag[1] === '/') {
+          if (skipStack[skipStack.length - 1] === name) skipStack.pop();
+        } else if (name === 'style' || name === 'script' || /^h[1-6]$/.test(name)
+          || name === 'hgroup' || name === 'header') {
+          skipStack.push(name);
+        }
+      }
+      out += part;
+      continue;
+    }
+    if (skipStack.length) {
+      out += part;
+      continue;
+    }
+    out += part.replace(wordPattern, (word) => {
+      if (word.includes('\u00AD')) return word; // already marked by the publisher
+      if (word.length < 5) return word;
+      const pieces = hyphenator.hyphenate(word);
+      let baked = pieces[0];
+      for (let i = 1; i < pieces.length; i++) {
+        // A piece ending in its own break character (hard hyphen, slash)
+        // already offers a line break; adding U+00AD next to it would render
+        // a double hyphen when the line breaks there.
+        if (!/[\u2010\/-]$/.test(pieces[i - 1])) baked += '\u00AD';
+        baked += pieces[i];
+      }
+      return baked;
+    });
+  }
+  return out;
 }
 
 function dirOf(path: string): string {

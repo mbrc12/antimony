@@ -45,6 +45,8 @@
         "expo-web-browser": "~58.1.0",
         "fast-xml-parser": "^5.12.1",
         "fflate": "^0.8.3",
+        "hyphenation.en-gb": "^0.2.1",
+        "hypher": "^0.2.5",
         "lucide-react-native": "^1.21.0",
         "parse5": "^8.1.1",
         "react": "19.3.0",
@@ -819,6 +821,10 @@
     "http-errors": ["http-errors@2.0.1", "", { "dependencies": { "depd": "~2.0.0", "inherits": "~2.0.4", "setprototypeof": "~1.2.0", "statuses": "~2.0.2", "toidentifier": "~1.0.1" } }, "sha512-4FbRdAX+bSdmo4AUFuS0WNiPz8NgFt+r8ThgNWmlrjQjt1Q7ZR9+zTlce2859x4KSXrwIsaeTqDoKQmtP8pLmQ=="],
 
     "https-proxy-agent": ["https-proxy-agent@7.0.6", "", { "dependencies": { "agent-base": "^7.1.2", "debug": "4" } }, "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw=="],
+
+    "hyphenation.en-gb": ["hyphenation.en-gb@0.2.1", "", { "dependencies": { "hypher": "*" } }, "sha512-OByWedPBW/qo2OYIKp0d2qI8V2PKqnHOrifHJjTzG+ImsZQkeuoJ0i2ggL1LfAPzLCXKGbOv8HfiuR0i70Zh9g=="],
+
+    "hypher": ["hypher@0.2.5", "", {}, "sha512-kUTpuyzBWWDO2VakmjHC/cxesg4lKQP+Fdc+7lrK4yvjNjkV9vm5UTZMDAwOyyHTOpbkYrAMlNZHG61NnE9vYQ=="],
 
     "ignore": ["ignore@5.3.2", "", {}, "sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g=="],
 

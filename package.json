@@ -43,6 +43,8 @@
     "expo-web-browser": "~58.1.0",
     "fast-xml-parser": "^5.12.1",
     "fflate": "^0.8.3",
+    "hyphenation.en-gb": "^0.2.1",
+    "hypher": "^0.2.5",
     "lucide-react-native": "^1.21.0",
     "parse5": "^8.1.1",
     "react": "19.3.0",

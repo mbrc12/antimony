@@ -11,7 +11,7 @@
 - `src/components/reader-settings-sheet.tsx` owns the drawer layout. The gallery uses the same drawer with separate preview state.
 - `src/reader/reader-html.tsx` applies changes without reloading the chapter. The reader keeps the current page number when it can.
 - The line spacing and side margin sliders snap to the values in the configuration. The paragraph switch uses either first-line indents or gaps between paragraphs.
-- Hyphenation uses the book language and the WebView's dictionaries. The reader does not download fonts from Google at runtime.
+- Hyphenation is baked, not requested. Chapter preparation inserts soft hyphens at dictionary break points (Hypher with bundled `en-GB` patterns; other languages fall back to the WebView's own dictionaries or no hyphenation). This is because WKWebView's `hyphens: auto` is unreliable on-device — embedded WebViews often ship without hyphenation dictionaries, and WebKit does not consistently suppress U+00AD under `hyphens: none` either. The Hyphenation toggle therefore strips and restores the baked characters directly in the reader document, which no CSS property can revoke. The document also sets `-webkit-locale`. Baked soft hyphens are invisible except at line ends, but copied text can include them. The reader does not download fonts from Google at runtime.
 - **Tint images** starts off. Turn it on to map white to the selected page background and black to its `artTint` color. Transparent areas stay transparent.
 - Continuous mode scrolls vertically. Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.

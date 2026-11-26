@@ -214,7 +214,6 @@
     "drawerHeight": "45%",
     "drawerCornerRadius": 24,
     "themePreviewFontSize": 22,
-    "fontPreviewSize": 17,
     "fontMenuMinWidth": 224,
     "fontMenuMaxHeight": 264,
     "iconButton": { "targetSize": 44, "iconSize": 21, "cornerRadius": 12 },
