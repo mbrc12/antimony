@@ -1,6 +1,6 @@
 /*
  * Token names + placeholder values (shadcn neutral, oklch).
- * The real values live in src/theme/colors.ts, applied at startup via
+ * Edit active palettes in src/theme/config.json. They are applied at startup via
  * Uniwind.updateCSSVariables(). Edit colors there, not here.
  * This file defines the variable set and the Tailwind utility names.
  */

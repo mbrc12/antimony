@@ -1,7 +1,6 @@
 /**
- * Pushes src/theme/colors.ts values into Uniwind's CSS variable store.
- * Called once at app start (see src/app/_layout.tsx) so the colors.ts file
- * is the single source of truth — global.css only names the variables.
+ * Applies app palettes from config.json to Uniwind at startup.
+ * global.css declares the variables and keeps build-time defaults.
  */
 
 import { Uniwind } from 'uniwind';

@@ -27,7 +27,8 @@
       "expo-secure-store",
       "expo-web-browser",
       "expo-image",
-      "expo-sqlite"
+      "expo-sqlite",
+      "expo-font"
     ],
     "experiments": {
       "typedRoutes": true

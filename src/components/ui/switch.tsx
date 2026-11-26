@@ -2,10 +2,34 @@ import { cn } from '@/lib/utils';
 import * as SwitchPrimitives from '@rn-primitives/switch';
 import { Platform } from 'react-native';
 
-function Switch({
-  className,
-  ...props
-}: React.ComponentProps<typeof SwitchPrimitives.Root>) {
+type SwitchProps = React.ComponentProps<typeof SwitchPrimitives.Root> & {
+  palette?: { on: string; off: string; thumb: string };
+  metrics?: { width: number; height: number; thumbSize: number; inset: number };
+};
+
+function Switch({ className, palette, metrics, ...props }: SwitchProps) {
+  if (palette && metrics) {
+    const { width, height, thumbSize, inset } = metrics;
+    return (
+      <SwitchPrimitives.Root
+        className={cn('shrink-0 flex-row items-center rounded-full', className)}
+        hitSlop={6}
+        style={{ width, height, paddingHorizontal: inset, backgroundColor: props.checked ? palette.on : palette.off }}
+        {...props}
+      >
+        <SwitchPrimitives.Thumb
+          className="rounded-full"
+          style={{
+            width: thumbSize,
+            height: thumbSize,
+            backgroundColor: palette.thumb,
+            transform: [{ translateX: props.checked ? width - thumbSize - inset * 2 : 0 }],
+          }}
+        />
+      </SwitchPrimitives.Root>
+    );
+  }
+
   return (
     <SwitchPrimitives.Root
       className={cn(

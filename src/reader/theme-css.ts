@@ -6,7 +6,9 @@
  * non-color value here is a PLACEHOLDER for the user to direct.
  */
 
-import type { PageTheme } from '@/theme/colors';
+import { readerAccent, type PageTheme } from '@/theme/colors';
+import config from '@/theme/config.json';
+import type { ReaderPreferences } from './preferences';
 
 /** PageTheme → CSS custom properties (also used for live theme changes). */
 export function pageThemeVars(t: PageTheme): Record<string, string> {
@@ -14,19 +16,27 @@ export function pageThemeVars(t: PageTheme): Record<string, string> {
     '--page-bg': t.background,
     '--ink': t.ink,
     '--ink-dimmed': t.inkDimmed,
-    '--accent': t.accent,
+    '--accent': readerAccent,
     '--link': t.link,
     '--selection': t.selection,
+    '--pressed': t.pressed,
   };
 }
 
-/** Placeholder typography values — user-directed later. */
-export interface ReaderTypography {
-  fontPx: number;
-  lineHeight: number;
-}
+export type TextLayout = Omit<ReaderPreferences, 'theme' | 'font'>;
 
-export const DEFAULT_TYPOGRAPHY: ReaderTypography = { fontPx: 17, lineHeight: 1.6 };
+export function textLayoutVars(layout: TextLayout) {
+  const { fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = layout;
+  return {
+    '--font-px': `${fontSize}px`,
+    '--line-height': String(lineHeight),
+    '--page-pad-x': `${margin}px`,
+    '--paragraph-indent': indentParagraphs ? `${config.reader.paragraphIndentEm}em` : '0',
+    '--paragraph-gap': indentParagraphs ? '0' : `${config.reader.paragraphGapEm}em`,
+    '--text-align': justify ? 'justify' : 'start',
+    '--hyphens': hyphenate ? 'auto' : 'none',
+  };
+}
 
 /**
  * The complete reader stylesheet.
@@ -37,19 +47,15 @@ export const DEFAULT_TYPOGRAPHY: ReaderTypography = { fontPx: 17, lineHeight: 1.
  * Horizontal page margins are per-column padding on every direct child,
  * which keeps text off the screen edges without breaking the math.
  */
-export function readerCss(t: PageTheme, ty: ReaderTypography = DEFAULT_TYPOGRAPHY): string {
-  const vars = Object.entries(pageThemeVars(t))
+export function readerCss(theme: PageTheme, preferences: ReaderPreferences): string {
+  const vars = Object.entries({ ...pageThemeVars(theme), ...textLayoutVars(preferences) })
     .map(([k, v]) => `${k}: ${v};`)
     .join('\n  ');
 
   return `
   :root {
     ${vars}
-    --font-px: ${ty.fontPx}px;
-    --line-height: ${ty.lineHeight};
-    --page-pad-x: 18px;          /* placeholder horizontal page margin */
-    --page-pad-y: 24px;          /* placeholder vertical page margin   */
-    --font-family: 'Iowan Old Style', 'Palatino', Georgia, serif;  /* placeholder */
+    --font-family: serif; /* replaced when the selected face loads */
   }
 
   html, body {
@@ -57,10 +63,16 @@ export function readerCss(t: PageTheme, ty: ReaderTypography = DEFAULT_TYPOGRAPH
     height: 100%;
     overflow: hidden;
     background: var(--page-bg);
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* Shrink the pagination viewport so every column has the same gutters. */
+  body {
+    box-sizing: border-box;
+    padding-block: ${config.reader.pagePaddingTop}px ${config.reader.pagePaddingBottom}px;
   }
   #reader-scroll {
     height: 100%;
-    overflow-x: hidden;
+    overflow: hidden;
   }
   #reader-content {
     height: 100%;
@@ -78,7 +90,16 @@ export function readerCss(t: PageTheme, ty: ReaderTypography = DEFAULT_TYPOGRAPH
   }
 
   /* ── placeholder element styles — every value user-directed ── */
-  #reader-content p { margin: 0 0 0.9em; }
+  #reader-content p {
+    margin: 0 0 ${config.reader.paragraphGapEm}em;
+    text-align: var(--text-align);
+    -webkit-hyphens: var(--hyphens);
+    hyphens: var(--hyphens);
+  }
+  #reader-content p:not([epub\\:type]):not(hgroup *, figure *, [epub\\:type~="z3998:poem"] *) {
+    margin-block-end: var(--paragraph-gap);
+    text-indent: var(--paragraph-indent);
+  }
   #reader-content h1, #reader-content h2, #reader-content h3 {
     margin: 1.4em 0 0.7em;
     line-height: 1.25;
@@ -94,7 +115,10 @@ export function readerCss(t: PageTheme, ty: ReaderTypography = DEFAULT_TYPOGRAPH
     margin: 1em auto;
   }
   #reader-content figure { margin: 1em 0; break-inside: avoid; }
-  #reader-content a { color: var(--link); }
+  #reader-content a {
+    color: var(--link);
+    -webkit-tap-highlight-color: var(--pressed);
+  }
   #reader-content hr { border: none; border-top: 1px solid var(--ink-dimmed); margin: 1.5em 0; }
   #reader-content em { font-style: italic; }
   #reader-content ::selection { background: var(--selection); }

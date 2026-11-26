@@ -6,39 +6,32 @@
  * a tiny bridge:
  *
  *   WebView → RN  postMessage({ type: 'ready' | 'toggle' | 'progress', ... })
- *   RN → WebView ReaderHtmlHandle methods → injected __reader.* calls
+ *   RN → WebView injects theme, font and text layout changes
  *
  * Tap zones (placeholder): left third = previous page, right third = next,
  * center = toggle chrome overlays.
  */
-import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
-import { type WebViewMessageEvent } from 'react-native-webview';
-import { TypedWebView } from '@/components/typed-webview';
-import type { PageTheme } from '@/theme/colors';
-import { pageThemeVars } from './theme-css';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { TypedWebView, type WebViewRefShape } from '@/components/typed-webview';
+import { pageThemes } from '@/theme/colors';
+import { webFont } from './fonts';
+import { defaultReaderPreferences, type ReaderPreferences } from './preferences';
+import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
 export type ReaderHtmlMessage =
   | { type: 'ready'; page: number; pages: number }
   | { type: 'toggle' }
   | { type: 'progress'; page: number; pages: number };
 
-export interface ReaderHtmlHandle {
-  nextPage(): void;
-  prevPage(): void;
-  setFontSize(px: number): void;
-  /** live page-theme change (initial theme is baked into the css prop) */
-  setPageTheme(theme: PageTheme): void;
-}
-
 interface ReaderHtmlProps {
-  /** body html from reader/content.ts (book CSS stripped, imgs rewritten) */
   bodyHtml: string;
-  /** the full reader stylesheet from reader/theme-css.ts */
-  css: string;
-  /** base URL for relative refs — the book's image cache directory */
   baseUrl: string;
+  language: string | undefined;
+  preferences: ReaderPreferences;
   onMessage(message: ReaderHtmlMessage): void;
 }
+
+const INITIAL_CSS = readerCss(pageThemes[defaultReaderPreferences.theme], defaultReaderPreferences);
 
 /** The in-page runtime. Kept tiny and readable — this is the pagination engine. */
 const RUNTIME = `
@@ -68,13 +61,21 @@ window.__reader = {
     else if (x > w * 0.7) this.next();
     else this.post({ type: 'toggle' });
   },
-  setFontSize: function (px) {
-    document.documentElement.style.setProperty('--font-px', px + 'px');
-    var self = this;
-    setTimeout(function () { self.measure(); self.scrollTo(1); }, 100);
-  },
-  setTheme: function (vars) {
+  setVars: function (vars) {
     for (var k in vars) document.documentElement.style.setProperty(k, vars[k]);
+  },
+  setLayout: function (vars) {
+    this.setVars(vars);
+    scheduleRemeasure();
+  },
+  setFont: function (font) {
+    document.getElementById('reader-font').textContent = font.faces;
+    this.setVars({ '--font-family': font.stack });
+    var content = this.content();
+    // Force layout to request the font before waiting for the new metrics.
+    content.getBoundingClientRect();
+    scheduleRemeasure();
+    document.fonts.ready.then(scheduleRemeasure);
   },
   init: function () {
     this.measure();
@@ -82,8 +83,7 @@ window.__reader = {
   },
   remeasure: function () {
     this.measure();
-    if (this.page > this.pages) this.page = this.pages;
-    this.post({ type: 'progress', page: this.page, pages: this.pages });
+    this.scrollTo(this.page);
   }
 };
 
@@ -100,21 +100,24 @@ window.__reader.init();
 var remeasureTimer = null;
 function scheduleRemeasure() {
   if (remeasureTimer) clearTimeout(remeasureTimer);
-  remeasureTimer = setTimeout(function () { window.__reader.remeasure(); }, 250);
+  remeasureTimer = setTimeout(function () { window.__reader.remeasure(); }, 40);
 }
+window.addEventListener('resize', scheduleRemeasure);
 Array.prototype.forEach.call(document.images, function (img) {
   img.addEventListener('load', scheduleRemeasure);
   img.addEventListener('error', scheduleRemeasure);
 });
 `;
 
-function buildDocument(bodyHtml: string, css: string): string {
+function buildDocument(bodyHtml: string, language?: string): string {
+  const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
-<html>
+<html lang="${lang}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
-<style>${css}</style>
+<style>${INITIAL_CSS}</style>
+<style id="reader-font"></style>
 </head>
 <body>
 <div id="reader-scroll"><div id="reader-content">${bodyHtml}</div></div>
@@ -123,44 +126,62 @@ function buildDocument(bodyHtml: string, css: string): string {
 </html>`;
 }
 
-export const ReaderHtml = forwardRef<ReaderHtmlHandle, ReaderHtmlProps>(
-  function ReaderHtml({ bodyHtml, css, baseUrl, onMessage }, ref) {
-    const webRef = useRef<{ injectJavaScript: (js: string) => void } | null>(null);
+export function ReaderHtml({ bodyHtml, baseUrl, language, preferences, onMessage }: ReaderHtmlProps) {
+  const webRef = useRef<WebViewRefShape>(null);
+  const [documentVersion, setDocumentVersion] = useState(0);
+  const { theme, font, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = preferences;
+  const source = useMemo(
+    () => ({ html: buildDocument(bodyHtml, language), baseUrl }),
+    [bodyHtml, language, baseUrl],
+  );
 
-    const source = useMemo(
-      () => ({ html: buildDocument(bodyHtml, css), baseUrl }),
-      [bodyHtml, css, baseUrl],
+  useEffect(() => {
+    if (documentVersion) send('setVars', pageThemeVars(pageThemes[theme]));
+  }, [documentVersion, theme]);
+
+  useEffect(() => {
+    if (documentVersion) {
+      send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate }));
+    }
+  }, [documentVersion, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate]);
+
+  useEffect(() => {
+    if (!documentVersion) return;
+    let cancelled = false;
+
+    webFont(font).then((face) => {
+      if (!cancelled) send('setFont', face);
+    }).catch((error) => {
+      if (!cancelled) console.warn('Could not load reader font:', error);
+    });
+
+    return () => { cancelled = true; };
+  }, [documentVersion, font]);
+
+  function send(method: 'setVars' | 'setLayout' | 'setFont', payload: object) {
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.' + method + '(' + JSON.stringify(payload) + '); true;',
     );
+  }
 
-    const call = (js: string): void => {
-      webRef.current?.injectJavaScript(`if (window.__reader) { ${js} } true;`);
-    };
-
-    useImperativeHandle(ref, () => ({
-      nextPage: () => call('window.__reader.next()'),
-      prevPage: () => call('window.__reader.prev()'),
-      setFontSize: (px: number) => call(`window.__reader.setFontSize(${JSON.stringify(px)})`),
-      setPageTheme: (theme: PageTheme) =>
-        call(
-          `window.__reader.setTheme(${JSON.stringify(pageThemeVars(theme))})`,
-        ),
-    }));
-
-    return (
-      <TypedWebView
-        ref={webRef}
-        source={source}
-        originWhitelist={['*']}
-        javaScriptEnabled
-        scrollEnabled={false}
-        onMessage={(event: WebViewMessageEvent) => {
-          try {
-            onMessage(JSON.parse(event.nativeEvent.data) as ReaderHtmlMessage);
-          } catch {
-            // not ours — ignore
-          }
-        }}
-      />
-    );
-  },
-);
+  return (
+    <TypedWebView
+      ref={webRef}
+      source={source}
+      originWhitelist={['*']}
+      javaScriptEnabled
+      scrollEnabled={false}
+      style={{ backgroundColor: pageThemes[theme].background }}
+      onMessage={(event) => {
+        let message: ReaderHtmlMessage;
+        try {
+          message = JSON.parse(event.nativeEvent.data);
+        } catch {
+          return;
+        }
+        if (message?.type === 'ready') setDocumentVersion((version) => version + 1);
+        onMessage(message);
+      }}
+    />
+  );
+}

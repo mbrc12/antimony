@@ -36,7 +36,7 @@ import { Toggle } from '@/components/ui/toggle';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ReaderSettingsDemo } from '@/components/reader-settings-sheet';
-import { pageThemes, type PageThemeName } from '@/theme/colors';
+import { pageThemes, readerAccent, type PageThemeName } from '@/theme/colors';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -301,10 +301,10 @@ export default function Gallery() {
       </Section>
 
       <Section title="Bottom drawer · reader settings">
-        <ReaderSettingsDemo dark={dark} />
+        <ReaderSettingsDemo />
       </Section>
 
-      <Section title="Reading page themes (src/theme/colors.ts)">
+      <Section title="Reading page themes (src/theme/config.json)">
         {(Object.keys(pageThemes) as PageThemeName[]).map((name) => {
           const t = pageThemes[name];
           return (
@@ -315,12 +315,12 @@ export default function Gallery() {
               >
                 <Text style={{ color: t.ink }}>Aa</Text>
                 <Text style={{ color: t.link }}>a</Text>
-                <Text style={{ color: t.accent }}>·</Text>
+                <Text style={{ color: readerAccent }}>·</Text>
               </View>
               <View className="gap-1">
                 <Text className="text-foreground font-semibold">{name}</Text>
                 <Text className="text-muted-foreground text-xs">
-                  bg {t.background} · ink {t.ink} · accent {t.accent}
+                  bg {t.background} · ink {t.ink} · accent {readerAccent}
                 </Text>
                 <View className="flex-row items-center gap-2">
                   <View className="h-3 w-3 rounded-full" style={{ backgroundColor: t.selection }} />

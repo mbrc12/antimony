@@ -1,233 +1,297 @@
-/**
- * Reader settings drawer (@gorhom/bottom-sheet modal).
- *
- * Surface (user-directed): SOLID background + top border + rounded corners —
- * no blur on the drawer. Blur stays in use on the reader's header/footer
- * bands (see src/app/reader/index.tsx).
- *
- * The sheet is CONTROLLED: it holds no state of its own — the reader screen
- * owns the values and passes them in. `ReaderSettingsDemo` at the bottom is
- * a stateful wrapper for the gallery.
- *
- * All layout/sizing/visual values in here are placeholders — user-directed.
- */
-import { forwardRef, useRef, useState, type ComponentRef } from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated from 'react-native-reanimated';
+import { forwardRef, useCallback, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFonts } from 'expo-font';
+import Svg, { Text as SvgText } from 'react-native-svg';
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
   BottomSheetScrollView,
+  type BottomSheetBackdropProps,
 } from '@gorhom/bottom-sheet';
-import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
-import { Minus, Plus } from 'lucide-react-native';
+import { Check, ChevronDown, Minus, Plus } from 'lucide-react-native';
 import { Button } from '@/components/ui/button';
-import { Icon } from '@/components/ui/icon';
-import { Label } from '@/components/ui/label';
-import { Separator } from '@/components/ui/separator';
-import { Switch } from '@/components/ui/switch';
-import { Text } from '@/components/ui/text';
 import {
-  pageThemes,
-  uiThemes,
-  type PageThemeName,
-  type UiTheme,
-} from '@/theme/colors';
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { IconButton } from '@/components/ui/icon-button';
+import { SteppedSlider } from '@/components/ui/stepped-slider';
+import { Switch } from '@/components/ui/switch';
+import { Text as ButtonText } from '@/components/ui/text';
+import { fontFamily, previewFontAssets, readerFonts } from '@/reader/fonts';
+import { defaultReaderPreferences, type ReaderPreferences } from '@/reader/preferences';
+import { pageThemes, readerAccent, type PageTheme, type PageThemeName } from '@/theme/colors';
+import config from '@/theme/config.json';
 
-/** Placeholder visual values — user-directed, tune freely. */
-export const SHEET = {
-  /** top corner rounding of the drawer */
-  cornerRadius: 24,
+const controls = config.readerControls;
+const THEME_IDS = Object.keys(pageThemes) as PageThemeName[];
+const { minFontSize, maxFontSize, lineHeightSteps, marginSteps } = config.reader;
+
+type SettingsProps = {
+  value: ReaderPreferences;
+  onChange: (patch: Partial<ReaderPreferences>) => void;
 };
 
-/** Reader band blur values (used by src/app/reader/index.tsx). */
-export const BLUR = {
-  bandIntensity: 32,
-};
-
-// ─────────────────────────────────────────────── sheet background
-
-/**
- * Solid sheet background — MODULE LEVEL, never inside a render: a new
- * component type per render would remount the sheet subtree on every
- * update (that was the "Maximum update depth exceeded" bug). Must be an
- * Animated.View because bottom-sheet passes an animated style.
- */
-function SolidBackground({
-  style,
-  chrome,
-}: {
-  style?: StyleProp<ViewStyle>;
-  chrome: UiTheme;
-}) {
+function SettingsBackdrop({ color, ...props }: BottomSheetBackdropProps & { color: string }) {
   return (
-    <Animated.View
-      style={[
-        style,
-        {
-          backgroundColor: chrome.card,
-          borderTopLeftRadius: SHEET.cornerRadius,
-          borderTopRightRadius: SHEET.cornerRadius,
-          borderTopWidth: 1,
-          borderTopColor: chrome.border,
-        },
-      ]}
+    <BottomSheetBackdrop
+      {...props}
+      appearsOnIndex={0}
+      disappearsOnIndex={-1}
+      pressBehavior="close"
+      style={[props.style, { backgroundColor: color }]}
     />
   );
 }
 
-/** Standard dimmed backdrop: close on press, fade with the sheet. */
-function Backdrop(props: BottomSheetBackdropProps) {
-  return <BottomSheetBackdrop {...props} disappearsOnIndex={-1} pressBehavior="close" />;
-}
+export const ReaderSettingsSheet = forwardRef<ComponentRef<typeof BottomSheetModal>, SettingsProps>(
+  function ReaderSettingsSheet({ value, onChange }, ref) {
+    const theme = pageThemes[value.theme];
+    const { bottom } = useSafeAreaInsets();
+    const backdropColor = theme.backdrop;
+    const renderBackdrop = useCallback(
+      (props: BottomSheetBackdropProps) => <SettingsBackdrop {...props} color={backdropColor} />,
+      [backdropColor],
+    );
 
-// ─────────────────────────────────────────────── the sheet
-
-export interface ReaderSettingsSheetProps {
-  /** current app chrome theme (light/dark) */
-  dark: boolean;
-  fontSize: number;
-  onFontSizeChange: (px: number) => void;
-  pageTheme: PageThemeName;
-  onPageThemeChange: (name: PageThemeName) => void;
-  justify: boolean;
-  onJustifyChange: (value: boolean) => void;
-  hyphenate: boolean;
-  onHyphenateChange: (value: boolean) => void;
-}
-
-export const ReaderSettingsSheet = forwardRef<
-  ComponentRef<typeof BottomSheetModal>,
-  ReaderSettingsSheetProps
->(function ReaderSettingsSheet(
-  {
-    dark,
-    fontSize,
-    onFontSizeChange,
-    pageTheme,
-    onPageThemeChange,
-    justify,
-    onJustifyChange,
-    hyphenate,
-    onHyphenateChange,
-  },
-  ref,
-) {
-  const chrome = dark ? uiThemes.dark : uiThemes.light;
-
-  return (
-    <BottomSheetModal
-      ref={ref}
-      snapPoints={['45%', '92%']}
-      backgroundComponent={({ style }: { style?: StyleProp<ViewStyle> }) => (
-        <SolidBackground style={style} chrome={chrome} />
-      )}
-      backdropComponent={Backdrop}
-      handleIndicatorStyle={{ backgroundColor: chrome.mutedForeground }}
-    >
-      <BottomSheetScrollView
-        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 24, gap: 16 }}
+    return (
+      <BottomSheetModal
+        ref={ref}
+        snapPoints={controls.drawerSnapPoints}
+        enableDynamicSizing={false}
+        enablePanDownToClose
+        backgroundStyle={[styles.sheet, { backgroundColor: theme.background, borderColor: theme.border }]}
+        backdropComponent={renderBackdrop}
+        handleIndicatorStyle={{ backgroundColor: theme.inkDimmed }}
       >
-        <Text className="text-lg font-semibold" style={{ color: chrome.foreground }}>
-          Reader settings
-        </Text>
-        <Separator />
+        <BottomSheetScrollView contentContainerStyle={[styles.content, { paddingBottom: bottom + 16 }]}>
+          <SettingsControls value={value} onChange={onChange} />
+        </BottomSheetScrollView>
+      </BottomSheetModal>
+    );
+  },
+);
 
-        {/* typography — placeholder stepper */}
-        <View className="flex-row items-center justify-between">
-          <Label style={{ color: chrome.foreground }}>Text size</Label>
-          <View className="flex-row items-center gap-3">
-            <Button
-              size="icon"
-              variant="outline"
-              onPress={() => onFontSizeChange(Math.max(12, fontSize - 1))}
-            >
-              <Icon as={Minus} className="size-4" />
-            </Button>
-            <Text className="w-8 text-center" style={{ color: chrome.foreground }}>
-              {fontSize}
-            </Text>
-            <Button
-              size="icon"
-              variant="outline"
-              onPress={() => onFontSizeChange(Math.min(24, fontSize + 1))}
-            >
-              <Icon as={Plus} className="size-4" />
-            </Button>
-          </View>
-        </View>
-
-        {/* page theme — swatch buttons from the color config */}
-        <View className="gap-2">
-          <Label style={{ color: chrome.foreground }}>Page theme</Label>
-          <View className="flex-row flex-wrap gap-2">
-            {(Object.keys(pageThemes) as PageThemeName[]).map((name) => {
-              const t = pageThemes[name];
-              const selected = name === pageTheme;
-              return (
-                <Button
-                  key={name}
-                  size="sm"
-                  variant={selected ? 'default' : 'outline'}
-                  onPress={() => onPageThemeChange(name)}
-                >
-                  <View
-                    className="mr-2 h-4 w-4 rounded-full"
-                    style={{ backgroundColor: t.background, borderWidth: 1, borderColor: t.ink }}
-                  />
-                  <Text>{name}</Text>
-                </Button>
-              );
-            })}
-          </View>
-        </View>
-
-        {/* toggles — not yet wired into the reader CSS */}
-        <View className="flex-row items-center justify-between">
-          <Label style={{ color: chrome.foreground }}>Justify text</Label>
-          <Switch checked={justify} onCheckedChange={onJustifyChange} />
-        </View>
-        <View className="flex-row items-center justify-between">
-          <Label style={{ color: chrome.foreground }}>Hyphenation</Label>
-          <Switch checked={hyphenate} onCheckedChange={onHyphenateChange} />
-        </View>
-
-        <Separator />
-        <Text className="text-xs" style={{ color: chrome.mutedForeground }}>
-          placeholder content — snap points 45% / 92%, drag to expand, swipe down to dismiss
-        </Text>
-      </BottomSheetScrollView>
-    </BottomSheetModal>
-  );
-});
-
-// ─────────────────────────────────────────────── gallery demo (stateful)
-
-/** Gallery wrapper: owns demo state and a trigger button. */
-export function ReaderSettingsDemo({ dark }: { dark: boolean }) {
-  const sheetRef = useRef<ComponentRef<typeof BottomSheetModal>>(null);
-  const [fontSize, setFontSize] = useState(17);
-  const [pageTheme, setPageTheme] = useState<PageThemeName>('paper-light');
-  const [justify, setJustify] = useState(false);
-  const [hyphenate, setHyphenate] = useState(false);
+function SettingsControls({ value, onChange }: SettingsProps) {
+  const theme = pageThemes[value.theme];
+  const [fontsReady, fontError] = useFonts(previewFontAssets);
+  const sliderColors = { text: theme.ink, accent: readerAccent, track: theme.switchOff };
 
   return (
     <>
-      <Button onPress={() => sheetRef.current?.present()}>
-        <Text>Open reader settings</Text>
-      </Button>
-      <ReaderSettingsSheet
-        ref={sheetRef}
-        dark={dark}
-        fontSize={fontSize}
-        onFontSizeChange={setFontSize}
-        pageTheme={pageTheme}
-        onPageThemeChange={setPageTheme}
-        justify={justify}
-        onJustifyChange={setJustify}
-        hyphenate={hyphenate}
-        onHyphenateChange={setHyphenate}
+      <Text style={[styles.title, { color: theme.ink }]}>Reader settings</Text>
+      <TextSize value={value.fontSize} theme={theme} onChange={(fontSize) => onChange({ fontSize })} />
+      <ThemeGrid value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} />
+      <FontDropdown value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} fontError={fontError} />
+      <SteppedSlider
+        label="Line spacing"
+        value={value.lineHeight}
+        steps={lineHeightSteps}
+        format={(n) => `${n}×`}
+        onChange={(lineHeight) => onChange({ lineHeight })}
+        colors={sliderColors}
       />
+      <SteppedSlider
+        label="Side margins"
+        value={value.margin}
+        steps={marginSteps}
+        format={(n) => `${n} px`}
+        onChange={(margin) => onChange({ margin })}
+        colors={sliderColors}
+      />
+      <ToggleRow label="Indent paragraphs" value={value.indentParagraphs} theme={theme}
+        onChange={(indentParagraphs) => onChange({ indentParagraphs })} />
+      <ToggleRow label="Justify text" value={value.justify} theme={theme}
+        onChange={(justify) => onChange({ justify })} />
+      <ToggleRow label="Hyphenation" value={value.hyphenate} theme={theme}
+        onChange={(hyphenate) => onChange({ hyphenate })} />
     </>
   );
 }
+
+function TextSize({ value, theme, onChange }: { value: number; theme: PageTheme; onChange: (n: number) => void }) {
+  return (
+    <View style={styles.row}>
+      <Text style={{ color: theme.ink }}>Text size</Text>
+      <View style={styles.stepper}>
+        <IconButton icon={Minus} label="Decrease text size" color={theme.ink} pressedColor={theme.pressed}
+          disabled={value <= minFontSize} onPress={() => onChange(value - 1)} />
+        <Text style={[styles.sizeValue, { color: theme.ink }]}>{value}</Text>
+        <IconButton icon={Plus} label="Increase text size" color={theme.ink} pressedColor={theme.pressed}
+          disabled={value >= maxFontSize} onPress={() => onChange(value + 1)} />
+      </View>
+    </View>
+  );
+}
+
+type FontPreviewProps = SettingsProps & { theme: PageTheme; fontsReady: boolean };
+
+function ThemeGrid({ value, theme, onChange, fontsReady }: FontPreviewProps) {
+  const systemFont = readerFonts.find((font) => font.id === value.font)?.systemFamily;
+  const previewFamily = fontsReady ? fontFamily(value.font) : systemFont;
+  return (
+    <View style={styles.section}>
+      <Text style={{ color: theme.ink }}>Page theme</Text>
+      <View style={styles.grid}>
+        {THEME_IDS.map((id) => {
+          const preview = pageThemes[id];
+          const selected = id === value.theme;
+          return (
+            <Pressable
+              key={id}
+              accessibilityRole="button"
+              accessibilityLabel={preview.label}
+              accessibilityState={{ selected }}
+              onPress={() => onChange({ theme: id })}
+              style={({ pressed }) => [styles.swatch, {
+                backgroundColor: pressed ? preview.pressed : preview.background,
+                borderColor: selected ? readerAccent : theme.border,
+              }]}
+            >
+              <ThemeSample color={preview.ink} fontFamily={previewFamily} />
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function ThemeSample({ color, fontFamily }: { color: string; fontFamily?: string }) {
+  const size = controls.themePreviewFontSize;
+  return (
+    <Svg width="100%" height="100%" pointerEvents="none">
+      {/* The baseline sits below center so the visible letters are centered. */}
+      <SvgText
+        x="50%"
+        y="50%"
+        dy={size * 0.34}
+        textAnchor="middle"
+        fontSize={size}
+        fontFamily={fontFamily}
+        fill={color}
+      >
+        Aa
+      </SvgText>
+    </Svg>
+  );
+}
+
+function FontDropdown({ value, theme, onChange, fontsReady, fontError }: FontPreviewProps & {
+  fontError: Error | null;
+}) {
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const activeFont = readerFonts.find((font) => font.id === value.font);
+  const maxHeight = Math.min(controls.fontMenuMaxHeight, height - insets.top - insets.bottom);
+
+  return (
+    <View style={styles.row}>
+      <Text style={{ color: theme.ink }}>Font</Text>
+      <DropdownMenu style={styles.fontPicker}>
+        <DropdownMenuTrigger
+          accessibilityLabel={`Font: ${activeFont?.label ?? value.font}`}
+          style={({ pressed }) => [styles.fontRow, {
+            backgroundColor: pressed ? theme.pressed : theme.background,
+          }]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.fontName, {
+              color: theme.ink,
+              fontFamily: fontsReady || activeFont?.systemFamily ? fontFamily(value.font) : undefined,
+            }]}
+          >
+            {activeFont?.label ?? value.font}
+          </Text>
+          <ChevronDown color={theme.ink} size={18} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          sideOffset={4}
+          align="end"
+          insets={insets}
+          style={{
+            minWidth: controls.fontMenuMinWidth,
+            backgroundColor: theme.background,
+            borderColor: theme.border,
+          }}
+        >
+          <ScrollView style={{ maxHeight }} nestedScrollEnabled>
+            {!fontsReady && (
+              <Text style={[styles.fontStatus, { color: theme.inkDimmed }]}>
+                {fontError ? 'Could not load font previews.' : 'Loading fonts…'}
+              </Text>
+            )}
+            {readerFonts.filter((font) => fontsReady || font.systemFamily).map((font) => {
+              const selected = font.id === value.font;
+              return (
+                <DropdownMenuItem
+                  key={font.id}
+                  unstyled
+                  textValue={font.label}
+                  accessibilityState={{ selected }}
+                  onPress={() => onChange({ font: font.id })}
+                  style={({ pressed }) => [styles.fontRow, {
+                    backgroundColor: pressed ? theme.pressed : theme.background,
+                  }]}
+                >
+                  <Text style={[styles.fontName, { color: theme.ink, fontFamily: fontFamily(font.id) }]}
+                    numberOfLines={1}>{font.label}</Text>
+                  {selected && <Check color={readerAccent} size={18} />}
+                </DropdownMenuItem>
+              );
+            })}
+          </ScrollView>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </View>
+  );
+}
+
+function ToggleRow({ label, value, theme, onChange }: {
+  label: string; value: boolean; theme: PageTheme; onChange: (value: boolean) => void;
+}) {
+  return (
+    <View style={styles.row}>
+      <Text style={{ color: theme.ink }}>{label}</Text>
+      <Switch accessibilityLabel={label} checked={value} onCheckedChange={onChange}
+        palette={{ on: readerAccent, off: theme.switchOff, thumb: theme.switchThumb }}
+        metrics={controls.switch} />
+    </View>
+  );
+}
+
+export function ReaderSettingsDemo() {
+  const sheet = useRef<ComponentRef<typeof BottomSheetModal>>(null);
+  const [value, setValue] = useState(defaultReaderPreferences);
+  return (
+    <>
+      <Button onPress={() => sheet.current?.present()}><ButtonText>Open reader settings</ButtonText></Button>
+      <ReaderSettingsSheet ref={sheet} value={value} onChange={(patch) => setValue((prev) => ({ ...prev, ...patch }))} />
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  sheet: {
+    borderTopLeftRadius: controls.drawerCornerRadius,
+    borderTopRightRadius: controls.drawerCornerRadius,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  content: { paddingHorizontal: 16, gap: 16 },
+  title: { fontSize: 18, fontWeight: '600' },
+  section: { gap: 8 },
+  row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  stepper: { flexDirection: 'row', alignItems: 'center' },
+  sizeValue: { minWidth: 26, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
+  swatch: { width: '22%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 10, borderWidth: 2 },
+  fontPicker: { flexShrink: 1 },
+  fontStatus: { paddingHorizontal: 8, paddingVertical: 6 },
+  fontRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 8, borderRadius: 8 },
+  fontName: { flexShrink: 1, fontSize: controls.fontPreviewSize },
+});

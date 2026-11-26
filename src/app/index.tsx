@@ -26,21 +26,22 @@
  *   ReaderHeader()   — header band  ← design here
  *   ReaderFooter()   — footer band ← design here
  */
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useMemo, useRef, useState, type ComponentRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, Settings2 } from 'lucide-react-native';
-import { Button } from '@/components/ui/button';
-import { Icon } from '@/components/ui/icon';
+import { IconButton } from '@/components/ui/icon-button';
+import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
 import { bodyMatterIndex, chapterBody } from '@/reader/content';
-import { ReaderHtml, type ReaderHtmlHandle, type ReaderHtmlMessage } from '@/reader/reader-html';
-import { DEFAULT_TYPOGRAPHY, readerCss } from '@/reader/theme-css';
+import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
+import { defaultReaderPreferences } from '@/reader/preferences';
 import type { BookMeta } from '@/epub/types';
 import type { RawImageReport } from '@/images/import';
-import { pageThemes, type PageThemeName } from '@/theme/colors';
+import { pageThemes, type PageTheme } from '@/theme/colors';
 
 /** Chrome fade duration (ms) — placeholder, tune freely. */
 const CHROME_FADE_MS = 180;
@@ -67,7 +68,6 @@ function FadeContents({
     </Animated.View>
   );
 }
-import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 
 export default function Reader() {
   const { phase } = useSampleBook();
@@ -100,35 +100,14 @@ function ReaderScreen({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
-  const [fontSize, setFontSize] = useState(DEFAULT_TYPOGRAPHY.fontPx);
-  const [pageThemeName, setPageThemeName] = useState<PageThemeName>('paper-light');
-  const [justify, setJustify] = useState(false);
-  const [hyphenate, setHyphenate] = useState(false);
-
-  const pageTheme = pageThemes[pageThemeName];
-  const htmlRef = useRef<ReaderHtmlHandle>(null);
+  const [preferences, setPreferences] = useState(defaultReaderPreferences);
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
+  const pageTheme = pageThemes[preferences.theme];
 
-  // ── content: the bodymatter chapter, prepared + styled (initial values
-  //    baked in; later changes go through the bridge, not a reload) ──
-  const spineIndex = useMemo(() => bodyMatterIndex(meta), [meta]);
   const chapter = useMemo(
-    () => chapterBody({ meta, files, images, spineIndex }),
-    [meta, files, images, spineIndex],
+    () => chapterBody({ meta, files, images, spineIndex: bodyMatterIndex(meta) }),
+    [meta, files, images],
   );
-  const initialCss = useMemo(
-    () => readerCss(pageTheme, { ...DEFAULT_TYPOGRAPHY, fontPx: fontSize }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately only initial
-    [],
-  );
-
-  // push live changes into the WebView without rebuilding its document
-  useEffect(() => {
-    htmlRef.current?.setFontSize(fontSize);
-  }, [fontSize]);
-  useEffect(() => {
-    htmlRef.current?.setPageTheme(pageTheme);
-  }, [pageThemeName]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onMessage = (message: ReaderHtmlMessage): void => {
     // center tap: hide/show the bar CONTENTS (slots stay reserved)
@@ -141,6 +120,7 @@ function ReaderScreen({
 
   return (
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
+      <StatusBar style={pageTheme.dark ? 'light' : 'dark'} />
       {/* header: solid bar, space reserved at the top */}
       <ReaderHeader
         visible={chromeVisible}
@@ -153,10 +133,10 @@ function ReaderScreen({
       {/* reading area — fixed viewport between the two bars */}
       <View style={{ flex: 1 }}>
         <ReaderHtml
-          ref={htmlRef}
           bodyHtml={chapter.bodyHtml}
-          css={initialCss}
           baseUrl={images.cacheDir}
+          language={meta.languages[0]}
+          preferences={preferences}
           onMessage={onMessage}
         />
       </View>
@@ -166,15 +146,8 @@ function ReaderScreen({
 
       <ReaderSettingsSheet
         ref={settingsRef}
-        dark={pageTheme.dark}
-        fontSize={fontSize}
-        onFontSizeChange={setFontSize}
-        pageTheme={pageThemeName}
-        onPageThemeChange={setPageThemeName}
-        justify={justify}
-        onJustifyChange={setJustify}
-        hyphenate={hyphenate}
-        onHyphenateChange={setHyphenate}
+        value={preferences}
+        onChange={(patch) => setPreferences((previous) => ({ ...previous, ...patch }))}
       />
     </View>
   );
@@ -192,7 +165,7 @@ function ReaderHeader({
   /** contents shown; the slot (and its size) is always reserved */
   visible: boolean;
   title: string;
-  pageTheme: (typeof pageThemes)[PageThemeName];
+  pageTheme: PageTheme;
   onBack: () => void;
   onSettings: () => void;
 }) {
@@ -218,9 +191,8 @@ function ReaderHeader({
     >
       <FadeContents visible={visible} style={{ flexDirection: 'row', alignItems: 'center' }}>
         {/* back — borderless, one icon */}
-        <Button variant="ghost" size="icon" onPress={onBack}>
-          <Icon as={ChevronLeft} color={pageTheme.ink} />
-        </Button>
+        <IconButton icon={ChevronLeft} label="Back" color={pageTheme.ink}
+          pressedColor={pageTheme.pressed} onPress={onBack} />
 
         {/* middle text */}
         <Text
@@ -232,9 +204,8 @@ function ReaderHeader({
         </Text>
 
         {/* settings — borderless, one icon */}
-        <Button variant="ghost" size="icon" onPress={onSettings}>
-          <Icon as={Settings2} color={pageTheme.ink} />
-        </Button>
+        <IconButton icon={Settings2} label="Reader settings" color={pageTheme.ink}
+          pressedColor={pageTheme.pressed} onPress={onSettings} />
       </FadeContents>
       <Animated.View style={[StyleSheet.absoluteFill, border]} pointerEvents="none" />
     </View>
@@ -253,7 +224,7 @@ function ReaderFooter({
   visible: boolean;
   page: number;
   pages: number;
-  pageTheme: (typeof pageThemes)[PageThemeName];
+  pageTheme: PageTheme;
 }) {
   const insets = useSafeAreaInsets();
 

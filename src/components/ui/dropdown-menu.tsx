@@ -140,13 +140,17 @@ function DropdownMenuContent({
 function DropdownMenuItem({
   className,
   inset,
+  unstyled,
   variant,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Item> & {
     className?: string;
     inset?: boolean;
+    unstyled?: boolean;
     variant?: 'default' | 'destructive';
   }) {
+  if (unstyled) return <DropdownMenuPrimitive.Item className={className} {...props} />;
+
   return (
     <TextClassContext.Provider
       value={cn(
