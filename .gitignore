@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# book fixtures stay on disk, not in the repo
+sample_books/*.epub
