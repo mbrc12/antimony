@@ -10,6 +10,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { previewFontAssets } from '@/reader/fonts';
 import { applyUiColors } from '@/theme/apply';
+import { AppSettingsProvider } from '@/theme/app-settings';
 
 applyUiColors();
 
@@ -20,10 +21,12 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <BottomSheetModalProvider>
-        <Stack screenOptions={{ headerShown: false }} />
-        <PortalHost />
-      </BottomSheetModalProvider>
+      <AppSettingsProvider>
+        <BottomSheetModalProvider>
+          <Stack screenOptions={{ headerShown: false }} />
+          <PortalHost />
+        </BottomSheetModalProvider>
+      </AppSettingsProvider>
     </GestureHandlerRootView>
   );
 }

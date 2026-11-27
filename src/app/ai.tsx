@@ -23,6 +23,7 @@ import { router } from 'expo-router';
 import { useKeyboardPadding } from '@/lib/use-keyboard-padding';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { defaultReaderPreferences } from '@/reader/preferences';
+import { useAppSettings } from '@/theme/app-settings';
 import { Check, ChevronLeft, Copy, SendHorizontal, Settings2, Trash2 } from 'lucide-react-native';
 import { Icon } from '@/components/ui/icon';
 import { AI_PROVIDER } from '@/ai/config';
@@ -49,6 +50,7 @@ const STATUS_LABELS: Record<string, (detail?: string) => string> = {
 const ICON_STROKE = 2.75;
 
 export default function AiPage() {
+  const { disableAi } = useAppSettings();
   // Match the book: the AI page uses the reader's current page theme.
   const theme = pageThemes[getActivePageTheme(defaultReaderPreferences.theme)];
   const insets = useSafeAreaInsets();
@@ -127,7 +129,7 @@ export default function AiPage() {
 
   const send = async () => {
     const question = input.trim();
-    if (!question || !book || streaming !== null) return;
+    if (!question || !book || disableAi || streaming !== null) return;
     if (!outline.current.length) buildOutline();
     const readingContext = buildContext();
     const userContent = buildUserContent(readingContext, question);

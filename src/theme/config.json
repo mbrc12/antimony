@@ -1,4 +1,9 @@
 {
+  "home": {
+    "headerFontSize": 36,
+    "headerLineHeight": 44,
+    "headerRowHeight": 48
+  },
   "uiThemes": {
     "light": {
       "background": "#ffffff",

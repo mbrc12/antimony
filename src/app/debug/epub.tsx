@@ -33,7 +33,7 @@ export default function EpubDebug() {
         {phase.status === 'ready' && <ImageCacheDump meta={phase.meta} zipBytes={phase.zipBytes} />}
         <View style={{ marginTop: 24 }}>
           <Text>← back: </Text>
-          <Link href="/gallery">gallery</Link>
+          <Link href="/">library</Link>
         </View>
       </View>
     </ScrollView>

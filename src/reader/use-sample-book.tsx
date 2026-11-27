@@ -44,7 +44,7 @@ export type SampleBookPhase =
       cover?: BookCover;
     };
 
-export function useSampleBook(): { phase: SampleBookPhase } {
+export function useSampleBook(uri?: string): { phase: SampleBookPhase } {
   const [phase, setPhase] = useState<SampleBookPhase>({ status: 'loading', progress: 0 });
 
   useEffect(() => {
@@ -59,14 +59,18 @@ export function useSampleBook(): { phase: SampleBookPhase } {
     (async () => {
       try {
         step(0.06);
-        const asset = Asset.fromModule(
-          require('../../sample_books/alice-in-wonderland.epub') as number,
-        );
-        await asset.downloadAsync();
-        if (!asset.localUri) throw new Error('asset has no localUri after downloadAsync');
+        let bookUri = uri;
+        if (!bookUri) {
+          const asset = Asset.fromModule(
+            require('../../sample_books/alice-in-wonderland.epub') as number,
+          );
+          await asset.downloadAsync();
+          if (!asset.localUri) throw new Error('asset has no localUri after downloadAsync');
+          bookUri = asset.localUri;
+        }
 
         step(0.18);
-        const zipBytes = new Uint8Array(await new File(asset.localUri).arrayBuffer());
+        const zipBytes = new Uint8Array(await new File(bookUri).arrayBuffer());
 
         step(0.34);
         await paint();
@@ -149,7 +153,7 @@ export function useSampleBook(): { phase: SampleBookPhase } {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [uri]);
 
   return { phase };
 }

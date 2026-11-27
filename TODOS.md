@@ -14,3 +14,5 @@
 15. [done] Continuous-mode backward navigation no longer bounces into the next chapter. The fix was confirmed on the phone.
 16. [done] Paginated mode has a shared top and bottom margin slider and a configurable `contentTopYOffset`.
 17. [done] The reading fonts load at the app root, so the AI page no longer starts in the system sans font.
+18. [bug] Jumping to a link from the AI page lands on the right page but the toolbar progress reads empty until the reader is touched.
+19. Reading statistics: track reading speed, sessions, and per-book history so the app can show, as a function of position, the percentage of the book read, time left in the chapter, and time left in the book. The toolbar progress label and the AI boundary should both read from it.
