@@ -13,9 +13,9 @@
  *   ReaderToolbar()  — floating controls and progress
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions, Linking, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
-import { router, Stack } from 'expo-router';
+import { router, Stack, useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, List, Settings2, Sparkles } from 'lucide-react-native';
@@ -24,6 +24,7 @@ import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
+import { aiBookId, setActivePageTheme, setAiBook, setPendingContext, setReadingProgressMark, takePendingJump } from '@/ai/session';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
 import { resolvePath } from '@/epub/parse';
@@ -31,7 +32,7 @@ import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
 import type { ReadingProgress } from '@/reader/reading-runtime';
 import type { BookMeta } from '@/epub/types';
-import { pageThemes, readerAccent, type PageTheme } from '@/theme/colors';
+import { pageThemes, type PageTheme } from '@/theme/colors';
 import config from '@/theme/config.json';
 
 /** Chrome fade duration (ms) — placeholder, tune freely. */
@@ -117,7 +118,7 @@ function LoadingScreen({
         accessibilityValue={{ min: 0, max: 100, now: Math.round(percent * 100) }}
         style={[styles.barTrack, { width: barWidth, backgroundColor: pageTheme.toolbarFill }]}
       >
-        <View style={[styles.barFill, { width: `${percent * 100}%`, backgroundColor: readerAccent }]} />
+        <View style={[styles.barFill, { width: `${percent * 100}%`, backgroundColor: pageTheme.ink }]} />
       </View>
     </View>
   );
@@ -152,11 +153,43 @@ function ReaderScreen({
   const [startAt, setStartAt] = useState<'start' | 'end'>('start');
   // In-chapter target of a link or contents entry
   const [anchor, setAnchor] = useState<string | undefined>(undefined);
+  // Live selection from the WebView, for the "Ask AI" context action.
+  const [aiSelection, setAiSelection] = useState<{
+    text: string; charStart: number; charEnd: number;
+    rect: { left: number; top: number; width: number; height: number };
+  } | null>(null);
+  const locationRef = useRef({ charOffset: 0, fraction: 0 });
+  const webViewFrame = useRef({ x: 0, y: 0 });
   const [anchorJump, setAnchorJump] = useState(0);
+  // AI position link: chapter + digest offset to open
+  const [offsetJump, setOffsetJump] = useState<{ offset: number; bump: number }>({ offset: 0, bump: 0 });
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
   const insets = useSafeAreaInsets();
+  const { width: screenWidth } = useWindowDimensions();
+
+  // The AI page is a separate route; it reads the loaded book from here.
+  useEffect(() => {
+    setAiBook({ meta, files, texts, readImage });
+  }, [meta, files, texts, readImage]);
+
+  // The AI route matches the book's current page theme and font.
+  useEffect(() => {
+    setActivePageTheme(preferences.theme, preferences.font);
+  }, [preferences.theme, preferences.font]);
+
+  // A position link tapped in the AI chat jumps back into the book.
+  useFocusEffect(
+    useCallback(() => {
+      const target = takePendingJump();
+      if (!target) return;
+      setProgress(null);
+      setStartAt('start');
+      if (target.chapterIndex !== chapterIndex) setChapterIndex(target.chapterIndex);
+      setOffsetJump((previous) => ({ offset: target.charOffset, bump: previous.bump + 1 }));
+    }, [chapterIndex]),
+  );
 
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
   const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
@@ -255,26 +288,85 @@ function ReaderScreen({
     if (message.type === 'progress') setProgress(message.progress);
     if (message.type === 'chapter') moveChapter(message.direction);
     if (message.type === 'link') followLink(message.href);
+    if (message.type === 'selection') {
+      setAiSelection(
+        message.text && message.rect
+          ? { text: message.text, charStart: message.charStart, charEnd: message.charEnd, rect: message.rect }
+          : null,
+      );
+    }
+    if (message.type === 'location') {
+      locationRef.current = { charOffset: message.charOffset, fraction: message.fraction };
+      // Spoiler-free mode: remember the furthest place the reader has reached.
+      setReadingProgressMark({
+        chapterIndex,
+        chapterLimit: chapterIndex,
+        // The spoiler edge is the last character the reader can see.
+        charOffset: message.visibleEnd ?? message.charOffset,
+      });
+    }
   };
 
   return (
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
       <StatusBar style={pageTheme.dark ? 'light' : 'dark'} />
       {/* Paginated content can extend into the top safe area by a configured offset. */}
-      <View style={{
-        flex: 1,
-        paddingTop: Math.max(0, insets.top + (preferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0)),
-      }}>
+      <View
+        style={{
+          flex: 1,
+          paddingTop: Math.max(0, insets.top + (preferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0)),
+        }}
+        onLayout={(event) => {
+          const { x, y } = event.nativeEvent.layout;
+          webViewFrame.current = { x, y };
+        }}
+      >
         <ReaderHtml
           bodyHtml={chapter}
           language={meta.languages[0]}
           startAt={startAt}
           anchor={anchor}
           anchorJump={anchorJump}
+          charOffset={offsetJump.offset}
+          offsetJump={offsetJump.bump}
           preferences={preferences}
           onMessage={onMessage}
         />
       </View>
+
+      {aiSelection && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Ask AI about the selection"
+          onPress={() => {
+            setAiSelection(null);
+            setPendingContext({
+              source: 'selection',
+              chapterIndex,
+              charStart: aiSelection.charStart,
+              charEnd: aiSelection.charEnd,
+              text: aiSelection.text,
+            });
+            router.push('/ai');
+          }}
+          style={{
+            position: 'absolute',
+            top: Math.max(webViewFrame.current.y + aiSelection.rect.top + aiSelection.rect.height + 8, 8),
+            left: Math.min(
+              Math.max(8, webViewFrame.current.x + aiSelection.rect.left),
+              screenWidth - 96,
+            ),
+            backgroundColor: pageTheme.toolbarFill,
+            borderColor: pageTheme.toolbarBorder,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderRadius: 16,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+          }}
+        >
+          <Text style={{ color: pageTheme.ink }}>Ask AI</Text>
+        </Pressable>
+      )}
 
       <ReaderToolbar
         visible={chromeVisible}
@@ -284,6 +376,16 @@ function ReaderScreen({
         onBack={() => router.navigate('/gallery')}
         onContents={() => contentsRef.current?.present()}
         onSettings={() => settingsRef.current?.present()}
+        onAi={() => {
+          setAiSelection(null);
+          setPendingContext({
+            source: 'viewport',
+            chapterIndex,
+            charOffset: locationRef.current.charOffset,
+            fraction: locationRef.current.fraction,
+          });
+          router.push('/ai');
+        }}
       />
 
       <ReaderSettingsSheet
@@ -313,6 +415,7 @@ function ReaderToolbar({
   onBack,
   onContents,
   onSettings,
+  onAi,
 }: {
   visible: boolean;
   progress: ReadingProgress | null;
@@ -321,6 +424,7 @@ function ReaderToolbar({
   onBack: () => void;
   onContents: () => void;
   onSettings: () => void;
+  onAi: () => void;
 }) {
   const label = progress?.mode === 'paginated'
     ? `page ${progress.page} / ${progress.pages} · ${Math.round((progress.page / progress.pages) * 100)}%`
@@ -356,8 +460,8 @@ function ReaderToolbar({
           </ToolbarPill>
         </View>
         <ToolbarPill pageTheme={pageTheme} style={{ position: 'absolute', right: 0 }}>
-          <IconButton icon={Sparkles} label="AI" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} disabled onPress={() => {}} />
+          <IconButton icon={Sparkles} label="Ask AI" color={pageTheme.ink}
+            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onAi} />
         </ToolbarPill>
       </FadeContents>
       <FadeContents

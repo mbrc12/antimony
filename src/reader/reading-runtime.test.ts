@@ -29,6 +29,7 @@ function continuousChapter({ startAt = 'start', limit = 1200 } = {}) {
   }), {
     document, window,
     setTimeout: () => {},
+    clearTimeout: () => {},
     requestAnimationFrame: (callback: () => void) => callback(),
     cancelAnimationFrame: () => {},
   });

@@ -194,7 +194,7 @@ function bakeSoftHyphens(html: string, hyphenator: Hypher): string {
   return out;
 }
 
-function dirOf(path: string): string {
+export function dirOf(path: string): string {
   return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 }
 

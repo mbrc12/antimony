@@ -23,7 +23,7 @@ import { Switch } from '@/components/ui/switch';
 import { Text as ButtonText } from '@/components/ui/text';
 import { fontFamily, previewFontAssets, readerFonts } from '@/reader/fonts';
 import { defaultReaderPreferences, type ReaderPreferences } from '@/reader/preferences';
-import { pageThemes, readerAccent, type PageTheme, type PageThemeName } from '@/theme/colors';
+import { pageThemes, type PageTheme, type PageThemeName } from '@/theme/colors';
 import config from '@/theme/config.json';
 
 const controls = config.readerControls;
@@ -78,7 +78,7 @@ export const ReaderSettingsSheet = forwardRef<ComponentRef<typeof BottomSheetMod
 function SettingsControls({ value, onChange }: SettingsProps) {
   const theme = pageThemes[value.theme];
   const [fontsReady, fontError] = useFonts(previewFontAssets);
-  const sliderColors = { text: theme.ink, accent: readerAccent, track: theme.switchOff };
+  const sliderColors = { text: theme.ink, accent: theme.ink, track: theme.switchOff };
 
   return (
     <>
@@ -237,7 +237,7 @@ function SettingsDropdown<T extends string>({
                 <Text style={[styles.fontName, { color: theme.ink }]} numberOfLines={1}>
                   {option.label}
                 </Text>
-                {isSelected && <Check color={readerAccent} size={18} />}
+                {isSelected && <Check color={theme.ink} size={18} />}
               </DropdownMenuItem>
             );
           })}
@@ -321,7 +321,7 @@ function FontDropdown({ value, theme, onChange, fontsReady, fontError }: Setting
                 >
                   <Text style={[styles.fontName, { color: theme.ink, fontFamily: fontFamily(font.id) }]}
                     numberOfLines={1}>{font.label}</Text>
-                  {selected && <Check color={readerAccent} size={18} />}
+                  {selected && <Check color={theme.ink} size={18} />}
                 </DropdownMenuItem>
               );
             })}
@@ -339,7 +339,7 @@ function ToggleRow({ label, value, theme, onChange }: {
     <View style={styles.row}>
       <Text style={{ color: theme.ink }}>{label}</Text>
       <Switch accessibilityLabel={label} checked={value} onCheckedChange={onChange}
-        palette={{ on: readerAccent, off: theme.switchOff, thumb: theme.switchThumb }}
+        palette={{ on: theme.ink, off: theme.switchOff, thumb: theme.switchThumb }}
         metrics={controls.switch} />
     </View>
   );

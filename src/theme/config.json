@@ -41,6 +41,12 @@
       "ring": "#525252"
     }
   },
+  "ai": {
+    "defaultFont": "literata",
+    "fontSize": 16,
+    "minFontSize": 12,
+    "maxFontSize": 24
+  },
   "readerAccent": "#37875E",
   "pageThemes": {
     "paper-light": {

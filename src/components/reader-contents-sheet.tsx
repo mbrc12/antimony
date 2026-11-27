@@ -15,7 +15,7 @@ import {
 } from '@gorhom/bottom-sheet';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { ContentsEntry } from '@/reader/chapters';
-import { pageThemes, readerAccent, type PageTheme } from '@/theme/colors';
+import { pageThemes, type PageTheme } from '@/theme/colors';
 import config from '@/theme/config.json';
 
 const controls = config.readerControls;
@@ -80,7 +80,7 @@ export const ReaderContentsSheet = forwardRef<
               onPress={() => setTab(item.id)}
               style={({ pressed }) => [styles.tab, {
                 backgroundColor: pressed ? theme.pressed : 'transparent',
-                borderBottomColor: selected ? readerAccent : 'transparent',
+                borderBottomColor: selected ? theme.ink : 'transparent',
               }]}
             >
               <Text style={{ color: selected ? theme.ink : theme.inkDimmed }}>{item.label}</Text>
@@ -107,7 +107,7 @@ export const ReaderContentsSheet = forwardRef<
                 >
                   <Text
                     numberOfLines={2}
-                    style={{ color: current ? readerAccent : theme.ink }}
+                    style={{ color: theme.ink, fontWeight: current ? '600' : '400' }}
                   >
                     {entry.label}
                   </Text>

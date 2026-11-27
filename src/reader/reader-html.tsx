@@ -15,7 +15,11 @@ export type ReaderHtmlMessage =
   /** page turn or outward swipe at a chapter edge */
   | { type: 'chapter'; direction: 1 | -1 }
   /** a tapped link; the app resolves internal targets and external URLs */
-  | { type: 'link'; href: string };
+  | { type: 'link'; href: string }
+  /** the reader selected text (empty text = selection cleared) */
+  | { type: 'selection'; text: string; charStart: number; charEnd: number; rect: { left: number; top: number; width: number; height: number } | null }
+  /** debounced report of the current reading position in digest coordinates */
+  | { type: 'location'; charOffset: number; visibleEnd: number; fraction: number };
 
 interface ReaderHtmlProps {
   bodyHtml: string;
@@ -24,6 +28,10 @@ interface ReaderHtmlProps {
   anchor?: string;
   /** Bump to jump to `anchor` in the document already loaded. */
   anchorJump?: number;
+  /** Digest character offset to jump to once the document is loaded. */
+  charOffset?: number;
+  /** Bump to apply `charOffset` in the document already loaded. */
+  offsetJump?: number;
   /** Start on the first page, or the last page when arriving backwards. */
   startAt?: 'start' | 'end';
   preferences: ReaderPreferences;
@@ -42,6 +50,8 @@ export function ReaderHtml({
   startAt = 'start',
   anchor,
   anchorJump,
+  charOffset,
+  offsetJump,
   preferences,
   onMessage,
 }: ReaderHtmlProps) {
@@ -76,6 +86,14 @@ export function ReaderHtml({
       'if (window.__reader) window.__reader.setAnchor(' + JSON.stringify(anchor ?? '') + '); true;',
     );
   }, [documentVersion, anchorJump, anchor]);
+
+  // Jump to a digest offset (an AI position link).
+  useEffect(() => {
+    if (!documentVersion || !offsetJump) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.setOffset(' + JSON.stringify(charOffset ?? 0) + '); true;',
+    );
+  }, [documentVersion, offsetJump, charOffset]);
 
   useEffect(() => {
     if (documentVersion) send('setFlow', { readingMode, pageDirection, pageTransition });

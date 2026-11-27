@@ -38,6 +38,9 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   // Backwards navigation lands on the chapter's last page and stays there
   // until the reader interacts, even as fonts and images settle the layout.
   let pinToEnd = root.dataset.startAt === 'end';
+  // An AI position link: keep re-applying the digest offset while fonts and
+  // images settle the layout, until the reader touches the page.
+  let pendingOffset = -1;
 
   function post(message) {
     window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -62,11 +65,13 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     page = clamp(number, 1, pageCount());
     viewport.scrollLeft = (page - 1) * pageWidth();
     reportProgress();
+    postLocation();
   }
 
   async function turn(delta) {
     if (!paginated() || pageTransition) return;
     pinToEnd = false;
+    pendingOffset = -1;
     pendingAnchor = '';
     const pages = pageCount();
     if (page + delta > pages) return requestChapter(1);
@@ -186,6 +191,7 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
 
   function remeasure() {
     if (applyAnchor()) return;
+    if (pendingOffset >= 0 && applyOffset(pendingOffset)) return;
     if (paginated()) {
       if (pinToEnd) page = pageCount();
       showPage(page);
@@ -271,6 +277,172 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     return window.getSelection()?.isCollapsed === false;
   }
 
+  // ── digest coordinates ─────────────────────────────────────────────
+  // Mirrors src/ai/digest.ts exactly (block set, skipped tags, U+00AD
+  // removal, NL-NL separators). Change both sides together.
+  const DIGEST_BLOCK = new Set(['p','div','h1','h2','h3','h4','h5','h6','li','dt','dd','blockquote','figure','figcaption','td','th','tr','table','ul','ol','dl','hr','pre','section','header','footer','article','aside','nav']);
+  const DIGEST_SKIP = new Set(['style','script','svg','template']);
+  const cleanText = (value) => value.replace(/\\u00AD/g, '');
+
+  function digestState() {
+    const state = { length: 0, tail: '' };
+    state.add = (value) => {
+      if (!value) return;
+      state.length += value.length;
+      state.tail = (state.tail + value).slice(-2);
+    };
+    state.separate = () => {
+      if (state.length > 0 && state.tail !== '\\n\\n') {
+        state.length += 2;
+        state.tail = '\\n\\n';
+      }
+    };
+    return state;
+  }
+
+  function walkDigest(node, state, visitText) {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        visitText(child, state);
+      } else if (child.nodeType === 1) {
+        const tag = (child.tagName || '').toLowerCase();
+        if (DIGEST_SKIP.has(tag)) continue;
+        if (DIGEST_BLOCK.has(tag)) state.separate();
+        walkDigest(child, state, visitText);
+        if (DIGEST_BLOCK.has(tag)) state.separate();
+      }
+    }
+  }
+
+  /** First text node at or after (container, offset); element-safe. */
+  function textTarget(container, offset) {
+    if (container.nodeType === 3) return { node: container, offset };
+    let node = container.childNodes && container.childNodes[offset] ? container.childNodes[offset] : container;
+    while (node && node.nodeType !== 3) node = node.childNodes && node.childNodes[0];
+    return node && node.nodeType === 3 ? { node, offset: 0 } : null;
+  }
+
+  /** Digest offsets of a live range, or null when it holds no text. */
+  function digestRange(range) {
+    const start = textTarget(range.startContainer, range.startOffset);
+    const end = textTarget(range.endContainer, range.endOffset);
+    if (!start || !end) return null;
+    const state = digestState();
+    let charStart = -1;
+    let charEnd = -1;
+    walkDigest(content, state, (node, st) => {
+      const value = cleanText(node.nodeValue || '');
+      if (node === start.node) charStart = st.length + cleanText(node.nodeValue.slice(0, start.offset)).length;
+      if (node === end.node) charEnd = st.length + cleanText(node.nodeValue.slice(0, end.offset)).length;
+      st.add(value);
+    });
+    if (charStart < 0 || charEnd < 0 || charEnd < charStart) return null;
+    return { charStart, charEnd };
+  }
+
+  let selectionTimer;
+  let selectionPosted = false;
+  function reportSelection() {
+    const selection = window.getSelection();
+    const range = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    const inside = range && content.contains(range.startContainer) && content.contains(range.endContainer);
+    const digest = inside ? digestRange(range) : null;
+    if (!digest) {
+      if (selectionPosted) {
+        selectionPosted = false;
+        post({ type: 'selection', text: '', charStart: 0, charEnd: 0, rect: null });
+      }
+      return;
+    }
+    selectionPosted = true;
+    const rect = range.getBoundingClientRect();
+    post({
+      type: 'selection',
+      text: range.toString(),
+      charStart: digest.charStart,
+      charEnd: digest.charEnd,
+      rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+    });
+  }
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(reportSelection, 120);
+  });
+
+  /** Digest offset of the first visible text near the viewport top. */
+  /** Digest offset of the first visible text, or of the last visible text. */
+  function viewportOffset(fromBottom = false) {
+    if (!document.caretRangeFromPoint) return null;
+    const box = viewport.getBoundingClientRect();
+    const x = innerWidth / 2;
+    const top = Math.max(0, box.top);
+    const bottom = Math.min(innerHeight, box.bottom);
+    const end = fromBottom ? bottom : Math.min(bottom, top + 120);
+    const start = fromBottom ? Math.max(top, bottom - 120) + (bottom - Math.max(top, bottom - 120)) % 12 : top + 8;
+    for (let y = fromBottom ? end - 4 : start; fromBottom ? y > start : y < end; y += fromBottom ? -12 : 12) {
+      const range = document.caretRangeFromPoint(x, y);
+      if (!range || range.startContainer.nodeType !== 3 || !content.contains(range.startContainer)) continue;
+      const target = textTarget(range.startContainer, range.startOffset);
+      if (!target) continue;
+      const state = digestState();
+      let offset = -1;
+      walkDigest(content, state, (node, st) => {
+        const value = cleanText(node.nodeValue || '');
+        if (offset < 0 && node === target.node) offset = st.length + cleanText(node.nodeValue.slice(0, target.offset)).length;
+        st.add(value);
+      });
+      if (offset >= 0) return offset;
+    }
+    return null;
+  }
+
+  /** Jump to a digest offset; the position sticks until the reader touches. */
+  function applyOffset(offset) {
+    const state = digestState();
+    let found = null;
+    walkDigest(content, state, (node, st) => {
+      const value = cleanText(node.nodeValue || '');
+      if (!found && offset <= st.length + value.length) {
+        found = { node, local: Math.max(0, offset - st.length) };
+      }
+      st.add(value);
+    });
+    if (!found) return false;
+    const range = document.createRange();
+    try {
+      range.setStart(found.node, Math.min(found.local, (found.node.nodeValue || '').length));
+      range.collapse(true);
+    } catch (error) {
+      return false;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect.height && !rect.width) return false;
+    if (paginated()) {
+      const left = rect.left - viewport.getBoundingClientRect().left + viewport.scrollLeft;
+      showPage(Math.floor(left / pageWidth()) + 1);
+    } else {
+      scrolling().scrollTop += rect.top - parseFloat(getComputedStyle(document.body).paddingTop);
+      reportProgress();
+    }
+    return true;
+  }
+
+  let locationTimer;
+  function postLocation() {
+    clearTimeout(locationTimer);
+    locationTimer = setTimeout(() => {
+      const offset = viewportOffset();
+      if (offset == null) return;
+      // Spoiler-free mode needs the far edge of the page the reader can see,
+      // not just where the page starts.
+      const visibleEnd = viewportOffset(true) ?? offset;
+      const fraction = paginated()
+        ? (page - 1) / Math.max(1, pageCount() - 1)
+        : clamp(scrolling().scrollTop / Math.max(1, scrollLimit()), 0, 1);
+      post({ type: 'location', charOffset: offset, visibleEnd: Math.max(offset, visibleEnd), fraction });
+    }, 250);
+  }
+
   function continuousEdges() {
     const limit = scrollLimit();
     const top = clamp(scrolling().scrollTop, 0, limit);
@@ -281,6 +453,7 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   document.addEventListener('touchstart', (event) => {
     // Let the reader move away from the landing position as layout settles.
     pinToEnd = false;
+    pendingOffset = -1;
     pendingAnchor = '';
     touch = event.touches.length === 1
       ? { point: event.touches[0], edges: paginated() ? null : continuousEdges() }
@@ -338,7 +511,10 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   window.addEventListener('scroll', () => {
     // Opening at the end or following an anchor can also fire scroll.
     // This event reports position only. It never asks the app to turn.
-    if (!paginated()) reportProgress();
+    if (!paginated()) {
+      reportProgress();
+      postLocation();
+    }
   }, { passive: true });
   window.addEventListener('resize', scheduleRemeasure);
   for (const image of document.images) {
@@ -355,6 +531,21 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
       setVars(vars);
       if ('--hyphens' in vars) applyHyphens(vars['--hyphens'] !== 'none');
       scheduleRemeasure();
+    },
+    setOffset(target) {
+      const offset = Math.max(0, Number(target) || 0);
+      pendingOffset = offset;
+      return applyOffset(offset);
+    },
+    digestLength() {
+      const state = digestState();
+      walkDigest(content, state, (node, st) => st.add(cleanText(node.nodeValue || '')));
+      return state.length;
+    },
+    selectionDigest() {
+      const selection = window.getSelection();
+      const range = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      return range && content.contains(range.startContainer) ? digestRange(range) : null;
     },
   };
   if (root.dataset.hyphenate === 'false') applyHyphens(false);
