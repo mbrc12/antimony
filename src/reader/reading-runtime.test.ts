@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { readingRuntime } from './reading-runtime';
 
-type Message = { type: string; pages?: number; chars?: number[]; progress?: { mode: string; fraction?: number } };
+type Message = { type: string; pages?: number; chapters?: number[]; offsets?: number[]; progress?: { mode: string; fraction?: number } };
 
 /** A minimal DOM for testing the document's stateless measurement and commands. */
 function documentRuntime(mode: 'paginated' | 'continuous') {
@@ -61,7 +61,7 @@ function documentRuntime(mode: 'paginated' | 'continuous') {
     images: [],
   });
   runInNewContext(readingRuntime({ readingMode: mode, pageDirection: 'horizontal', pageTransition: 'instant' }), {
-    document, window, setTimeout: () => {}, clearTimeout: () => {},
+    document, window, performance: { now: () => 0 }, setTimeout: () => {}, clearTimeout: () => {},
     requestAnimationFrame: (callback: () => void) => callback(), cancelAnimationFrame: () => {},
   });
   return {
@@ -80,8 +80,8 @@ test('the document measures fractional-width columns without choosing a page', (
   assert.equal(doc.vars.get('--page-width'), '377.28125px');
   const map = doc.messages.find((message) => message.type === 'pages');
   assert.equal(map?.pages, 29, 'the page count is measured');
-  assert.equal(map?.chars?.length, 29, 'every page gets a starting offset');
-  assert.equal(map?.chars?.[0], 0);
+  assert.equal(map?.chapters?.length, 29, 'every page knows its chapter');
+  assert.equal(map?.offsets?.[0], 0, 'page one starts at the chapter offset 0');
   assert.equal(doc.messages.some((message) => message.type === 'progress'), false);
 });
 
@@ -97,6 +97,7 @@ test('only explicit page commands move the paginated viewport', () => {
   doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [{ ...start, clientX: 220 }] }));
   assert.equal(doc.viewport.scrollLeft, position, 'document touch listeners do not turn pages');
   assert.equal(doc.messages.some((message) => message.type === 'chapter'), false);
+  assert.equal(doc.messages.some((message) => message.type === 'turnIntent'), false, 'a tap-sized touch is not a turn');
 });
 
 test('continuous scrolling only reports position and never requests a chapter', () => {

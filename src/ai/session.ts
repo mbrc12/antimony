@@ -11,8 +11,8 @@ export interface AiBook {
   meta: BookMeta;
   /** unzipped text entries */
   files: Record<string, Uint8Array>;
-  /** prepared chapter text, keyed by spine index */
-  texts: Map<number, string>;
+  /** prepared chapter text when the caller has it; digests fall back to files */
+  texts?: Map<number, string>;
   readImage: ReadEntry;
 }
 

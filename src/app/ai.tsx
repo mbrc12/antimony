@@ -36,6 +36,7 @@ import { MarkdownText, type MarkdownTheme } from '@/ai/markdown-text';
 import { errorDetail, useErrorDialog } from '@/components/error-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { spineChapters } from '@/reader/chapters';
+import { chapterText } from '@/reader/content';
 import { fontFamily } from '@/reader/fonts';
 import { AiSettingsSheet, defaultAiAppearance, type AiAppearance } from '@/components/ai-settings-sheet';
 import { pageThemes } from '@/theme/colors';
@@ -88,8 +89,8 @@ export default function AiPage() {
     if (!book) return null;
     const cached = aiDigests.get(spineIndex);
     if (cached) return cached;
-    const text = book.texts.get(spineIndex);
-    if (text === undefined) return null;
+    const text = book.texts?.get(spineIndex)
+      ?? chapterText({ meta: book.meta, files: book.files, spineIndex }).bodyHtml;
     const digest = buildChapterDigest({
       bodyHtml: text, meta: book.meta, spineIndex, files: book.files, readImage: book.readImage,
     });

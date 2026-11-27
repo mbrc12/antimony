@@ -26,13 +26,15 @@ import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
-import { buildChapterDigest } from '@/ai/digest';
 import { loadReadingPosition, saveReadingPosition } from '@/library';
 import { calculateBookProgress, normalizeReadingPosition, type ReadingPosition } from '@/library/reading-progress';
 import { aiBookId, setActivePageTheme, setAiBook, setPendingContext, setReadingProgressMark, takePendingJump } from '@/ai/session';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
-import { bodyMatterIndex, chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
+import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
+import type { WholeBook } from '@/reader/book-html';
+import { chapterImageBatch, imageWindow, type ImageBatchEntry } from '@/reader/image-batch';
 import { jumpForChapter, type ChapterOffsetJump } from '@/reader/chapter-jump';
+import { pageTarget } from '@/reader/page-map';
 import { resolvePath } from '@/epub/parse';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
@@ -107,8 +109,7 @@ export default function Reader() {
           savedPosition={saved}
           meta={phase.meta}
           files={phase.files}
-          texts={phase.texts}
-          initial={phase.initial}
+          book={phase.book}
           readImage={phase.readImage}
           cover={phase.cover}
         />
@@ -160,8 +161,7 @@ function ReaderScreen({
   savedPosition,
   meta,
   files,
-  texts,
-  initial,
+  book,
   readImage,
   cover: _cover,
 }: {
@@ -169,9 +169,8 @@ function ReaderScreen({
   savedPosition: ReadingPosition | null;
   meta: BookMeta;
   files: Record<string, Uint8Array>;
-  texts: Map<number, string>;
-  /** opening chapter, already prepared; absent when state predates it */
-  initial?: { index: number; body: string };
+  /** the whole book as one document */
+  book: WholeBook;
   readImage: ReadEntry;
   cover: Parameters<typeof BookCover>[0]['cover'];
 }) {
@@ -179,11 +178,15 @@ function ReaderScreen({
   const { disableAi } = useAppSettings();
   const showError = useErrorDialog();
   const saveErrorShown = useRef(false);
-  const chapterIndex = useReader((state) => state.chapterIndex);
   const paging = useReader((state) => state.paging);
+  const sessionChapter = useReader((state) => state.chapterIndex);
+  const pageMap = useReader((state) => state.pageMap);
+  // With the whole book in one strip, the chapter follows the current page.
+  const chapterIndex = pageMap.pages > 0 ? pageTarget(pageMap, paging.page).chapter : sessionChapter;
   const preferences = useReader((state) => state.preferences);
   const pageRevision = useReader((state) => state.pageRevision);
   const turnKey = useReader((state) => state.turnKey);
+  const turnDirection = useReader((state) => state.turnDirection);
   const fontReady = useReader((state) => state.fontReady);
   const scrollCommand = useReader((state) => state.scrollCommand);
   const resolveRevision = useReader((state) => state.resolveRevision);
@@ -193,9 +196,9 @@ function ReaderScreen({
   const chromeVisible = useReader((state) => state.chromeVisible);
   const progress = useReader((state) => state.progress);
   const aiSelection = useReader((state) => state.aiSelection);
-  const enterChapter = useReader((state) => state.enterChapter);
-  const openStart = useReader((state) => state.openStart);
   const gotoOffset = useReader((state) => state.gotoOffset);
+  const goToPage = useReader((state) => state.goToPage);
+  const pageOfChapter = useReader((state) => state.pageOfChapter);
   const gotoAnchor = useReader((state) => state.gotoAnchor);
   const pagingAction = useReader((state) => state.pagingAction);
   const turnPageInStore = useReader((state) => state.turnPage);
@@ -228,20 +231,19 @@ function ReaderScreen({
   useEffect(() => {
     if (sessionStarted.current) return;
     sessionStarted.current = true;
-    const resume = savedPosition && texts.has(savedPosition.chapterIndex) ? savedPosition : null;
+    const resume = savedPosition ?? null;
     begin({
-      chapterIndex: resume?.chapterIndex ?? initial?.index ?? bodyMatterIndex(meta),
+      chapterIndex: resume?.chapterIndex ?? bodyMatterIndex(meta),
       preferences: defaultReaderPreferences,
       saved: resume,
     });
-    // The session starts once; later chapter changes go through store actions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The AI page is a separate route; it reads the loaded book from here.
   useEffect(() => {
-    setAiBook({ meta, files, texts, readImage });
-  }, [meta, files, texts, readImage]);
+    setAiBook({ meta, files, readImage });
+  }, [meta, files, readImage]);
 
   // The AI route matches the book's current page theme and font.
   useEffect(() => {
@@ -257,68 +259,40 @@ function ReaderScreen({
   );
 
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
-  const chapterLengths = useMemo(() => {
-    const readable = new Set(chapters.map((chapter) => chapter.index));
-    return meta.spine.map((_, index) => {
-      if (!readable.has(index)) return 0;
-      const bodyHtml = texts.get(index);
-      if (bodyHtml === undefined) return null;
-      return buildChapterDigest({ bodyHtml, meta, spineIndex: index, files }).text.length;
-    });
-  }, [meta, files, texts, chapters]);
   const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
   const chapterPosition = chapters.findIndex((chapter) => chapter.index === chapterIndex);
 
-  // Prepared text is warmed at load; image data URLs are built once per
-  // chapter and reused, and neighbours are built ahead of a turn.
-  const inlined = useRef(new Map<number, string>(
-    initial ? [[initial.index, initial.body]] : [],
-  ));
-  const chapter = useMemo(() => {
-    const cached = inlined.current.get(chapterIndex);
-    if (cached) return cached;
-    const text = texts.get(chapterIndex)
-      ?? chapterText({ meta, files, spineIndex: chapterIndex }).bodyHtml;
-    const body = inlineChapterImages({ text, meta, files, readImage, spineIndex: chapterIndex });
-    inlined.current.set(chapterIndex, body);
-    return body;
-  }, [meta, files, readImage, texts, chapterIndex]);
+  const documentHtml = useMemo(() => book.body, [book]);
 
-  // Build the chapters either side of the current one while the reader is
-  // idle, so a chapter turn does not pay for its HTML.
+  // Artwork for the neighbourhood of the visible page, loaded after layout so
+  // the reader never waits for images and memory stays bounded.
+  const [images, setImages] = useState<ImageBatchEntry[]>([]);
+  const loadedImageChapters = useRef<Set<number>>(new Set());
   useEffect(() => {
+    if (preferences.readingMode !== 'paginated') return;
+    const window = imageWindow(chapterIndex, 1);
+    const missing = window.filter((chapter) => !loadedImageChapters.current.has(chapter));
+    if (missing.length === 0) return;
     const timer = setTimeout(() => {
-      const neighbours = [chapters[chapterPosition + 1], chapters[chapterPosition - 1]];
-      for (const neighbour of neighbours) {
-        if (!neighbour || inlined.current.has(neighbour.index)) continue;
-        const text = texts.get(neighbour.index);
-        if (!text) continue;
-        try {
-          inlined.current.set(neighbour.index, inlineChapterImages({
-            text, meta, files, readImage, spineIndex: neighbour.index,
-          }));
-        } catch {
-          // A chapter that cannot be prepared loads on demand instead.
-        }
-      }
-      const keep = new Set<number | undefined>([chapterIndex, ...neighbours.map((n) => n?.index)]);
-      for (const key of [...inlined.current.keys()]) {
-        if (!keep.has(key)) inlined.current.delete(key);
-      }
-    }, 250);
+      const batch = chapterImageBatch({
+        meta, imageChapters: book.imageChapters, readImage, chapters: missing,
+      });
+      for (const chapter of missing) loadedImageChapters.current.add(chapter);
+      if (batch.length) setImages((previous) => [...previous.slice(-24), ...batch]);
+    }, 120);
     return () => clearTimeout(timer);
-  }, [chapters, chapterPosition, chapterIndex, meta, files, readImage, texts]);
+  }, [book.imageChapters, chapterIndex, meta, preferences.readingMode, readImage]);
 
-  /** Move to a neighbouring chapter: backwards opens on its last page. */
-  const moveChapter = (direction: 1 | -1): void => {
-    const target = chapters[chapterPosition + direction];
-    if (!target) return;
-    enterChapter(target.index, direction === -1 ? 'end' : 'start');
-  };
-
+  /** Jump to a chapter's first page; the strip keeps the reader in place. */
   const openChapter = (entry: ContentsEntry): void => {
     contentsRef.current?.dismiss();
-    openStart(entry.index);
+    const page = pageOfChapter(entry.index);
+    if (page === null) {
+      // The map is not ready yet: resolve the chapter start after measuring.
+      gotoOffset(entry.index, 0);
+      return;
+    }
+    goToPage(page);
   };
 
   /**
@@ -346,8 +320,13 @@ function ReaderScreen({
     const targetPath = pathPart ? resolvePath(base, pathPart) : current?.path;
     const chapter = chapters.find((candidate) => candidate.path === targetPath);
     if (!chapter) return;
-    if (fragment) gotoAnchor(fragment, chapter.index !== chapterIndex);
-    else openStart(chapter.index);
+    if (fragment) {
+      gotoAnchor(fragment, chapter.index !== chapterIndex);
+      return;
+    }
+    const page = pageOfChapter(chapter.index);
+    if (page === null) gotoOffset(chapter.index, 0);
+    else goToPage(page);
   };
 
   const onMessage = (message: ReaderHtmlMessage): void => {
@@ -363,12 +342,8 @@ function ReaderScreen({
       }
       return;
     }
-    if (message.type === 'layout') {
-      layout({ pages: message.pages, chars: [], length: 0 });
-      return;
-    }
     if (message.type === 'pages') {
-      layout({ pages: message.pages, chars: message.chars, length: message.length });
+      layout(message);
       return;
     }
     if (message.type === 'location') {
@@ -396,6 +371,15 @@ function ReaderScreen({
         setScrollCommand(message.top);
       }
     }
+    if (message.type === 'turnIntent') {
+      // The document already moved the page; record it without animating again.
+      if (preferences.readingMode !== 'paginated') return;
+      if (paging.pages !== null && paging.page + message.direction >= 1
+        && paging.page + message.direction <= paging.pages) {
+        turnPageInStore(message.direction, false);
+      }
+      return;
+    }
     if (message.type === 'tap') {
       // The WebView also emits a click when a swipe ends; ignore it.
       if (Date.now() - lastSwipeAt.current < TAP_AFTER_SWIPE_MS) return;
@@ -417,9 +401,10 @@ function ReaderScreen({
     }
     if (message.type === 'location') {
       locationRef.current = { charOffset: message.charOffset, fraction: message.fraction };
-      const position = normalizeReadingPosition({ chapterIndex, charOffset: message.charOffset }, meta.spine.length, chapterLengths[chapterIndex] ?? undefined);
+      const lengths = useReader.getState().chapterLengths;
+      const position = normalizeReadingPosition({ chapterIndex, charOffset: message.charOffset }, meta.spine.length, lengths[chapterIndex] || undefined);
       if (bookId && position) {
-        void saveReadingPosition(bookId, position, calculateBookProgress(position, chapterLengths))
+        void saveReadingPosition(bookId, position, calculateBookProgress(position, lengths))
           .then(() => { saveErrorShown.current = false; })
           .catch((error: unknown) => {
             if (!saveErrorShown.current) {
@@ -447,12 +432,8 @@ function ReaderScreen({
   const turnPage = useCallback((direction: 1 | -1) => {
     if (preferences.readingMode !== 'paginated' || paging.pages === null) return;
     const nextPage = paging.page + direction;
-    if (nextPage >= 1 && nextPage <= paging.pages) {
-      turnPageInStore(direction);
-      return;
-    }
-    moveChapter(direction);
-  }, [preferences.readingMode, paging.page, paging.pages, moveChapter]);
+    if (nextPage >= 1 && nextPage <= paging.pages) turnPageInStore(direction);
+  }, [preferences.readingMode, paging.page, paging.pages, turnPageInStore]);
 
   const beginSwipe = () => {
     if (aiSelection) return;
@@ -468,8 +449,8 @@ function ReaderScreen({
     if (preferences.readingMode === 'continuous') {
       const { top, limit } = scrollMetrics.current;
       if (Math.abs(dy) < threshold || Math.abs(dy) <= Math.abs(dx) * 1.5) return;
-      if (dy > 0 && swipeStartEdges.current.atTop && top <= 8) moveChapter(-1);
-      else if (dy < 0 && swipeStartEdges.current.atEnd && limit - top <= 8) moveChapter(1);
+      if (dy > 0 && swipeStartEdges.current.atTop && top <= 8 && paging.page > 1) turnPageInStore(-1);
+      else if (dy < 0 && swipeStartEdges.current.atEnd && limit - top <= 8 && paging.pages !== null && paging.page < paging.pages) turnPageInStore(1);
       return;
     }
     const vertical = preferences.pageDirection === 'vertical';
@@ -479,17 +460,20 @@ function ReaderScreen({
   };
 
   const swipe = useMemo(() => {
+    if (preferences.readingMode !== 'continuous') {
+      // Paginated pages are dragged inside the document, which reports the
+      // settled turn; the native recognizer must not compete with that drag.
+      return Gesture.Native();
+    }
     const threshold = config.pagination.swipeThreshold;
-    const vertical = preferences.readingMode === 'continuous' || preferences.pageDirection === 'vertical';
     const pan = Gesture.Pan()
-      .activeOffsetX(vertical ? [-9999, 9999] : [-threshold, threshold])
-      .activeOffsetY(vertical ? [-threshold, threshold] : [-9999, 9999]);
-    if (vertical) pan.failOffsetX([-threshold, threshold]);
-    else pan.failOffsetY([-threshold, threshold]);
+      .activeOffsetX([-9999, 9999])
+      .activeOffsetY([-threshold, threshold])
+      .failOffsetX([-threshold, threshold]);
     pan.onBegin(() => { runOnJS(beginSwipe)(); });
     pan.onEnd((event) => { runOnJS(finishSwipe)(event.translationX, event.translationY); });
     return Gesture.Simultaneous(Gesture.Native(), pan);
-  }, [preferences.readingMode, preferences.pageDirection, turnPage, aiSelection, chapterIndex]);
+  }, [preferences.readingMode, turnPage, aiSelection, chapterIndex]);
 
   return (
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
@@ -506,13 +490,15 @@ function ReaderScreen({
         }}
       >
         <GestureDetector gesture={swipe}>
-          <View style={{ flex: 1 }}>
+          <Animated.View style={{ flex: 1 }}>
             <ReaderHtml
-              bodyHtml={chapter}
-              documentKey={chapterIndex}
+              bodyHtml={documentHtml}
+              images={images}
+              documentKey="book"
               page={preferences.readingMode === 'paginated' && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
               pageRevision={pageRevision}
-              pageAnimKey={preferences.pageTransition === 'fade' ? turnKey : -1}
+              pageAnimKey={preferences.pageTransition === 'instant' ? -1 : turnKey}
+              turnDirection={turnDirection}
               scrollCommand={fontReady && paging.targetResolved ? scrollCommand : undefined}
               resolveRevision={resolveRevision}
               language={meta.languages[0]}
@@ -523,7 +509,7 @@ function ReaderScreen({
               preferences={preferences}
               onMessage={onMessage}
             />
-          </View>
+          </Animated.View>
         </GestureDetector>
       </View>
 

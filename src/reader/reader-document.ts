@@ -12,7 +12,7 @@ export function buildReaderDocument(
 ): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
-<html lang="${lang}" data-pending data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
+<html lang="${lang}" data-pending data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}" data-page-transition="${flow.pageTransition}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
@@ -43,6 +43,26 @@ html.theme-wipe #reader-scroll { view-transition-name: theme-page; }
 ::view-transition-group(reader-page) {
   animation-duration: ${config.pagination.crossfadeMs}ms;
   animation-timing-function: ease-in-out;
+}
+/* Slide: the old page travels out over the new one, which stays put. */
+@keyframes page-slide-forward {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+@keyframes page-slide-backward {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+html[data-page-transition="slide"]::view-transition-old(reader-page) {
+  z-index: 2;
+  animation: page-slide-forward ${config.pagination.slideMs}ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  box-shadow: 0 0 12px rgb(0 0 0 / 0.18);
+}
+html[data-page-transition="slide"][data-turn-direction="backward"]::view-transition-old(reader-page) {
+  animation-name: page-slide-backward;
+}
+html[data-page-transition="slide"]::view-transition-new(reader-page) {
+  animation: none;
 }
 </style>
 <style id="reader-font"></style>

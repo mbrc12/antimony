@@ -25,47 +25,105 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     window.ReactNativeWebView?.postMessage(JSON.stringify({ ...message, documentId: ${JSON.stringify(documentId)} }));
   }
 
-  // Every page's first digest offset, rebuilt on each layout revision. This is
-  // the whole page model: offset → page, page → text, progress and jumps all
-  // read it instead of sampling the viewport.
-  let pageChars = [];
-  let chapterLength = 0;
+  // ── the book's page map ───────────────────────────────────────────
+  // Built once per layout revision over the whole strip. Each page records the
+  // chapter it belongs to and the chapter-local digest offset of its first
+  // text, which is the same coordinate the AI and saved positions use.
+  let pageChapter = [];
+  let pageOffset = [];
+  let chapterFirstPage = [];
+  let chapterLengths = [];
+
+  function chapterOf(node) {
+    let current = node;
+    while (current && current !== content) {
+      if (current.nodeType === 1 && current.dataset && current.dataset.chapter != null) {
+        return Number(current.dataset.chapter);
+      }
+      current = current.parentNode;
+    }
+    return -1;
+  }
 
   function buildPageMap() {
     root.style.setProperty('--page-width', pageWidth() + 'px');
     const pages = pageCount();
-    const chars = new Array(pages).fill(-1);
+    const chapters = new Array(pages).fill(-1);
+    const offsets = new Array(pages).fill(0);
+    chapterFirstPage = [];
+    chapterLengths = [];
     const contentLeft = viewport.getBoundingClientRect().left;
-    const state = digestState();
-    let filled = 0;
-    walkDigest(content, state, (node, st) => {
-      const value = cleanText(node.nodeValue || '');
-      if (value.trim()) {
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        for (const rect of range.getClientRects()) {
-          if (!rect.width && !rect.height) continue;
-          const index = clamp(Math.floor((rect.left - contentLeft) / pageWidth()), 0, pages - 1);
-          if (chars[index] < 0) {
-            chars[index] = st.length;
-            filled++;
+    let chapter = -1;
+    let state = digestState();
+
+    walkSections(content);
+
+    function walkSections(node) {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 1 && child.dataset && child.dataset.chapter != null) {
+          chapter = Number(child.dataset.chapter);
+          state = digestState();
+          collect(child);
+          chapterLengths[chapter] = state.length;
+          continue;
+        }
+        if (child.nodeType === 1 || child.nodeType === 9) walkSections(child);
+      }
+    }
+
+    function markPage(index) {
+      if (index < 0 || index >= pages) return;
+      if (chapters[index] < 0) {
+        chapters[index] = chapter;
+        offsets[index] = state.length;
+        if (chapterFirstPage[chapter] == null) chapterFirstPage[chapter] = index + 1;
+      }
+    }
+
+    function collect(node) {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) {
+          const value = cleanText(child.nodeValue || '');
+          if (value.trim()) {
+            const range = document.createRange();
+            range.selectNodeContents(child);
+            for (const rect of range.getClientRects()) {
+              if (!rect.width && !rect.height) continue;
+              markPage(clamp(Math.floor((rect.left - contentLeft) / pageWidth()), 0, pages - 1));
+            }
           }
+          state.add(value);
+        } else if (child.nodeType === 1) {
+          const tag = (child.tagName || '').toLowerCase();
+          if (DIGEST_SKIP.has(tag)) continue;
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+          collect(child);
+          if (DIGEST_BLOCK.has(tag)) state.separate();
         }
       }
-      st.add(value);
-    });
-    // Pages that start with an image or a gap inherit the next known offset.
-    let next = state.length;
-    for (let i = pages - 1; i >= 0; i--) {
-      if (chars[i] >= 0) next = chars[i];
-      else chars[i] = next;
     }
-    // The first page starts at the chapter's first character, not at the first
-    // text that happens to be laid out on it.
-    if (chars.length) chars[0] = 0;
-    pageChars = chars;
-    chapterLength = state.length;
-    post({ type: 'pages', pages, chars, length: chapterLength });
+
+    // A page with no text of its own (an illustration, a gap) inherits the
+    // next page's chapter and offset so every page maps to something readable.
+    for (let i = pages - 1; i >= 0; i--) {
+      if (chapters[i] < 0) {
+        const next = i + 1 < pages ? { chapter: chapters[i + 1], offset: offsets[i + 1] } : null;
+        chapters[i] = next ? next.chapter : chapter;
+        offsets[i] = next ? next.offset : (chapterLengths[chapter] || 0);
+      }
+    }
+    if (pages) { chapters[0] = chapters[0] < 0 ? 0 : chapters[0]; offsets[0] = 0; }
+
+    pageChapter = chapters;
+    pageOffset = offsets;
+    post({
+      type: 'pages',
+      pages,
+      chapters,
+      offsets,
+      chapterFirstPage,
+      chapterLengths,
+    });
   }
 
   function measure() {
@@ -82,27 +140,38 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   let fadeTimer;
   // Animate only when React Native says this command is a fresh user turn.
   let lastAnimKey = -1;
-  function showPage(number, animKey) {
+  function showPage(number, animKey, direction) {
     const left = (number - 1) * pageWidth();
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
-    // The first command places the reader; only a later key change animates.
     const animate = lastAnimKey !== -1 && key > lastAnimKey;
     if (lastAnimKey === -1) lastAnimKey = key;
-    clearTimeout(fadeTimer);
     lastAnimKey = key;
-    if (!animate || reduceMotion.matches) {
+    clearTimeout(fadeTimer);
+    const place = () => {
       viewport.scrollLeft = left;
       reveal();
       postLocation();
+    };
+    const transition = root.dataset.pageTransition;
+    if (!animate || reduceMotion.matches) {
+      place();
       return;
     }
-    // Fast fade: fade out, move, fade back in. No snapshot layers needed.
+    if (transition === 'slide' && document.startViewTransition) {
+      root.dataset.turnDirection = direction < 0 ? 'backward' : 'forward';
+      const running = document.startViewTransition(place);
+      running.ready.catch(() => {});
+      running.finished.catch(() => {}).finally(() => { delete root.dataset.turnDirection; });
+      return;
+    }
+    if (transition !== 'fade') {
+      place();
+      return;
+    }
     content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-out';
     content.style.opacity = '0';
     fadeTimer = setTimeout(() => {
-      viewport.scrollLeft = left;
-      reveal();
-      postLocation();
+      place();
       requestAnimationFrame(() => {
         content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-in';
         content.style.opacity = '1';
@@ -153,6 +222,13 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     requestAnimationFrame(measure);
   }
 
+  /** The chapter that owns the visible page. */
+  function currentChapter() {
+    if (!pageChapter.length) return 0;
+    const index = clamp(Math.round(viewport.scrollLeft / pageWidth()), 0, pageChapter.length - 1);
+    return pageChapter[index];
+  }
+
   function reveal() {
     delete root.dataset.pending;
   }
@@ -169,6 +245,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
 
   function setFlow(next) {
     root.dataset.readingMode = next.readingMode;
+    root.dataset.pageTransition = next.pageTransition;
     scheduleMeasure();
   }
 
@@ -333,7 +410,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const rect = target.getBoundingClientRect();
     if (paginated()) {
       const left = rect.left - viewport.getBoundingClientRect().left;
-      post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1 });
+      post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1, chapter: chapterOf(target) });
     } else {
       post({ type: 'anchorScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
     }
@@ -355,6 +432,98 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       post({ type: 'location', charOffset: offset, visibleEnd: Math.max(offset, visibleEnd), fraction });
     }, 250);
   }
+
+  // ── interactive page drag ──────────────────────────────────────────
+  // Paginated pages follow the finger; releasing either settles on the next
+  // page, settles back, or asks React Native to change chapter at an edge.
+  let drag = null;
+  let snapFrame;
+  const SNAP_MS = ${config.pagination.slideMs};
+
+  function settleTo(left, done) {
+    cancelAnimationFrame(snapFrame);
+    const from = viewport.scrollLeft;
+    const distance = left - from;
+    if (!distance) { done(); return; }
+    const started = performance.now();
+    const step = (now) => {
+      const progress = Math.min(1, (now - started) / SNAP_MS);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      viewport.scrollLeft = from + distance * eased;
+      if (progress < 1) snapFrame = requestAnimationFrame(step);
+      else done();
+    };
+    snapFrame = requestAnimationFrame(step);
+  }
+
+  function pageAtLeft(left) {
+    return clamp(Math.round(left / pageWidth()) + 1, 1, pageChapter.length || 1);
+  }
+
+  document.addEventListener('touchstart', (event) => {
+    if (!paginated() || event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) {
+      drag = null;
+      return;
+    }
+    cancelAnimationFrame(snapFrame);
+    drag = {
+      x: event.touches[0].clientX,
+      y: event.touches[0].clientY,
+      start: viewport.scrollLeft,
+      moved: 0,
+      // Seed the velocity sample with the touch origin, not with 0.
+      lastX: event.touches[0].clientX,
+      lastAt: performance.now(),
+      velocity: 0,
+    };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (event) => {
+    if (!drag || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - drag.x;
+    const dy = touch.clientY - drag.y;
+    if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 12) { drag = null; return; }
+    drag.moved = dx;
+    const now = performance.now();
+    drag.velocity = (touch.clientX - drag.lastX) / Math.max(1, now - drag.lastAt);
+    drag.lastX = touch.clientX;
+    drag.lastAt = now;
+    viewport.scrollLeft = drag.start - dx;
+    if (event.cancelable) event.preventDefault();
+  }, { passive: false });
+
+  function endDrag(cancelled) {
+    const gesture = drag;
+    drag = null;
+    if (!gesture) return;
+    const width = pageWidth();
+    const distance = cancelled ? 0 : -gesture.moved;
+    // Finger velocity becomes a scroll delta, capped so one fast flick cannot
+    // skip more than a page.
+    const momentum = clamp(-(gesture.velocity || 0) * width * 0.35, -width * 0.6, width * 0.6);
+    const travel = distance + momentum;
+    const from = pageAtLeft(gesture.start);
+    if (Math.abs(travel) < width * 0.2 && Math.abs(gesture.moved) < width * 0.25) {
+      settleTo((from - 1) * width, () => postLocation());
+      return;
+    }
+    // travel is a scroll delta: positive means the strip moved forward.
+    const forward = travel > 0;
+    const target = forward ? from + 1 : from - 1;
+    if (target < 1 || target > (pageChapter.length || 1)) {
+      // Beyond the book: show the edge page and stop there.
+      settleTo((clamp(target, 1, pageChapter.length || 1) - 1) * width, () => postLocation());
+      return;
+    }
+    settleTo((target - 1) * width, () => {
+      post({ type: 'turnIntent', direction: forward ? 1 : -1 });
+      postLocation();
+    });
+  }
+
+  document.addEventListener('touchend', () => endDrag(false));
+  document.addEventListener('touchcancel', () => endDrag(true));
 
   // Report document events without interpreting them as navigation.
   document.addEventListener('click', (event) => {
@@ -389,6 +558,13 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     setFont,
     measure,
     showPage,
+    setImages(entries) {
+      for (const entry of entries) {
+        for (const image of content.querySelectorAll('img[data-src="' + entry.path.replace(/"/g, '') + '"]')) {
+          if (image.getAttribute('src') !== entry.dataUrl) image.setAttribute('src', entry.dataUrl);
+        }
+      }
+    },
     resolveAnchor,
     resolveOffset(target) {
       return resolveOffset(Math.max(0, Number(target) || 0));

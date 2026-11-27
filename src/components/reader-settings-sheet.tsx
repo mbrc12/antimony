@@ -124,6 +124,7 @@ function SettingsControls({ value, onChange }: SettingsProps) {
               value={value.pageTransition}
               options={[
                 { value: 'fade', label: 'Fast fade' },
+                { value: 'slide', label: 'Slide' },
                 { value: 'instant', label: 'Instant' },
               ]}
               theme={theme}

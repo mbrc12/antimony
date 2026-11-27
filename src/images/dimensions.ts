@@ -1,5 +1,5 @@
 /**
- * Intrinsic image dimensions from raw bytes — PNG, JPEG, GIF, BMP, WebP.
+ * Intrinsic image dimensions from raw bytes — PNG, JPEG, GIF, BMP, WebP, SVG.
  * Pure TS, no dependencies. Header parsing only; no decode.
  */
 
@@ -100,6 +100,30 @@ function webpDims(b: Uint8Array): Dimensions | undefined {
   return undefined;
 }
 
+/** SVG carries its size in markup: width/height, else the viewBox extent. */
+function svgDims(b: Uint8Array): Dimensions | undefined {
+  if (b.length < 8) return undefined;
+  const head = new TextDecoder().decode(b.subarray(0, 2048));
+  if (!/<svg\b/i.test(head)) return undefined;
+  const tag = /<svg\b[^>]*>/i.exec(head)?.[0] ?? '';
+  const length = (value: string | undefined): number | undefined => {
+    if (!value) return undefined;
+    const match = /^\s*([\d.]+)\s*(px)?\s*$/.exec(value);
+    const number = match ? Number(match[1]) : Number.NaN;
+    return Number.isFinite(number) && number > 0 ? number : undefined;
+  };
+  const width = length(/\swidth\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]);
+  const height = length(/\sheight\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]);
+  if (width && height) return { width, height };
+  const viewBox = /\sviewBox\s*=\s*["']\s*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i.exec(tag);
+  if (viewBox) {
+    const boxWidth = Number(viewBox[1]);
+    const boxHeight = Number(viewBox[2]);
+    if (boxWidth > 0 && boxHeight > 0) return { width: boxWidth, height: boxHeight };
+  }
+  return undefined;
+}
+
 /** Sniff the format and return intrinsic dimensions, or undefined. */
 export function imageDimensions(bytes: Uint8Array): Dimensions | undefined {
   return (
@@ -107,6 +131,7 @@ export function imageDimensions(bytes: Uint8Array): Dimensions | undefined {
     jpegDims(bytes) ??
     gifDims(bytes) ??
     bmpDims(bytes) ??
-    webpDims(bytes)
+    webpDims(bytes) ??
+    svgDims(bytes)
   );
 }

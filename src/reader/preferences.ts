@@ -5,7 +5,7 @@ import { defaultReaderFont, type ReaderFontId } from './fonts';
 export interface ReadingFlow {
   readingMode: 'continuous' | 'paginated';
   pageDirection: 'horizontal' | 'vertical';
-  pageTransition: 'fade' | 'instant';
+  pageTransition: 'fade' | 'instant' | 'slide';
 }
 
 export interface ReaderPreferences extends ReadingFlow {
@@ -39,5 +39,7 @@ export const defaultReaderPreferences: ReaderPreferences = {
   tintImages: defaults.tintImages,
   readingMode: defaults.readingMode === 'continuous' ? 'continuous' : 'paginated',
   pageDirection: defaults.pageDirection === 'vertical' ? 'vertical' : 'horizontal',
-  pageTransition: defaults.pageTransition === 'instant' ? 'instant' : 'fade',
+  pageTransition: defaults.pageTransition === 'instant' || defaults.pageTransition === 'slide'
+    ? defaults.pageTransition
+    : 'fade',
 };

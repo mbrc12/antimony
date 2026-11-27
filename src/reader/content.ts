@@ -13,7 +13,6 @@
  *     Hyphenation toggle is pure CSS either way: `none` hides the baked
  *     breaks, `auto`/`manual` reveals them.
  */
-import { fromByteArray } from 'base64-js';
 import Hypher from 'hypher';
 import enGB from 'hyphenation.en-gb';
 import type { BookMeta } from '@/epub/types';
@@ -95,53 +94,6 @@ interface InlineImagesInput {
   spineIndex: number;
 }
 
-/**
- * Embed a prepared chapter's images as data URLs. WebViews can reject
- * relative/file:// URLs even when the same cache path works in the native
- * image component. Callers cache the result per chapter.
- */
-export function inlineChapterImages(input: InlineImagesInput): string {
-  const { text, meta, files, readImage, spineIndex } = input;
-  const item = meta.spine[spineIndex];
-  if (!item) return text;
-  const itemDir = dirOf(item.path);
-  const encoded = new Map<string, string>();
-  const inline = (src: string): string => {
-    let dataUrl = encoded.get(src);
-    if (dataUrl === undefined) {
-      dataUrl = chapterImageDataUrl({ src, itemDir, meta, files, readImage });
-      encoded.set(src, dataUrl);
-    }
-    return dataUrl;
-  };
-  return text.replace(/<img\b[^>]*>/gi, (tag) => tag
-    .replace(/(\s+src\s*=\s*["'])([^"']+)(["'])/i,
-      (_match, open: string, src: string, close: string) => `${open}${inline(src)}${close}`)
-    .replace(/(\s+srcset\s*=\s*["'])([^"']+)(["'])/i,
-      (_match, open: string, srcset: string, close: string) => {
-        // Data URLs can contain commas; leave an already embedded srcset alone.
-        if (/\bdata:/i.test(srcset)) return `${open}${srcset}${close}`;
-        const candidates = srcset.split(',').map((candidate) => candidate.replace(
-          /^(\s*)(\S+)/, (_part, whitespace: string, src: string) => `${whitespace}${inline(src)}`,
-        ));
-        return `${open}${candidates.join(',')}${close}`;
-      }));
-}
-
-/** Prepared text plus embedded images, for one-shot rendering and tests. */
-export function chapterBody(input: ChapterBodyInput): ChapterBody {
-  const prepared = chapterText(input);
-  return {
-    bodyHtml: inlineChapterImages({
-      text: prepared.bodyHtml,
-      meta: input.meta,
-      files: input.files,
-      spineIndex: input.spineIndex,
-    }),
-    path: prepared.path,
-  };
-}
-
 /** Pattern packs the reader bundles, keyed by normalized book language. */
 const hyphenationPacks: Record<string, () => Hypher> = {
   'en-gb': () => new Hypher(enGB),
@@ -218,30 +170,6 @@ function inlineBookCss(css: string): string {
     .replace(/@charset[^;]*;/gi, '')
     .replace(/@namespace[^;]*;/gi, '')
     .replace(/epub\|/g, 'epub\\:');
-}
-
-/**
- * Resolve a chapter image to its original EPUB bytes and embed them. The
- * image cache is intentionally not used here: a local file URI is not a
- * reliable resource URL for the reader WebView across platforms.
- */
-function chapterImageDataUrl(args: {
-  src: string;
-  itemDir: string;
-  meta: BookMeta;
-  files: Record<string, Uint8Array>;
-  readImage?: ReadEntry;
-}): string {
-  const { src, itemDir, meta, files, readImage } = args;
-  try {
-    const zipPath = resolvePath(itemDir, src);
-    const entry = Object.values(meta.manifest).find((resource) => resource.path === zipPath);
-    const bytes = files[zipPath] ?? readImage?.(zipPath);
-    if (!entry?.mediaType.startsWith('image/') || !bytes) return src;
-    return `data:${entry.mediaType};base64,${fromByteArray(bytes)}`;
-  } catch {
-    return src;
-  }
 }
 
 /**

@@ -15,7 +15,8 @@ import { File } from 'expo-file-system';
 import { unzipSync } from 'fflate';
 import { parseEpubFiles } from '@/epub';
 import type { BookMeta } from '@/epub/types';
-import { bodyMatterIndex, chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
+import type { ReadEntry } from '@/reader/content';
+import { buildWholeBook, type WholeBook } from '@/reader/book-html';
 import { bookCover, type BookCover } from '@/reader/cover';
 import { spineChapters } from '@/reader/chapters';
 import config from '@/theme/config.json';
@@ -35,11 +36,8 @@ export type SampleBookPhase =
       files: Record<string, Uint8Array>;
       /** archive bytes, used to inflate images one entry at a time */
       zipBytes: Uint8Array;
-      /** prepared chapter text, keyed by spine index */
-      texts: Map<number, string>;
-      /** opening chapter with images already embedded */
-      initial: { index: number; body: string };
-
+      /** the whole book as one document */
+      book: WholeBook;
       readImage: ReadEntry;
       cover?: BookCover;
     };
@@ -92,37 +90,13 @@ export function useSampleBook(uri?: string): { phase: SampleBookPhase } {
         if (cover) step(0.5, cover);
         if (cancelled) return;
 
-        // Warm prepared text for every chapter: styles and hyphenation are
-        // the per-chapter work that must not happen on a chapter turn.
-        const texts = new Map<number, string>();
-        const chapters = spineChapters(meta, files);
-        for (let i = 0; i < chapters.length; i++) {
-          const chapter = chapters[i];
-          try {
-            texts.set(chapter.index, chapterText({ meta, files, spineIndex: chapter.index }).bodyHtml);
-          } catch {
-            // A document that cannot be prepared is simply not offered.
-          }
-          step(0.5 + (0.45 * (i + 1)) / chapters.length, cover);
-          await paint();
-          if (cancelled) return;
-        }
-
-        step(0.97, cover);
-
-        // The opening chapter gets its images embedded now, so the first
-        // page paints without a second pass.
-        const startIndex = bodyMatterIndex(meta);
-        const initial = {
-          index: startIndex,
-          body: inlineChapterImages({
-            text: texts.get(startIndex) ?? '',
-            meta,
-            files,
-            readImage,
-            spineIndex: startIndex,
-          }),
-        };
+        // The whole book becomes one document: every chapter is a section in
+        // a single strip, so chapter boundaries are ordinary page boundaries.
+        // Images keep their zip path and reserved box; bytes arrive later.
+        const book = buildWholeBook({ meta, files, readImage });
+        step(0.9, cover);
+        await paint();
+        if (cancelled) return;
 
         // Keep the cover on screen long enough to read when loading is fast.
         const elapsed = Date.now() - startedAt;
@@ -135,8 +109,7 @@ export function useSampleBook(uri?: string): { phase: SampleBookPhase } {
           meta,
           files,
           zipBytes,
-          texts,
-          initial,
+          book,
           readImage,
           cover,
         });

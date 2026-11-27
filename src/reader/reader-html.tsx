@@ -12,10 +12,10 @@ export type ReaderHtmlMessage =
   | { type: 'ready' }
   | { type: 'fontReady' }
   | { type: 'tap'; x: number; y: number }
+  /** A settled page drag that crossed a page; React Native applies it. */
+  | { type: 'turnIntent'; direction: 1 | -1 }
   | { type: 'progress'; progress: ReadingProgress }
-  | { type: 'layout'; pages: number }
-  | { type: 'pages'; pages: number; chars: number[]; length: number }
-  | { type: 'offsetPage'; page: number }
+  | { type: 'pages'; pages: number; chapters: number[]; offsets: number[]; chapterFirstPage: number[]; chapterLengths: number[] }
   | { type: 'anchorPage'; page: number }
   | { type: 'offsetScroll'; top: number }
   | { type: 'anchorScroll'; top: number }
@@ -38,10 +38,14 @@ interface ReaderHtmlProps {
   language: string | undefined;
   /** Page selected by React Native; omitted until the chapter is measured. */
   page?: number;
+  /** Image bytes for the visible neighbourhood; applied as they arrive. */
+  images?: { path: string; dataUrl: string }[];
   /** Reapply the native page after a layout measurement. */
   pageRevision?: number;
   /** Changes once per user turn; the document animates a page change once. */
   pageAnimKey?: number;
+  /** Direction of the latest turn, for directional transitions. */
+  turnDirection?: 1 | -1;
   /** Native-owned continuous scroll command. */
   scrollCommand?: { top: number; revision: number };
   /** Re-resolve an entry target after the document reflows. */
@@ -63,8 +67,10 @@ export function ReaderHtml({
   documentKey,
   language,
   page,
+  images,
   pageRevision,
   pageAnimKey = 0,
+  turnDirection = 1,
   scrollCommand,
   resolveRevision,
   anchor,
@@ -109,13 +115,24 @@ export function ReaderHtml({
     webRef.current?.injectJavaScript('if (window.__reader) window.__reader.measure(); true;');
   }, [documentReady]);
 
+  // Image bytes arrive after the boxes were reserved, so layout never moves.
+  useEffect(() => {
+    if (!documentReady || !images?.length) return;
+    for (let index = 0; index < images.length; index += 4) {
+      const chunk = images.slice(index, index + 4);
+      webRef.current?.injectJavaScript(
+        'if (window.__reader) window.__reader.setImages(' + JSON.stringify(chunk) + '); true;',
+      );
+    }
+  }, [documentReady, images]);
+
   // React Native chooses the page; the document only renders that page.
   useEffect(() => {
     if (!documentReady || page === undefined) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + '); true;',
+      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + '); true;',
     );
-  }, [documentReady, page, pageRevision, pageAnimKey]);
+  }, [documentReady, page, pageRevision, pageAnimKey, turnDirection]);
 
   useEffect(() => {
     if (!documentReady || !scrollCommand) return;

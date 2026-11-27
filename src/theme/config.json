@@ -230,7 +230,8 @@
   },
   "pagination": {
     "swipeThreshold": 40,
-    "crossfadeMs": 140
+    "crossfadeMs": 140,
+    "slideMs": 240
   },
   "readerControls": {
     "drawerHeight": "60%",
