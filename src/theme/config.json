@@ -54,7 +54,8 @@
       "artTint": "#1a1a1a",
       "pressed": "#e1e1e1",
       "border": "#d9d2c9",
-      "toolbarFill": "rgba(225, 225, 225, 0.8)",
+      "toolbarFill": "#e1e1e1",
+      "toolbarBorder": "#f0f0f0",
       "switchOff": "#69645e",
       "switchThumb": "#ffffff",
       "backdrop": "#000000"
@@ -70,7 +71,8 @@
       "artTint": "#433422",
       "pressed": "#dccfb4",
       "border": "#cdbd9a",
-      "toolbarFill": "rgba(220, 207, 180, 0.8)",
+      "toolbarFill": "#dccfb4",
+      "toolbarBorder": "#e8dec6",
       "switchOff": "#796b53",
       "switchThumb": "#fff4db",
       "backdrop": "#2c2316"
@@ -86,7 +88,8 @@
       "artTint": "#d6d6d6",
       "pressed": "#484848",
       "border": "#494949",
-      "toolbarFill": "rgba(72, 72, 72, 0.8)",
+      "toolbarFill": "#484848",
+      "toolbarBorder": "#333333",
       "switchOff": "#696969",
       "switchThumb": "#f7f7f7",
       "backdrop": "#000000"
@@ -102,7 +105,8 @@
       "artTint": "#bdbdbd",
       "pressed": "#414141",
       "border": "#3b3b3b",
-      "toolbarFill": "rgba(65, 65, 65, 0.8)",
+      "toolbarFill": "#414141",
+      "toolbarBorder": "#212121",
       "switchOff": "#666666",
       "switchThumb": "#f7f7f7",
       "backdrop": "#000000"
@@ -218,8 +222,8 @@
     "crossfadeMs": 140
   },
   "readerControls": {
-    "drawerHeight": "45%",
-    "contentsDrawerHeight": "70%",
+    "drawerHeight": "60%",
+    "contentsDrawerHeight": "60%",
     "contentsIndent": 16,
     "drawerCornerRadius": 24,
     "coverRadius": 6,
@@ -233,7 +237,6 @@
     "toolbarTopRowYOffset": -20,
     "toolbarRadius": 24,
     "toolbarOutlineWidth": 0.3,
-    "toolbarBlurIntensity": 40,
     "toolbarIconStrokeWidth": 2.75,
     "toolbarShadowOpacity": 0.3,
     "toolbarShadowRadius": 0,

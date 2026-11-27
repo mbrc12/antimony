@@ -2,11 +2,11 @@
 
 - Edit `src/theme/config.json` to review or change the reader settings.
   - `uiThemes` controls the gallery and general app controls.
-  - `pageThemes` controls the reader and its drawer. Edit `toolbarFill` for each theme's floating controls. `inkDimmed` controls their outline, `pressed` controls tap feedback, and `border` controls drawer outlines. The switches use `switchOff` and `switchThumb`.
+  - `pageThemes` controls the reader and its drawer. Edit `toolbarFill` and `toolbarBorder` for each theme's floating controls. `pressed` controls tap feedback, and `border` controls drawer outlines. The switches use `switchOff` and `switchThumb`.
   - `readerAccent` sets one green for active controls and selections across all page themes.
   - `fonts` lists the dropdown choices in display order. Each name uses its own font. Reorder or remove entries to curate the picker.
   - `reader` contains the defaults and steps for typography. `margin` and `marginSteps` control side margins. `pageVerticalMargin` and `pageVerticalMarginSteps` control the matching top and bottom margins in paginated mode. `contentTopYOffset` offsets the paginated viewport from the top safe area; negative values move it upward. `pagePaddingTop` controls the top padding in continuous mode.
-  - `readerControls.drawerHeight` sets the fixed height of the scrollable drawer. `toolbarMargin` sets the side and bottom distances from the screen edges. The top row uses the safe-area inset plus `toolbarMargin` and `toolbarTopRowYOffset`. `toolbarRadius`, `toolbarOutlineWidth`, `toolbarIconStrokeWidth`, `toolbarBlurIntensity`, `toolbarShadow*`, and `toolbarProgressPadding` control the floating toolbar. `pagination` sets the swipe threshold and fade timing.
+  - `readerControls.drawerHeight` sets the fixed height of the scrollable drawer. `toolbarMargin` sets the side and bottom distances from the screen edges. The top row uses the safe-area inset plus `toolbarMargin` and `toolbarTopRowYOffset`. `toolbarRadius`, `toolbarOutlineWidth`, `toolbarIconStrokeWidth`, `toolbarShadow*`, and `toolbarProgressPadding` control the floating toolbar. `pagination` sets the swipe threshold and fade timing.
 - Bundled font paths are relative to `assets/fonts/`. Each of the ten Google Fonts has a regular face, an italic face, and its license. Palatino is an iOS system font. It is not bundled or downloaded.
 - `src/components/reader-settings-sheet.tsx` owns the drawer layout. The gallery uses the same drawer with separate preview state.
 - `src/reader/reader-html.tsx` applies changes without reloading the chapter. The reader keeps the current page number when it can.
@@ -16,7 +16,7 @@
 - Hyphenation is baked, not requested. Chapter preparation inserts soft hyphens at dictionary break points (Hypher with bundled `en-GB` patterns; other languages fall back to the WebView's own dictionaries or no hyphenation). This is because WKWebView's `hyphens: auto` is unreliable on-device — embedded WebViews often ship without hyphenation dictionaries, and WebKit does not consistently suppress U+00AD under `hyphens: none` either. The Hyphenation toggle therefore strips and restores the baked characters directly in the reader document, which no CSS property can revoke. The document also sets `-webkit-locale`. Baked soft hyphens are invisible except at line ends, but copied text can include them. The reader does not download fonts from Google at runtime.
 - **Tint images** starts off. Turn it on to map white to the selected page background and black to its `artTint` color. Transparent areas stay transparent.
 - Continuous mode scrolls vertically. The reading viewport starts below the top safe area and extends to the bottom of the screen.
-- Floating controls show back, progress, and a disabled AI placeholder at the top. Contents and settings sit at the bottom. A center tap fades the controls without resizing the viewport. The controls use a translucent themed fill over a blur. Android versions below 12 use the fill without blur.
+- Floating controls show back, progress, and a disabled AI placeholder at the top. Contents and settings sit at the bottom. A center tap fades the controls without resizing the viewport. The controls use an opaque themed fill.
 - Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
   - Page turn: Fast fade blends the outgoing page into the incoming page without a blank frame. Instant skips the animation. Reduce Motion and older WebViews also use Instant.
