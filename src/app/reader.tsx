@@ -14,7 +14,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, { runOnJS, useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -31,17 +32,21 @@ import { calculateBookProgress, normalizeReadingPosition, type ReadingPosition }
 import { aiBookId, setActivePageTheme, setAiBook, setPendingContext, setReadingProgressMark, takePendingJump } from '@/ai/session';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, chapterText, inlineChapterImages, type ReadEntry } from '@/reader/content';
+import { jumpForChapter, type ChapterOffsetJump } from '@/reader/chapter-jump';
 import { resolvePath } from '@/epub/parse';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import { defaultReaderPreferences } from '@/reader/preferences';
 import type { ReadingProgress } from '@/reader/reading-runtime';
 import type { BookMeta } from '@/epub/types';
 import { pageThemes, type PageTheme } from '@/theme/colors';
-import { useAppSettings } from '@/theme/app-settings';
+import { useAppSettings } from '@/store/settings-store';
+import { useReader } from '@/store/reader-store';
 import config from '@/theme/config.json';
 
 /** Chrome fade duration (ms) — placeholder, tune freely. */
 const CHROME_FADE_MS = 180;
+/** A swipe ends with a click; ignore clicks this soon after it. */
+const TAP_AFTER_SWIPE_MS = 400;
 const controls = config.readerControls;
 
 /** Fade the floating controls without blocking touches between them. */
@@ -170,39 +175,64 @@ function ReaderScreen({
   readImage: ReadEntry;
   cover: Parameters<typeof BookCover>[0]['cover'];
 }) {
-  // ── reader state (the settings drawer controls these) ──
+  // ── reader state lives in the store (React Native owns navigation) ──
   const { disableAi } = useAppSettings();
   const showError = useErrorDialog();
   const saveErrorShown = useRef(false);
-  const [chromeVisible, setChromeVisible] = useState(true);
-  const [progress, setProgress] = useState<ReadingProgress | null>(null);
-  const [preferences, setPreferences] = useState(defaultReaderPreferences);
-  const [chapterIndex, setChapterIndex] = useState(
-    () => (savedPosition && texts.has(savedPosition.chapterIndex) ? savedPosition.chapterIndex : initial?.index ?? bodyMatterIndex(meta)),
-  );
-  // 'end' when the reader arrives from the next chapter (backwards)
-  const [startAt, setStartAt] = useState<'start' | 'end'>('start');
-  // In-chapter target of a link or contents entry
-  const [anchor, setAnchor] = useState<string | undefined>(undefined);
-  // Live selection from the WebView, for the "Ask AI" context action.
-  const [aiSelection, setAiSelection] = useState<{
-    text: string; charStart: number; charEnd: number;
-    rect: { left: number; top: number; width: number; height: number };
-  } | null>(null);
+  const chapterIndex = useReader((state) => state.chapterIndex);
+  const paging = useReader((state) => state.paging);
+  const preferences = useReader((state) => state.preferences);
+  const pageRevision = useReader((state) => state.pageRevision);
+  const fontReady = useReader((state) => state.fontReady);
+  const scrollCommand = useReader((state) => state.scrollCommand);
+  const resolveRevision = useReader((state) => state.resolveRevision);
+  const anchor = useReader((state) => state.anchor);
+  const anchorJump = useReader((state) => state.anchorJump);
+  const offsetJump = useReader((state) => state.offsetJump);
+  const chromeVisible = useReader((state) => state.chromeVisible);
+  const progress = useReader((state) => state.progress);
+  const aiSelection = useReader((state) => state.aiSelection);
+  const enterChapter = useReader((state) => state.enterChapter);
+  const openStart = useReader((state) => state.openStart);
+  const gotoOffset = useReader((state) => state.gotoOffset);
+  const gotoAnchor = useReader((state) => state.gotoAnchor);
+  const pagingAction = useReader((state) => state.pagingAction);
+  const layout = useReader((state) => state.layout);
+  const documentStarted = useReader((state) => state.documentStarted);
+  const fontReadyNow = useReader((state) => state.fontReadyNow);
+  const setPreferences = useReader((state) => state.setPreferences);
+  const setScrollCommand = useReader((state) => state.setScrollCommand);
+  const requestResolve = useReader((state) => state.requestResolve);
+  const setChromeVisible = useReader((state) => state.setChromeVisible);
+  const setProgress = useReader((state) => state.setProgress);
+  const setAiSelection = useReader((state) => state.setAiSelection);
+  const clearTargets = useReader((state) => state.clearTargets);
+  const begin = useReader((state) => state.begin);
   const locationRef = useRef({ charOffset: 0, fraction: 0 });
   const webViewFrame = useRef({ x: 0, y: 0 });
-  const [anchorJump, setAnchorJump] = useState(0);
-  // AI position link: chapter + digest offset to open
-  const [offsetJump, setOffsetJump] = useState<{ offset: number; bump: number }>(() =>
-    savedPosition && texts.has(savedPosition.chapterIndex)
-      ? { offset: savedPosition.charOffset, bump: 1 }
-      : { offset: 0, bump: 0 },
-  );
+  const scrollMetrics = useRef({ top: 0, limit: 0 });
+  const swipeStartEdges = useRef({ atTop: false, atEnd: false });
+  const lastSwipeAt = useRef(0);
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
   const insets = useSafeAreaInsets();
   const { width: screenWidth } = useWindowDimensions();
+
+  // Start the session from the saved position, once per opened book.
+  const sessionStarted = useRef(false);
+  useEffect(() => {
+    if (sessionStarted.current) return;
+    sessionStarted.current = true;
+    const resume = savedPosition && texts.has(savedPosition.chapterIndex) ? savedPosition : null;
+    begin({
+      chapterIndex: resume?.chapterIndex ?? initial?.index ?? bodyMatterIndex(meta),
+      preferences: defaultReaderPreferences,
+      saved: resume,
+    });
+    // The session starts once; later chapter changes go through store actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // The AI page is a separate route; it reads the loaded book from here.
   useEffect(() => {
@@ -218,14 +248,8 @@ function ReaderScreen({
   useFocusEffect(
     useCallback(() => {
       const target = takePendingJump();
-      if (!target) return;
-      setStartAt('start');
-      if (target.chapterIndex !== chapterIndex) {
-        setProgress(null);
-        setChapterIndex(target.chapterIndex);
-      }
-      setOffsetJump((previous) => ({ offset: target.charOffset, bump: previous.bump + 1 }));
-    }, [chapterIndex]),
+      if (target) gotoOffset(target.chapterIndex, target.charOffset);
+    }, [gotoOffset]),
   );
 
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
@@ -285,16 +309,12 @@ function ReaderScreen({
   const moveChapter = (direction: 1 | -1): void => {
     const target = chapters[chapterPosition + direction];
     if (!target) return;
-    setProgress(null);
-    setStartAt(direction === -1 ? 'end' : 'start');
-    setChapterIndex(target.index);
+    enterChapter(target.index, direction === -1 ? 'end' : 'start');
   };
 
   const openChapter = (entry: ContentsEntry): void => {
     contentsRef.current?.dismiss();
-    setProgress(null);
-    setStartAt('start');
-    setChapterIndex(entry.index);
+    openStart(entry.index);
   };
 
   /**
@@ -312,8 +332,7 @@ function ReaderScreen({
     const pathPart = hash === -1 ? href : href.slice(0, hash);
     const fragment = hash === -1 ? '' : decodeURIComponent(href.slice(hash + 1));
     if (!pathPart && fragment) {
-      setAnchor(fragment);
-      setAnchorJump((jump) => jump + 1);
+      gotoAnchor(fragment, false);
       return;
     }
     const current = meta.spine[chapterIndex];
@@ -323,18 +342,61 @@ function ReaderScreen({
     const targetPath = pathPart ? resolvePath(base, pathPart) : current?.path;
     const chapter = chapters.find((candidate) => candidate.path === targetPath);
     if (!chapter) return;
-    setProgress(null);
-    setStartAt('start');
-    setAnchor(fragment || undefined);
-    if (chapter.index === chapterIndex) setAnchorJump((jump) => jump + 1);
-    else setChapterIndex(chapter.index);
+    if (fragment) gotoAnchor(fragment, chapter.index !== chapterIndex);
+    else openStart(chapter.index);
   };
 
   const onMessage = (message: ReaderHtmlMessage): void => {
-    // center tap: hide/show the bar CONTENTS (slots stay reserved)
-    if (message.type === 'toggle') setChromeVisible((v) => !v);
+    if (message.type === 'ready') {
+      documentStarted();
+      return;
+    }
+    if (message.type === 'fontReady') {
+      fontReadyNow();
+      if (preferences.readingMode === 'continuous' && paging.entryTarget !== 'offset' && paging.entryTarget !== 'anchor') {
+        setScrollCommand(paging.entryTarget === 'end' ? scrollMetrics.current.limit
+          : paging.entryTarget === 'start' ? 0 : scrollMetrics.current.top);
+      }
+      return;
+    }
+    if (message.type === 'layout') {
+      layout(message.pages);
+      return;
+    }
+    if (message.type === 'offsetPage' || message.type === 'anchorPage') {
+      const expected = message.type === 'offsetPage' ? 'offset' : 'anchor';
+      if (paging.entryTarget === expected) pagingAction({ type: 'resolvedPage', page: message.page });
+      return;
+    }
     if (message.type === 'progress') setProgress(message.progress);
-    if (message.type === 'chapter') moveChapter(message.direction);
+    if (message.type === 'scrollMetrics') {
+      scrollMetrics.current = { top: message.top, limit: message.limit };
+      if (paging.entryTarget === 'end' && Math.abs(message.limit - message.top) > 1) {
+        setScrollCommand(message.limit);
+      }
+      if (message.layout && (paging.entryTarget === 'offset' || paging.entryTarget === 'anchor')) {
+        pagingAction({ type: 'reflow' });
+        requestResolve();
+      }
+    }
+    if (message.type === 'offsetScroll' || message.type === 'anchorScroll') {
+      const expected = message.type === 'offsetScroll' ? 'offset' : 'anchor';
+      if (paging.entryTarget === expected) {
+        pagingAction({ type: 'resolved' });
+        setScrollCommand(message.top);
+      }
+    }
+    if (message.type === 'tap') {
+      // The WebView also emits a click when a swipe ends; ignore it.
+      if (Date.now() - lastSwipeAt.current < TAP_AFTER_SWIPE_MS) return;
+      if (preferences.readingMode === 'paginated') {
+        const position = preferences.pageDirection === 'vertical' ? message.y : message.x;
+        if (position < 0.3) { turnPage(-1); return; }
+        if (position > 0.7) { turnPage(1); return; }
+      }
+      // A tap that changes nothing must not cancel "enter at the end".
+      setChromeVisible(!chromeVisible);
+    }
     if (message.type === 'link') followLink(message.href);
     if (message.type === 'selection') {
       setAiSelection(
@@ -366,6 +428,60 @@ function ReaderScreen({
     }
   };
 
+  useEffect(() => {
+    if (preferences.readingMode === 'paginated' && paging.pages !== null) {
+      setProgress({ mode: 'paginated', page: paging.page, pages: paging.pages });
+    }
+  }, [preferences.readingMode, paging.page, paging.pages]);
+
+  const turnPage = useCallback((direction: 1 | -1) => {
+    if (preferences.readingMode !== 'paginated' || paging.pages === null) return;
+    const nextPage = paging.page + direction;
+    if (nextPage >= 1 && nextPage <= paging.pages) {
+      pagingAction({ type: 'turnPage', direction });
+      clearTargets();
+      return;
+    }
+    moveChapter(direction);
+  }, [preferences.readingMode, paging.page, paging.pages, moveChapter]);
+
+  const beginSwipe = () => {
+    if (aiSelection) return;
+    clearTargets();
+    const { top, limit } = scrollMetrics.current;
+    swipeStartEdges.current = { atTop: top <= 8, atEnd: limit - top <= 8 };
+  };
+
+  const finishSwipe = (dx: number, dy: number) => {
+    lastSwipeAt.current = Date.now();
+    if (aiSelection) return;
+    const threshold = config.pagination.swipeThreshold;
+    if (preferences.readingMode === 'continuous') {
+      const { top, limit } = scrollMetrics.current;
+      if (Math.abs(dy) < threshold || Math.abs(dy) <= Math.abs(dx) * 1.5) return;
+      if (dy > 0 && swipeStartEdges.current.atTop && top <= 8) moveChapter(-1);
+      else if (dy < 0 && swipeStartEdges.current.atEnd && limit - top <= 8) moveChapter(1);
+      return;
+    }
+    const vertical = preferences.pageDirection === 'vertical';
+    const along = vertical ? dy : dx;
+    const across = vertical ? dx : dy;
+    if (Math.abs(along) >= threshold && Math.abs(along) > Math.abs(across)) turnPage(along < 0 ? 1 : -1);
+  };
+
+  const swipe = useMemo(() => {
+    const threshold = config.pagination.swipeThreshold;
+    const vertical = preferences.readingMode === 'continuous' || preferences.pageDirection === 'vertical';
+    const pan = Gesture.Pan()
+      .activeOffsetX(vertical ? [-9999, 9999] : [-threshold, threshold])
+      .activeOffsetY(vertical ? [-threshold, threshold] : [-9999, 9999]);
+    if (vertical) pan.failOffsetX([-threshold, threshold]);
+    else pan.failOffsetY([-threshold, threshold]);
+    pan.onBegin(() => { runOnJS(beginSwipe)(); });
+    pan.onEnd((event) => { runOnJS(finishSwipe)(event.translationX, event.translationY); });
+    return Gesture.Simultaneous(Gesture.Native(), pan);
+  }, [preferences.readingMode, preferences.pageDirection, turnPage, aiSelection, chapterIndex]);
+
   return (
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
       <StatusBar style={pageTheme.dark ? 'light' : 'dark'} />
@@ -380,17 +496,25 @@ function ReaderScreen({
           webViewFrame.current = { x, y };
         }}
       >
-        <ReaderHtml
-          bodyHtml={chapter}
-          language={meta.languages[0]}
-          startAt={startAt}
-          anchor={anchor}
-          anchorJump={anchorJump}
-          charOffset={offsetJump.offset}
-          offsetJump={offsetJump.bump}
-          preferences={preferences}
-          onMessage={onMessage}
-        />
+        <GestureDetector gesture={swipe}>
+          <View style={{ flex: 1 }}>
+            <ReaderHtml
+              bodyHtml={chapter}
+              documentKey={chapterIndex}
+              page={preferences.readingMode === 'paginated' && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
+              pageRevision={pageRevision}
+              scrollCommand={fontReady && paging.targetResolved ? scrollCommand : undefined}
+              resolveRevision={resolveRevision}
+              language={meta.languages[0]}
+                      anchor={anchor}
+              anchorJump={anchorJump}
+              charOffset={jumpForChapter(offsetJump, chapterIndex)?.offset}
+              offsetJump={jumpForChapter(offsetJump, chapterIndex)?.bump}
+              preferences={preferences}
+              onMessage={onMessage}
+            />
+          </View>
+        </GestureDetector>
       </View>
 
       {!disableAi && aiSelection && (
@@ -451,7 +575,14 @@ function ReaderScreen({
       <ReaderSettingsSheet
         ref={settingsRef}
         value={preferences}
-        onChange={(patch) => setPreferences((previous) => ({ ...previous, ...patch }))}
+        onChange={(patch) => {
+          const changesFlow = patch.readingMode && patch.readingMode !== preferences.readingMode;
+          setPreferences(patch);
+          if (changesFlow) {
+            gotoOffset(chapterIndex, locationRef.current.charOffset);
+            setScrollCommand(0);
+          }
+        }}
       />
 
       <ReaderContentsSheet

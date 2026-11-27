@@ -8,12 +8,11 @@ export function buildReaderDocument(
   flow: ReadingFlow,
   language?: string,
   hyphenate?: boolean,
-  startAt: 'start' | 'end' = 'start',
-  anchor?: string,
+  documentId = '',
 ): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
-<html lang="${lang}" data-pending data-anchor="${anchor && /^[A-Za-z0-9_.:-]+$/.test(anchor) ? anchor : ''}" data-start-at="${startAt}" data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
+<html lang="${lang}" data-pending data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
@@ -57,7 +56,7 @@ html.theme-wipe #reader-scroll { view-transition-name: theme-page; }
   </defs>
 </svg>
 <div id="reader-scroll"><div id="reader-content">${body}</div></div>
-<script>${readingRuntime(flow)}</script>
+<script>${readingRuntime(flow, documentId)}</script>
 </body>
 </html>`;
 }

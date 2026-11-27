@@ -3,15 +3,22 @@ import { TypedWebView, type WebViewRefShape } from '@/components/typed-webview';
 import { pageThemes } from '@/theme/colors';
 import { webFont } from './fonts';
 import { imageTintMatrix } from './image-tint';
-import { defaultReaderPreferences, type ReaderPreferences, type ReadingFlow } from './preferences';
+import type { ReaderPreferences } from './preferences';
 import { buildReaderDocument } from './reader-document';
 import type { ReadingProgress } from './reading-runtime';
 import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
 export type ReaderHtmlMessage =
   | { type: 'ready' }
-  | { type: 'toggle' }
+  | { type: 'fontReady' }
+  | { type: 'tap'; x: number; y: number }
   | { type: 'progress'; progress: ReadingProgress }
+  | { type: 'layout'; pages: number }
+  | { type: 'offsetPage'; page: number }
+  | { type: 'anchorPage'; page: number }
+  | { type: 'offsetScroll'; top: number }
+  | { type: 'anchorScroll'; top: number }
+  | { type: 'scrollMetrics'; top: number; limit: number; layout?: boolean }
   /** page turn or outward swipe at a chapter edge */
   | { type: 'chapter'; direction: 1 | -1 }
   /** a tapped link; the app resolves internal targets and external URLs */
@@ -21,9 +28,21 @@ export type ReaderHtmlMessage =
   /** debounced report of the current reading position in digest coordinates */
   | { type: 'location'; charOffset: number; visibleEnd: number; fraction: number };
 
+let nextDocumentId = 0;
+
 interface ReaderHtmlProps {
   bodyHtml: string;
+  /** Identifies the chapter even when two chapters contain identical HTML. */
+  documentKey: string | number;
   language: string | undefined;
+  /** Page selected by React Native; omitted until the chapter is measured. */
+  page?: number;
+  /** Reapply the native page after a layout measurement. */
+  pageRevision?: number;
+  /** Native-owned continuous scroll command. */
+  scrollCommand?: { top: number; revision: number };
+  /** Re-resolve an entry target after the document reflows. */
+  resolveRevision?: number;
   /** Element id to scroll to in this chapter. */
   anchor?: string;
   /** Bump to jump to `anchor` in the document already loaded. */
@@ -32,22 +51,18 @@ interface ReaderHtmlProps {
   charOffset?: number;
   /** Bump to apply `charOffset` in the document already loaded. */
   offsetJump?: number;
-  /** Start on the first page, or the last page when arriving backwards. */
-  startAt?: 'start' | 'end';
   preferences: ReaderPreferences;
   onMessage(message: ReaderHtmlMessage): void;
 }
 
-const INITIAL_FLOW: ReadingFlow = {
-  readingMode: defaultReaderPreferences.readingMode,
-  pageDirection: defaultReaderPreferences.pageDirection,
-  pageTransition: defaultReaderPreferences.pageTransition,
-};
-
 export function ReaderHtml({
   bodyHtml,
+  documentKey,
   language,
-  startAt = 'start',
+  page,
+  pageRevision,
+  scrollCommand,
+  resolveRevision,
   anchor,
   anchorJump,
   charOffset,
@@ -56,76 +71,105 @@ export function ReaderHtml({
   onMessage,
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
-  const [documentVersion, setDocumentVersion] = useState(0);
+  const [readyDocumentId, setReadyDocumentId] = useState<string | null>(null);
   const { theme, font, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate } = preferences;
   const { readingMode, pageDirection, pageTransition } = preferences;
   // The document is built with the CURRENT preferences so its first paint is
   // already correct, then revealed once the font is applied.
-  const source = useMemo(
-    () => ({
-      html: buildReaderDocument(
-        bodyHtml,
-        readerCss(pageThemes[preferences.theme], preferences),
-        { readingMode, pageDirection, pageTransition },
-        language,
-        preferences.hyphenate,
-        startAt,
-        anchor,
-      ),
-    }),
+  const document = useMemo(
+    () => {
+      const id = String(++nextDocumentId);
+      return {
+        id,
+        source: { html: buildReaderDocument(
+          bodyHtml,
+          readerCss(pageThemes[preferences.theme], preferences),
+          { readingMode, pageDirection, pageTransition },
+          language,
+          preferences.hyphenate,
+          id,
+        ) },
+      };
+    },
     // Deliberate: preferences are read when a document is built (chapter
     // change); edits reach the loaded document through setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [bodyHtml, language, startAt, anchor],
+    [bodyHtml, documentKey, language, hyphenate],
   );
+
+  const documentReady = readyDocumentId === document.id;
+
+  // Request fresh geometry after each document reports ready.
+  useEffect(() => {
+    if (!documentReady) return;
+    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.measure(); true;');
+  }, [documentReady]);
+
+  // React Native chooses the page; the document only renders that page.
+  useEffect(() => {
+    if (!documentReady || page === undefined) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + '); true;',
+    );
+  }, [documentReady, page, pageRevision]);
+
+  useEffect(() => {
+    if (!documentReady || !scrollCommand) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + '); true;',
+    );
+  }, [documentReady, scrollCommand]);
 
   // Jump inside the loaded chapter (contents entry or same-chapter link).
   useEffect(() => {
-    if (!documentVersion || !anchorJump) return;
+    if (!documentReady || !anchor) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.setAnchor(' + JSON.stringify(anchor ?? '') + '); true;',
+      'if (window.__reader) window.__reader.resolveAnchor(' + JSON.stringify(anchor ?? '') + '); true;',
     );
-  }, [documentVersion, anchorJump, anchor]);
+  }, [documentReady, anchorJump, anchor, resolveRevision]);
 
   // Jump to a digest offset (an AI position link).
   useEffect(() => {
-    if (!documentVersion || !offsetJump) return;
+    if (!documentReady || !offsetJump) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.setOffset(' + JSON.stringify(charOffset ?? 0) + '); true;',
+      'if (window.__reader) window.__reader.resolveOffset(' + JSON.stringify(charOffset ?? 0) + '); true;',
     );
-  }, [documentVersion, offsetJump, charOffset]);
+  }, [documentReady, offsetJump, charOffset, resolveRevision]);
 
   useEffect(() => {
-    if (documentVersion) send('setFlow', { readingMode, pageDirection, pageTransition });
-  }, [documentVersion, readingMode, pageDirection, pageTransition]);
+    if (documentReady) send('setFlow', { readingMode, pageDirection, pageTransition });
+  }, [documentReady, readingMode, pageDirection, pageTransition]);
 
   useEffect(() => {
-    if (!documentVersion) return;
+    if (!documentReady) return;
     const palette = pageThemes[theme];
     send('setAppearance', {
       vars: pageThemeVars(palette),
       tintMatrix: preferences.tintImages ? imageTintMatrix(palette) : null,
     });
-  }, [documentVersion, theme, preferences.tintImages]);
+  }, [documentReady, theme, preferences.tintImages]);
 
   useEffect(() => {
-    if (documentVersion) {
+    if (documentReady) {
       send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }));
     }
-  }, [documentVersion, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate]);
+  }, [documentReady, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate]);
 
   useEffect(() => {
-    if (!documentVersion) return;
+    if (!documentReady) return;
     let cancelled = false;
 
     webFont(font).then((face) => {
       if (!cancelled) send('setFont', face);
     }).catch((error) => {
-      if (!cancelled) console.warn('Could not load reader font:', error);
+      if (!cancelled) {
+        console.warn('Could not load reader font:', error);
+        send('setFont', { faces: '', stack: 'serif' });
+      }
     });
 
     return () => { cancelled = true; };
-  }, [documentVersion, font]);
+  }, [documentReady, font]);
 
   function send(method: 'setFlow' | 'setAppearance' | 'setLayout' | 'setFont', payload: object) {
     webRef.current?.injectJavaScript(
@@ -136,7 +180,7 @@ export function ReaderHtml({
   return (
     <TypedWebView
       ref={webRef}
-      source={source}
+      source={document.source}
       originWhitelist={['*']}
       javaScriptEnabled
       scrollEnabled={readingMode === 'continuous'}
@@ -145,14 +189,14 @@ export function ReaderHtml({
       contentInsetAdjustmentBehavior="never"
       style={{ backgroundColor: pageThemes[theme].background }}
       onMessage={(event) => {
-        let message: ReaderHtmlMessage;
+        let message: ReaderHtmlMessage & { documentId?: string };
         try {
           message = JSON.parse(event.nativeEvent.data);
         } catch {
           return;
         }
-        if (!message) return;
-        if (message.type === 'ready') setDocumentVersion((version) => version + 1);
+        if (!message || message.documentId !== document.id) return;
+        if (message.type === 'ready') setReadyDocumentId(document.id);
         onMessage(message);
       }}
     />

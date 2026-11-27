@@ -23,7 +23,7 @@ import { router } from 'expo-router';
 import { useKeyboardPadding } from '@/lib/use-keyboard-padding';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { defaultReaderPreferences } from '@/reader/preferences';
-import { useAppSettings } from '@/theme/app-settings';
+import { useAppSettings } from '@/store/settings-store';
 import { Check, ChevronLeft, Copy, SendHorizontal, Settings2, Trash2 } from 'lucide-react-native';
 import { Icon } from '@/components/ui/icon';
 import { AI_PROVIDER } from '@/ai/config';

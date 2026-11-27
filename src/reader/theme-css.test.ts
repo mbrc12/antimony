@@ -29,6 +29,8 @@ test('paginated vertical margin is a live CSS variable for both edges and images
   assert.match(css, /html\[data-reading-mode="paginated"\] body\s*\{\s*padding-block: var\(--page-pad-y\)/);
   assert.match(css, /max-height: calc\(100vh - 2 \* var\(--page-pad-y\) - 4em\)/);
   assert.match(css, /html\[data-reading-mode="continuous"\] body\s*\{\s*padding-bottom: 0/);
+  assert.match(css, /html body\s*\{[^}]*margin: 0;[^}]*width: 100%;/);
+  assert.match(css, /column-width: var\(--page-width, 100vw\)/);
 });
 
 test('paragraph spacing leaves publisher horizontal margins intact', () => {

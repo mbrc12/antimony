@@ -74,9 +74,12 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
      snapshot rules. Engines without view transitions (and Reduce Motion)
      keep these color fades. */
   html.theme-wipe, html.theme-wipe body, html.theme-wipe #reader-content { transition: none; }
-  /* Shrink the pagination viewport so every column has the same gutters. */
-  body {
+  /* The reader owns the viewport; book body margins must not add page gutters. */
+  html body {
     box-sizing: border-box;
+    margin: 0;
+    width: 100%;
+    padding-inline: 0;
     padding-block: ${config.reader.pagePaddingTop}px ${config.reader.pagePaddingBottom}px;
   }
   html[data-reading-mode="paginated"] body {
@@ -88,7 +91,7 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   }
   #reader-content {
     height: 100%;
-    column-width: 100vw;
+    column-width: var(--page-width, 100vw);
     column-gap: 0;
     column-fill: auto;
     color: var(--ink);
