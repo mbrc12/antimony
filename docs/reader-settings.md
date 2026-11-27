@@ -18,7 +18,8 @@
 - Continuous mode scrolls vertically. Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
   - Page turn: Fast fade blends the outgoing page into the incoming page without a blank frame. Instant skips the animation. Reduce Motion and older WebViews also use Instant.
-- The reader shows one spine document at a time. Page turns at a chapter edge load the neighbouring chapter (backwards lands on its last page), and in continuous mode reaching the end of the text loads the next chapter.
+- The reader shows one spine document at a time. Going back opens the previous chapter at its end.
+- In continuous mode, reaching an edge does not change chapters. Swipe down from the top for the previous chapter, or swipe up from the bottom for the next.
 - The header's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
 - Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.
 - Changing between continuous and paginated reading keeps the nearest visible text when possible.

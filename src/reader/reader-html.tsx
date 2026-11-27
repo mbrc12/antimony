@@ -12,7 +12,7 @@ export type ReaderHtmlMessage =
   | { type: 'ready' }
   | { type: 'toggle' }
   | { type: 'progress'; progress: ReadingProgress }
-  /** page turn past a chapter edge, or continuous scroll off the end */
+  /** page turn or outward swipe at a chapter edge */
   | { type: 'chapter'; direction: 1 | -1 }
   /** a tapped link; the app resolves internal targets and external URLs */
   | { type: 'link'; href: string };

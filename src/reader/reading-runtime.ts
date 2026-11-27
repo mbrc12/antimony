@@ -152,6 +152,9 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     if (chapterRequested) return;
     chapterRequested = true;
     post({ type: 'chapter', direction });
+    // A request that cannot be honoured (first or last chapter) must not
+    // latch: allow another gesture shortly after.
+    setTimeout(() => { chapterRequested = false; }, 600);
   }
 
   /** Arriving backwards opens on the chapter's last page. */
@@ -268,14 +271,27 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     return window.getSelection()?.isCollapsed === false;
   }
 
+  function continuousEdges() {
+    const limit = scrollLimit();
+    const top = clamp(scrolling().scrollTop, 0, limit);
+    const tolerance = 8;
+    return { atTop: top <= tolerance, atEnd: limit - top <= tolerance };
+  }
+
   document.addEventListener('touchstart', (event) => {
-    touch = event.touches.length === 1 ? event.touches[0] : null;
+    // Let the reader move away from the landing position as layout settles.
+    pinToEnd = false;
+    pendingAnchor = '';
+    touch = event.touches.length === 1
+      ? { point: event.touches[0], edges: paginated() ? null : continuousEdges() }
+      : null;
   }, { passive: true });
   document.addEventListener('touchcancel', () => { touch = null; });
   document.addEventListener('touchend', (event) => {
-    const start = touch;
+    const gesture = touch;
     touch = null;
-    if (!start || event.touches.length || hasSelection()) return;
+    if (!gesture || event.touches.length || hasSelection()) return;
+    const start = gesture.point;
     const end = Array.from(event.changedTouches).find((item) => item.identifier === start.identifier);
     if (!end) return;
     const dx = end.clientX - start.clientX;
@@ -283,12 +299,13 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
     if (Math.max(Math.abs(dx), Math.abs(dy)) < swipeThreshold) return;
     ignoreClickUntil = Date.now() + 350;
     if (!paginated()) {
-      // Continuous reading is one document per chapter: swiping past an edge
-      // moves to the neighbouring chapter.
-      const atTop = scrolling().scrollTop <= 0;
-      const atEnd = scrollLimit() > 0 && scrolling().scrollTop >= scrollLimit() - 2;
-      if (dy > 0 && atTop) requestChapter(-1);
-      else if (dy < 0 && atEnd) requestChapter(1);
+      // Reaching an edge is ordinary scrolling. Turn only on an outward
+      // swipe that began at that edge. A chapter that fits has both edges.
+      const vertical = Math.abs(dy) > Math.abs(dx) * 1.5;
+      if (!vertical || Math.abs(dy) < swipeThreshold || !gesture.edges) return;
+      const { atTop, atEnd } = continuousEdges();
+      if (dy > 0 && gesture.edges.atTop && atTop) requestChapter(-1);
+      else if (dy < 0 && gesture.edges.atEnd && atEnd) requestChapter(1);
       return;
     }
     const vertical = flow.pageDirection === 'vertical';
@@ -319,15 +336,9 @@ export function readingRuntime(initialFlow: ReadingFlow): string {
   });
 
   window.addEventListener('scroll', () => {
-    if (!paginated()) {
-      pinToEnd = false;
-      // Reaching the end of one document continues into the next chapter;
-      // reading upward stays put (documents are loaded one at a time).
-      if (!chapterRequested && scrollLimit() > 0 && scrolling().scrollTop >= scrollLimit() - 2) {
-        requestChapter(1);
-      }
-      scheduleRemeasure();
-    }
+    // Opening at the end or following an anchor can also fire scroll.
+    // This event reports position only. It never asks the app to turn.
+    if (!paginated()) reportProgress();
   }, { passive: true });
   window.addEventListener('resize', scheduleRemeasure);
   for (const image of document.images) {
