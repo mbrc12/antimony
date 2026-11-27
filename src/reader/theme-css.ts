@@ -117,6 +117,9 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     height: auto;
     overflow: visible;
   }
+  html[data-reading-mode="continuous"] body {
+    padding-bottom: 0;
+  }
   html[data-reading-mode="continuous"] #reader-content {
     column-width: auto;
   }

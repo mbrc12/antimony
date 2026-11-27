@@ -3,28 +3,14 @@
  * READER SCREEN — the design surface. (Route: "/" — the launch screen.)
  * ══════════════════════════════════════════════════════════════════════════
  *
- * Layout (user-directed):
- *   ┌──────────────────────────────────┐
- *   │ [←]      middle text      [⚙]     │  ← header: solid bar, space reserved
- *   │                                  │
- *   │          page content            │  ← ReaderHtml (WebView; tap zones)
- *   │                                  │
- *   ├──────────────────────────────────┤
- *   │        progress details          │  ← footer: solid bar, space reserved
- *   └──────────────────────────────────┘
- *
- *   - header and footer are IN FLOW (top/bottom): their space is always
- *     reserved, so the reading viewport never resizes and pagination never
- *     reflows. Center tap FADES the contents of both bars (and their
- *     hairlines) out/in — the reserved slots stay.
- *   - page turns follow the selected swipe direction in paginated mode
- *   - every visual value below is a placeholder, user-directed
+ * Layout: the reader fills the screen below the top safe area. Floating
+ * controls sit at the top and bottom. Center tap fades them without changing
+ * the reading viewport.
  *
  * Section map:
- *   Reader()          — book loading (sample book for now)
- *   ReaderScreen()   — state + wiring only
- *   ReaderHeader()   — header band  ← design here
- *   ReaderFooter()   — footer band ← design here
+ *   Reader()         — book loading (sample book for now)
+ *   ReaderScreen()   — state + wiring
+ *   ReaderToolbar()  — floating controls and progress
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions, Linking } from 'react-native';
@@ -32,7 +18,7 @@ import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated'
 import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ChevronLeft, List, Settings2 } from 'lucide-react-native';
+import { ChevronLeft, List, Settings2, Sparkles } from 'lucide-react-native';
 import { IconButton } from '@/components/ui/icon-button';
 import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
@@ -52,10 +38,7 @@ import config from '@/theme/config.json';
 const CHROME_FADE_MS = 180;
 const controls = config.readerControls;
 
-/**
- * Bar contents wrapper: fades with `visible`, untouchable when hidden.
- * The surrounding bar keeps its slot and size in both states.
- */
+/** Fade the floating controls without blocking touches between them. */
 function FadeContents({
   visible,
   children,
@@ -69,7 +52,7 @@ function FadeContents({
     opacity: withTiming(visible ? 1 : 0, { duration: CHROME_FADE_MS }),
   }));
   return (
-    <Animated.View style={[style, animated]} pointerEvents={visible ? 'auto' : 'none'}>
+    <Animated.View style={[style, animated]} pointerEvents={visible ? 'box-none' : 'none'}>
       {children}
     </Animated.View>
   );
@@ -173,6 +156,7 @@ function ReaderScreen({
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
+  const insets = useSafeAreaInsets();
 
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
   const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
@@ -276,18 +260,8 @@ function ReaderScreen({
   return (
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
       <StatusBar style={pageTheme.dark ? 'light' : 'dark'} />
-      {/* header: solid bar, space reserved at the top */}
-      <ReaderHeader
-        visible={chromeVisible}
-        title={meta.titles.find((t) => t.type === 'main')?.value ?? 'Untitled'}
-        pageTheme={pageTheme}
-        onBack={() => router.navigate('/gallery')}
-        onContents={() => contentsRef.current?.present()}
-        onSettings={() => settingsRef.current?.present()}
-      />
-
-      {/* reading area — fixed viewport between the two bars */}
-      <View style={{ flex: 1 }}>
+      {/* The viewport keeps only the top safe area; it extends to the bottom. */}
+      <View style={{ flex: 1, paddingTop: insets.top }}>
         <ReaderHtml
           bodyHtml={chapter}
           language={meta.languages[0]}
@@ -299,8 +273,15 @@ function ReaderScreen({
         />
       </View>
 
-      {/* footer: solid bar, space reserved at the bottom (always on) */}
-      <ReaderFooter visible={chromeVisible} progress={progress} pageTheme={pageTheme} />
+      <ReaderToolbar
+        visible={chromeVisible}
+        progress={progress}
+        top={insets.top}
+        pageTheme={pageTheme}
+        onBack={() => router.navigate('/gallery')}
+        onContents={() => contentsRef.current?.present()}
+        onSettings={() => settingsRef.current?.present()}
+      />
 
       <ReaderSettingsSheet
         ref={settingsRef}
@@ -319,114 +300,89 @@ function ReaderScreen({
   );
 }
 
-// ─────────────────────────────────────────────── header bar ← design here
+// ─────────────────────────────────────────────── floating toolbar
 
-function ReaderHeader({
+function ReaderToolbar({
   visible,
-  title,
+  progress,
+  top,
   pageTheme,
   onBack,
   onContents,
   onSettings,
 }: {
-  /** contents shown; the slot (and its size) is always reserved */
   visible: boolean;
-  title: string;
+  progress: ReadingProgress | null;
+  top: number;
   pageTheme: PageTheme;
   onBack: () => void;
   onContents: () => void;
   onSettings: () => void;
 }) {
-  const insets = useSafeAreaInsets();
-
-  // hairline fades with the contents; its 1px slot stays reserved
-  const border = useAnimatedStyle(() => ({
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: withTiming(visible ? pageTheme.inkDimmed : 'rgba(0,0,0,0)', {
-      duration: CHROME_FADE_MS,
-    }),
-  }));
-
-  return (
-    <View
-      style={{
-        // slot is always reserved; fill is page-colored in both states
-        backgroundColor: pageTheme.background,
-        paddingTop: insets.top,
-        paddingHorizontal: 4,
-        paddingVertical: 6,
-      }}
-    >
-      <FadeContents visible={visible} style={{ flexDirection: 'row', alignItems: 'center' }}>
-        {/* back — borderless, one icon */}
-        <IconButton icon={ChevronLeft} label="Back" color={pageTheme.ink}
-          pressedColor={pageTheme.pressed} onPress={onBack} />
-
-        {/* middle text */}
-        <Text
-          numberOfLines={1}
-          ellipsizeMode="tail"
-          className="flex-1 text-center text-base"
-          style={{ color: pageTheme.ink }}
-        >
-          {title}
-        </Text>
-
-        {/* contents — borderless, one icon */}
-        <IconButton icon={List} label="Contents" color={pageTheme.ink}
-          pressedColor={pageTheme.pressed} onPress={onContents} />
-
-        {/* settings — borderless, one icon */}
-        <IconButton icon={Settings2} label="Reader settings" color={pageTheme.ink}
-          pressedColor={pageTheme.pressed} onPress={onSettings} />
-      </FadeContents>
-      <Animated.View style={[StyleSheet.absoluteFill, border]} pointerEvents="none" />
-    </View>
-  );
-}
-
-// ─────────────────────────────────────────────── footer bar ← design here
-
-function ReaderFooter({
-  visible,
-  progress,
-  pageTheme,
-}: {
-  /** contents shown; the slot (and its size) is always reserved */
-  visible: boolean;
-  progress: ReadingProgress | null;
-  pageTheme: PageTheme;
-}) {
-  const insets = useSafeAreaInsets();
   const label = progress?.mode === 'paginated'
     ? `page ${progress.page} / ${progress.pages} · ${Math.round((progress.page / progress.pages) * 100)}%`
     : progress ? `${Math.round(progress.fraction * 100)}%` : ' ';
-
-  // hairline fades with the contents; its 1px slot stays reserved
-  const border = useAnimatedStyle(() => ({
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: withTiming(visible ? pageTheme.inkDimmed : 'rgba(0,0,0,0)', {
-      duration: CHROME_FADE_MS,
-    }),
-  }));
+  const pill = {
+    backgroundColor: pageTheme.background,
+    borderColor: pageTheme.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: controls.toolbarRadius,
+  };
+  const sideWidth = controls.iconButton.targetSize + controls.toolbarMargin;
 
   return (
-    <View
-      style={{
-        // slot is always reserved; fill is page-colored in both states
-        backgroundColor: pageTheme.background,
-        paddingBottom: insets.bottom,
-        paddingVertical: 8,
-      }}
-    >
-      <FadeContents visible={visible}>
-        {/* progress details — placeholder until the user directs the content */}
-        <Text className="text-center text-xs" style={{ color: pageTheme.inkDimmed }}>
-          {label}
-        </Text>
+    <>
+      <FadeContents
+        visible={visible}
+        style={{
+          position: 'absolute',
+          top: top + controls.toolbarMargin + controls.toolbarTopRowYOffset,
+          left: controls.toolbarMargin,
+          right: controls.toolbarMargin,
+          height: controls.iconButton.targetSize,
+          justifyContent: 'center',
+        }}
+      >
+        <View pointerEvents="box-none" style={{ position: 'absolute', left: 0 }}>
+          <View style={[pill, { overflow: 'hidden' }]}>
+            <IconButton icon={ChevronLeft} label="Back" color={pageTheme.ink}
+              pressedColor={pageTheme.pressed} feedbackRadius={0} onPress={onBack} />
+          </View>
+        </View>
+        <View pointerEvents="none" style={{ position: 'absolute', left: sideWidth, right: sideWidth, alignItems: 'center' }}>
+          <View style={[pill, { maxWidth: '100%', paddingHorizontal: controls.toolbarProgressPadding, paddingVertical: 8 }]}>
+            <Text numberOfLines={1} className="text-center text-xs" style={{ color: pageTheme.inkDimmed }}>
+              {label}
+            </Text>
+          </View>
+        </View>
+        <View style={[pill, { position: 'absolute', right: 0, overflow: 'hidden' }]}>
+          <IconButton icon={Sparkles} label="AI" color={pageTheme.ink}
+            pressedColor={pageTheme.pressed} feedbackRadius={0} disabled onPress={() => {}} />
+        </View>
       </FadeContents>
-      <Animated.View style={[StyleSheet.absoluteFill, border]} pointerEvents="none" />
-    </View>
+      <FadeContents
+        visible={visible}
+        style={{
+          position: 'absolute',
+          bottom: controls.toolbarMargin,
+          left: controls.toolbarMargin,
+          right: controls.toolbarMargin,
+          height: controls.iconButton.targetSize,
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+        }}
+      >
+        <View style={[pill, { overflow: 'hidden' }]}>
+          <IconButton icon={List} label="Contents" color={pageTheme.ink}
+            pressedColor={pageTheme.pressed} feedbackRadius={0} onPress={onContents} />
+        </View>
+        <View style={[pill, { overflow: 'hidden' }]}>
+          <IconButton icon={Settings2} label="Reader settings" color={pageTheme.ink}
+            pressedColor={pageTheme.pressed} feedbackRadius={0} onPress={onSettings} />
+        </View>
+      </FadeContents>
+    </>
   );
 }
 

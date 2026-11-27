@@ -5,8 +5,8 @@
   - `pageThemes` controls the reader and its drawer. Edit `pressed` for tap feedback and `border` for outlines. The switches use `switchOff` and `switchThumb`.
   - `readerAccent` sets one green for active controls and selections across all page themes.
   - `fonts` lists the dropdown choices in display order. Each name uses its own font. Reorder or remove entries to curate the picker.
-  - `reader` contains the defaults and steps for typography. Set `pagePaddingTop` and `pagePaddingBottom` to change the gaps above and below the reading text.
-  - `readerControls.drawerHeight` sets the fixed height of the scrollable drawer. `pagination` sets the swipe threshold and fade timing.
+  - `reader` contains the defaults and steps for typography. The side margin starts at 40 px and the slider reaches 60 px. `pagePaddingTop` applies in both modes; `pagePaddingBottom` applies in paginated mode.
+  - `readerControls.drawerHeight` sets the fixed height of the scrollable drawer. `toolbarMargin` sets the side and bottom distances from the screen edges. The top row uses the safe-area inset plus `toolbarMargin` and `toolbarTopRowYOffset`. `toolbarRadius` and `toolbarProgressPadding` control the floating toolbar. `pagination` sets the swipe threshold and fade timing.
 - Bundled font paths are relative to `assets/fonts/`. Each of the ten Google Fonts has a regular face, an italic face, and its license. Palatino is an iOS system font. It is not bundled or downloaded.
 - `src/components/reader-settings-sheet.tsx` owns the drawer layout. The gallery uses the same drawer with separate preview state.
 - `src/reader/reader-html.tsx` applies changes without reloading the chapter. The reader keeps the current page number when it can.
@@ -15,12 +15,14 @@
 - Paragraph spacing (gap mode) is 0.9 × the font size (`paragraphGapEm`), independent of line spacing. First-line indent mode uses `paragraphIndentEm` instead.
 - Hyphenation is baked, not requested. Chapter preparation inserts soft hyphens at dictionary break points (Hypher with bundled `en-GB` patterns; other languages fall back to the WebView's own dictionaries or no hyphenation). This is because WKWebView's `hyphens: auto` is unreliable on-device — embedded WebViews often ship without hyphenation dictionaries, and WebKit does not consistently suppress U+00AD under `hyphens: none` either. The Hyphenation toggle therefore strips and restores the baked characters directly in the reader document, which no CSS property can revoke. The document also sets `-webkit-locale`. Baked soft hyphens are invisible except at line ends, but copied text can include them. The reader does not download fonts from Google at runtime.
 - **Tint images** starts off. Turn it on to map white to the selected page background and black to its `artTint` color. Transparent areas stay transparent.
-- Continuous mode scrolls vertically. Paginated mode adds two choices:
+- Continuous mode scrolls vertically. The reading viewport starts below the top safe area and extends to the bottom of the screen.
+- Floating controls show back, progress, and a disabled AI placeholder at the top. Contents and settings sit at the bottom. A center tap fades the controls without resizing the viewport.
+- Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
   - Page turn: Fast fade blends the outgoing page into the incoming page without a blank frame. Instant skips the animation. Reduce Motion and older WebViews also use Instant.
 - The reader shows one spine document at a time. Going back opens the previous chapter at its end.
 - In continuous mode, reaching an edge does not change chapters. Swipe down from the top for the previous chapter, or swipe up from the bottom for the next.
-- The header's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
+- The toolbar's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
 - Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.
 - Changing between continuous and paginated reading keeps the nearest visible text when possible.
 - Changing the page theme wipes the reader content top-to-bottom (`themeWipeMs` in the configuration). Reduce Motion and older WebViews fall back to a short color fade, and the first paint applies without animation.
