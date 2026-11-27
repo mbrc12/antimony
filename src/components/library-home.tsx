@@ -40,7 +40,6 @@ export type LibraryHomeProps = {
   disableAI?: boolean;
   onDisableAIChange?: (disabled: boolean) => void;
   loading?: boolean;
-  error?: string | null;
 };
 
 type HomeTab = 'library' | 'statistics' | 'settings';
@@ -58,7 +57,6 @@ export function LibraryHome({
   disableAI = false,
   onDisableAIChange,
   loading = false,
-  error,
 }: LibraryHomeProps) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -104,12 +102,7 @@ export function LibraryHome({
               <Text className="text-muted-foreground text-sm">Loading your library…</Text>
             </View>
           )}
-          {!!error && (
-            <View className="border-destructive rounded-lg border p-3" accessibilityRole="alert">
-              <Text className="text-destructive text-sm">{error}</Text>
-            </View>
-          )}
-          {!loading && !error && books.length === 0 ? (
+          {!loading && books.length === 0 ? (
             <View style={styles.emptyState}>
               <Text variant="h4" className="text-foreground text-center">Your library is empty</Text>
               <Text className="text-muted-foreground mt-2 text-center text-sm">

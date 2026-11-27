@@ -33,6 +33,7 @@ import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity,
 import { aiBookId, aiDigests, getActiveFont, getActivePageTheme, getAiBook, getReadingProgressMark, setPendingJump, takePendingContext, type PendingContext } from '@/ai/session';
 import { appendMessage, clearChat, getAiSetting, loadChat, setAiSetting, type ChatMessage } from '@/ai/store';
 import { MarkdownText, type MarkdownTheme } from '@/ai/markdown-text';
+import { errorDetail, useErrorDialog } from '@/components/error-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { spineChapters } from '@/reader/chapters';
 import { fontFamily } from '@/reader/fonts';
@@ -50,6 +51,7 @@ const STATUS_LABELS: Record<string, (detail?: string) => string> = {
 const ICON_STROKE = 2.75;
 
 export default function AiPage() {
+  const showError = useErrorDialog();
   const { disableAi } = useAppSettings();
   // Match the book: the AI page uses the reader's current page theme.
   const theme = pageThemes[getActivePageTheme(defaultReaderPreferences.theme)];
@@ -168,8 +170,7 @@ export default function AiPage() {
       }
     } catch (error) {
       setStreaming(null);
-      const message = error instanceof Error ? error.message : String(error);
-      setMessages((previous) => [...previous, { role: 'assistant', content: `⚠ ${message}`, contextJson: null }]);
+      showError({ title: 'AI request failed', message: `Try sending your question again.\n\n${errorDetail(error)}` });
     } finally {
       setStatus(null);
     }
@@ -226,9 +227,13 @@ export default function AiPage() {
   };
 
   const copyAnswer = async (index: number, text: string) => {
-    await Clipboard.setStringAsync(text);
-    setCopied(index);
-    setTimeout(() => setCopied((current) => (current === index ? null : current)), 1500);
+    try {
+      await Clipboard.setStringAsync(text);
+      setCopied(index);
+      setTimeout(() => setCopied((current) => (current === index ? null : current)), 1500);
+    } catch (error) {
+      showError({ title: 'Could not copy the answer', message: `Try again.\n\n${errorDetail(error)}` });
+    }
   };
 
   const openPosition = (chapter: number, pos: number) => {
@@ -309,8 +314,12 @@ export default function AiPage() {
             accessibilityRole="button"
             accessibilityLabel="Clear chat"
             onPress={() => {
-              clearChat(bookId);
-              setMessages([]);
+              try {
+                clearChat(bookId);
+                setMessages([]);
+              } catch (error) {
+                showError({ title: 'Could not clear the chat', message: `Try again.\n\n${errorDetail(error)}` });
+              }
             }}
             hitSlop={12}
           >

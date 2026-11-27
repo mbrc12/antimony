@@ -11,6 +11,7 @@ import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { previewFontAssets } from '@/reader/fonts';
 import { applyUiColors } from '@/theme/apply';
 import { AppSettingsProvider } from '@/theme/app-settings';
+import { ErrorDialogProvider } from '@/components/error-dialog';
 
 applyUiColors();
 
@@ -21,12 +22,14 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <AppSettingsProvider>
-        <BottomSheetModalProvider>
-          <Stack screenOptions={{ headerShown: false }} />
-          <PortalHost />
-        </BottomSheetModalProvider>
-      </AppSettingsProvider>
+      <ErrorDialogProvider>
+        <AppSettingsProvider>
+          <BottomSheetModalProvider>
+            <Stack screenOptions={{ headerShown: false }} />
+            <PortalHost />
+          </BottomSheetModalProvider>
+        </AppSettingsProvider>
+      </ErrorDialogProvider>
     </GestureHandlerRootView>
   );
 }

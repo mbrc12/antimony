@@ -357,7 +357,16 @@ function findCover(
 // ------------------------------------------------------------------- main
 
 export function parseEpub(data: Uint8Array): BookMeta {
-  return parseEpubFiles(unzipSync(data), data.byteLength);
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(data);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'invalid zip data') {
+      throw new Error('This EPUB may be incomplete or damaged. Download it again and retry.');
+    }
+    throw error;
+  }
+  return parseEpubFiles(files, data.byteLength);
 }
 
 /** Parse entries already extracted by the caller, without unzipping again. */

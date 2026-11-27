@@ -20,6 +20,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, List, Settings2, Sparkles } from 'lucide-react-native';
 import { IconButton } from '@/components/ui/icon-button';
+import { errorDetail, useErrorDialog } from '@/components/error-dialog';
 import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
@@ -64,6 +65,7 @@ function FadeContents({
 }
 
 export default function Reader() {
+  const showError = useErrorDialog();
   const { uri, id } = useLocalSearchParams<{ uri?: string; id?: string }>();
   const { phase } = useSampleBook(uri);
   const [saved, setSaved] = useState<ReadingPosition | null | undefined>(undefined);
@@ -71,9 +73,19 @@ export default function Reader() {
     let active = true;
     if (!id) { setSaved(null); return; }
     loadReadingPosition(id).then((position) => { if (active) setSaved(position); })
-      .catch(() => { if (active) setSaved(null); });
+      .catch((error: unknown) => {
+        if (active) {
+          setSaved(null);
+          showError({ title: 'Could not restore reading position', message: `The book will open at the beginning.\n\n${errorDetail(error)}` });
+        }
+      });
     return () => { active = false; };
-  }, [id]);
+  }, [id, showError]);
+  useEffect(() => {
+    if (phase.status === 'error') {
+      showError({ title: 'Could not open the book', message: `The EPUB could not be loaded.\n\n${phase.message}`, onDismiss: () => router.navigate('/') });
+    }
+  }, [phase, showError]);
   const pageTheme = pageThemes[defaultReaderPreferences.theme];
 
   return (
@@ -83,9 +95,6 @@ export default function Reader() {
       <Stack.Screen options={{ gestureEnabled: false }} />
       {phase.status === 'loading' && (
         <LoadingScreen progress={phase.progress} cover={phase.cover} pageTheme={pageTheme} />
-      )}
-      {phase.status === 'error' && (
-        <Text className="text-destructive p-4">failed: {phase.message}</Text>
       )}
       {phase.status === 'ready' && saved !== undefined && (
         <ReaderScreen
@@ -163,6 +172,8 @@ function ReaderScreen({
 }) {
   // ── reader state (the settings drawer controls these) ──
   const { disableAi } = useAppSettings();
+  const showError = useErrorDialog();
+  const saveErrorShown = useRef(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [progress, setProgress] = useState<ReadingProgress | null>(null);
   const [preferences, setPreferences] = useState(defaultReaderPreferences);
@@ -292,7 +303,9 @@ function ReaderScreen({
    */
   const followLink = (href: string): void => {
     if (/^(https?:|mailto:|tel:)/i.test(href)) {
-      Linking.openURL(href).catch(() => {});
+      Linking.openURL(href).catch((error: unknown) => {
+        showError({ title: 'Could not open the link', message: `Try again or open the link in another app.\n\n${errorDetail(error)}` });
+      });
       return;
     }
     const hash = href.indexOf('#');
@@ -334,7 +347,14 @@ function ReaderScreen({
       locationRef.current = { charOffset: message.charOffset, fraction: message.fraction };
       const position = normalizeReadingPosition({ chapterIndex, charOffset: message.charOffset }, meta.spine.length, chapterLengths[chapterIndex] ?? undefined);
       if (bookId && position) {
-        void saveReadingPosition(bookId, position, calculateBookProgress(position, chapterLengths)).catch(console.warn);
+        void saveReadingPosition(bookId, position, calculateBookProgress(position, chapterLengths))
+          .then(() => { saveErrorShown.current = false; })
+          .catch((error: unknown) => {
+            if (!saveErrorShown.current) {
+              saveErrorShown.current = true;
+              showError({ title: 'Could not save reading position', message: `Your position may not be restored next time.\n\n${errorDetail(error)}` });
+            }
+          });
       }
       // Spoiler-free mode follows the current visible edge.
       setReadingProgressMark({
