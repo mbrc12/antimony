@@ -8,11 +8,13 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BookOpen, ChartNoAxesColumn, Check, ChevronDown, Plus, Settings } from 'lucide-react-native';
+import { BookOpen, ChartNoAxesColumn, Check, ChevronDown, Plus, Settings, Trash2 } from 'lucide-react-native';
 import { useUniwind } from 'uniwind';
 import { BookCover } from '@/components/book-cover';
 import { Icon } from '@/components/ui/icon';
 import { IconButton } from '@/components/ui/icon-button';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
@@ -35,6 +37,7 @@ export type LibraryHomeProps = {
   books: LibraryHomeBook[];
   onAddBook: () => void;
   onOpenBook: (book: LibraryHomeBook) => void;
+  onDeleteBooks: (ids: string[]) => Promise<boolean>;
   appMode?: AppMode;
   onAppModeChange?: (mode: AppMode) => void;
   disableAI?: boolean;
@@ -52,6 +55,7 @@ export function LibraryHome({
   books,
   onAddBook,
   onOpenBook,
+  onDeleteBooks,
   appMode = 'system',
   onAppModeChange,
   disableAI = false,
@@ -61,6 +65,10 @@ export function LibraryHome({
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const [tab, setTab] = useState<HomeTab>('library');
+  const [deleteMode, setDeleteMode] = useState(false);
+  const [selectedBooks, setSelectedBooks] = useState<Set<string>>(() => new Set());
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const { theme: appTheme } = useUniwind();
   const coverWidth = Math.max(
     1,
@@ -76,15 +84,53 @@ export function LibraryHome({
   const palette = settingsTheme;
   const placeholderColor = palette.switchOff;
 
+  const toggleBook = (id: string) => setSelectedBooks((previous) => {
+    const next = new Set(previous);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+
+  const toggleDeleteMode = () => {
+    if (!deleteMode) {
+      setDeleteMode(true);
+      return;
+    }
+    if (selectedBooks.size === 0) {
+      setDeleteMode(false);
+      return;
+    }
+    setConfirmDelete(true);
+  };
+
+  const deleteSelectedBooks = async () => {
+    setConfirmDelete(false);
+    setDeleting(true);
+    try {
+      const deleted = await onDeleteBooks([...selectedBooks]);
+      setSelectedBooks(new Set());
+      if (deleted) setDeleteMode(false);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <View className="bg-background flex-1">
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <View style={styles.headerRow}>
           <Text accessibilityRole="header" className="text-foreground" style={styles.headerTitle}>{activeTitle}</Text>
           {tab === 'library' && (
-            <View style={[styles.addButton, { backgroundColor: palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
-              <IconButton icon={Plus} label="Add book" onPress={onAddBook} color={palette.ink}
-                pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
+            <View style={styles.headerActions}>
+              <View style={[styles.addButton, { backgroundColor: palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
+                <IconButton icon={Plus} label="Add book" onPress={onAddBook} color={palette.ink} disabled={deleteMode || deleting}
+                  pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
+              </View>
+              <View style={[styles.addButton, { backgroundColor: deleteMode ? palette.ink : palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
+                <IconButton icon={Trash2} label={deleteMode ? `Delete ${selectedBooks.size} selected books` : 'Select books to delete'}
+                  onPress={toggleDeleteMode} color={deleteMode ? palette.toolbarFill : palette.ink} disabled={deleting}
+                  pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
+              </View>
             </View>
           )}
         </View>
@@ -96,6 +142,11 @@ export function LibraryHome({
           contentContainerStyle={[styles.libraryContent, { paddingBottom: insets.bottom + 24 }]}
           showsVerticalScrollIndicator={false}
         >
+          {deleteMode && (
+            <Text className="text-muted-foreground mb-3 text-sm">
+              Select books, then tap delete again. Tap delete with none selected to cancel.
+            </Text>
+          )}
           {loading && (
             <View style={styles.statusRow} accessibilityRole="progressbar">
               <ActivityIndicator />
@@ -115,8 +166,10 @@ export function LibraryHome({
                 <Pressable
                   key={book.id}
                   accessibilityRole="button"
-                  accessibilityLabel={`Open ${book.title}${book.author ? ` by ${book.author}` : ''}`}
-                  onPress={() => onOpenBook(book)}
+                  accessibilityLabel={`${deleteMode ? 'Select' : 'Open'} ${book.title}${book.author ? ` by ${book.author}` : ''}`}
+                  accessibilityState={{ selected: deleteMode && selectedBooks.has(book.id), disabled: deleting }}
+                  disabled={deleting}
+                  onPress={() => deleteMode ? toggleBook(book.id) : onOpenBook(book)}
                   style={({ pressed }) => [{ width: coverWidth }, pressed && styles.bookPressed]}
                 >
                   <View style={[styles.coverFrame, { width: coverWidth, height: coverHeight }]}>
@@ -130,6 +183,11 @@ export function LibraryHome({
                     {!book.cover && (
                       <View style={styles.fallbackTitle}>
                         <Text numberOfLines={5} style={{ color: palette.ink, textAlign: 'center' }}>{book.title}</Text>
+                      </View>
+                    )}
+                    {deleteMode && (
+                      <View style={[styles.selectionMark, { backgroundColor: selectedBooks.has(book.id) ? palette.ink : palette.toolbarFill, borderColor: palette.ink }]}>
+                        {selectedBooks.has(book.id) && <Icon as={Check} color={palette.toolbarFill} size={16} strokeWidth={2.75} />}
                       </View>
                     )}
                   </View>
@@ -183,6 +241,19 @@ export function LibraryHome({
           </View>
         </ScrollView>
       )}
+
+      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <DialogContent>
+          <DialogTitle>Delete {selectedBooks.size === 1 ? 'book' : 'books'}?</DialogTitle>
+          <DialogDescription>
+            Remove {selectedBooks.size === 1 ? 'this book' : `these ${selectedBooks.size} books`} and saved reading progress from Antimony? The original files will stay in Files.
+          </DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" onPress={() => setConfirmDelete(false)}><Text>Cancel</Text></Button>
+            <Button variant="destructive" onPress={() => { void deleteSelectedBooks(); }}><Text>Delete</Text></Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <View
         className="border-border bg-background"
@@ -240,6 +311,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   headerTitle: { fontSize: config.home.headerFontSize, lineHeight: config.home.headerLineHeight, fontWeight: '600' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  selectionMark: { position: 'absolute', right: 6, top: 6, width: 24, height: 24, borderRadius: 12, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   addButton: {
     width: 44,
     height: 44,

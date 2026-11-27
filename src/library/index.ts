@@ -194,6 +194,22 @@ export async function markBookOpened(id: string): Promise<LibraryBook> {
   return rowToBook(row);
 }
 
+/** Delete the imported copy and its saved position; the original file is untouched. */
+export async function deleteImportedBook(id: string): Promise<void> {
+  const db = await database();
+  const row = await db.getFirstAsync<{ uri: string }>('SELECT uri FROM imported_books WHERE id = ?', id);
+  if (!row) throw new Error('The book is no longer in the library.');
+  const bookFile = new File(row.uri);
+  const coverFile = new File(booksDirectory, `${id}.cover.json`);
+  if (bookFile.exists) bookFile.delete();
+  if (coverFile.exists) coverFile.delete();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM reading_progress WHERE book_id = ?', id);
+    await db.runAsync('DELETE FROM book_percent WHERE book_id = ?', id);
+    await db.runAsync('DELETE FROM imported_books WHERE id = ?', id);
+  });
+}
+
 export async function loadReadingPosition(bookId: string): Promise<ReadingPosition | null> {
   const db = await database();
   return db.getFirstAsync<ReadingPosition>(

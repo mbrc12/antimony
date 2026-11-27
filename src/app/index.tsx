@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { router, Stack, useFocusEffect } from 'expo-router';
 import { LibraryHome, type LibraryHomeBook } from '@/components/library-home';
 import { errorDetail, useErrorDialog } from '@/components/error-dialog';
-import { listImportedBooks, markBookOpened, pickAndImportEpub, type LibraryBook } from '@/library';
+import { deleteImportedBook, listImportedBooks, markBookOpened, pickAndImportEpub, type LibraryBook } from '@/library';
 import { useAppSettings } from '@/theme/app-settings';
 
 export default function Home() {
@@ -34,6 +34,18 @@ export default function Home() {
     }
   };
 
+  const deleteBooks = async (ids: string[]): Promise<boolean> => {
+    try {
+      for (const id of ids) await deleteImportedBook(id);
+      await refresh();
+      return true;
+    } catch (cause) {
+      await refresh();
+      showError({ title: 'Could not delete the book', message: `Try again.\n\n${errorDetail(cause)}` });
+      return false;
+    }
+  };
+
   const openBook = async (entry: LibraryHomeBook) => {
     try {
       const book = await markBookOpened(entry.id);
@@ -53,6 +65,7 @@ export default function Home() {
       onDisableAIChange={setDisableAi}
       onAddBook={() => { void addBook(); }}
       onOpenBook={(book) => { void openBook(book); }}
+      onDeleteBooks={deleteBooks}
       loading={loading}
     />
   </>;
