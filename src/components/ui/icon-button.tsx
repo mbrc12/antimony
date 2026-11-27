@@ -13,11 +13,14 @@ type IconButtonProps = {
   disabled?: boolean;
   /** Override the feedback shape when the button sits inside a clipped group. */
   feedbackRadius?: number;
+  /** Size of the button inside its border. */
+  size?: number;
+  strokeWidth?: number;
   onPress: () => void;
 };
 
 export function IconButton({
-  icon, label, color, pressedColor, disabled, feedbackRadius, onPress,
+  icon, label, color, pressedColor, disabled, feedbackRadius, size, strokeWidth, onPress,
 }: IconButtonProps) {
   return (
     <Pressable
@@ -30,9 +33,10 @@ export function IconButton({
         styles.button,
         { backgroundColor: pressed ? pressedColor : 'transparent', opacity: disabled ? 0.4 : 1 },
         feedbackRadius === undefined ? null : { borderRadius: feedbackRadius },
+        size === undefined ? null : { width: size, height: size },
       ]}
     >
-      <Icon as={icon} color={color} size={iconSize} />
+      <Icon as={icon} color={color} size={iconSize} strokeWidth={strokeWidth} />
     </Pressable>
   );
 }

@@ -13,10 +13,11 @@
  *   ReaderToolbar()  — floating controls and progress
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions, Linking } from 'react-native';
+import { StyleSheet, Text, View, useWindowDimensions, Linking, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { BlurTargetView, BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, List, Settings2, Sparkles } from 'lucide-react-native';
 import { IconButton } from '@/components/ui/icon-button';
@@ -157,6 +158,7 @@ function ReaderScreen({
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
   const insets = useSafeAreaInsets();
+  const blurTargetRef = useRef<ComponentRef<typeof View>>(null);
 
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
   const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
@@ -261,7 +263,7 @@ function ReaderScreen({
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
       <StatusBar style={pageTheme.dark ? 'light' : 'dark'} />
       {/* The viewport keeps only the top safe area; it extends to the bottom. */}
-      <View style={{ flex: 1, paddingTop: insets.top }}>
+      <BlurTargetView ref={blurTargetRef} style={{ flex: 1, paddingTop: insets.top }}>
         <ReaderHtml
           bodyHtml={chapter}
           language={meta.languages[0]}
@@ -271,12 +273,13 @@ function ReaderScreen({
           preferences={preferences}
           onMessage={onMessage}
         />
-      </View>
+      </BlurTargetView>
 
       <ReaderToolbar
         visible={chromeVisible}
         progress={progress}
         top={insets.top}
+        blurTarget={blurTargetRef}
         pageTheme={pageTheme}
         onBack={() => router.navigate('/gallery')}
         onContents={() => contentsRef.current?.present()}
@@ -306,6 +309,7 @@ function ReaderToolbar({
   visible,
   progress,
   top,
+  blurTarget,
   pageTheme,
   onBack,
   onContents,
@@ -314,6 +318,7 @@ function ReaderToolbar({
   visible: boolean;
   progress: ReadingProgress | null;
   top: number;
+  blurTarget: React.RefObject<ComponentRef<typeof View> | null>;
   pageTheme: PageTheme;
   onBack: () => void;
   onContents: () => void;
@@ -322,13 +327,8 @@ function ReaderToolbar({
   const label = progress?.mode === 'paginated'
     ? `page ${progress.page} / ${progress.pages} · ${Math.round((progress.page / progress.pages) * 100)}%`
     : progress ? `${Math.round(progress.fraction * 100)}%` : ' ';
-  const pill = {
-    backgroundColor: pageTheme.background,
-    borderColor: pageTheme.border,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: controls.toolbarRadius,
-  };
   const sideWidth = controls.iconButton.targetSize + controls.toolbarMargin;
+  const buttonSize = Math.max(1, controls.iconButton.targetSize - 2 * controls.toolbarOutlineWidth);
 
   return (
     <>
@@ -344,22 +344,23 @@ function ReaderToolbar({
         }}
       >
         <View pointerEvents="box-none" style={{ position: 'absolute', left: 0 }}>
-          <View style={[pill, { overflow: 'hidden' }]}>
+          <ToolbarPill pageTheme={pageTheme} blurTarget={blurTarget}>
             <IconButton icon={ChevronLeft} label="Back" color={pageTheme.ink}
-              pressedColor={pageTheme.pressed} feedbackRadius={0} onPress={onBack} />
-          </View>
+              pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onBack} />
+          </ToolbarPill>
         </View>
         <View pointerEvents="none" style={{ position: 'absolute', left: sideWidth, right: sideWidth, alignItems: 'center' }}>
-          <View style={[pill, { maxWidth: '100%', paddingHorizontal: controls.toolbarProgressPadding, paddingVertical: 8 }]}>
-            <Text numberOfLines={1} className="text-center text-xs" style={{ color: pageTheme.inkDimmed }}>
+          <ToolbarPill pageTheme={pageTheme} blurTarget={blurTarget} style={{ maxWidth: '100%' }}
+            contentStyle={{ paddingHorizontal: controls.toolbarProgressPadding, paddingVertical: 8 }}>
+            <Text numberOfLines={1} className="text-center text-xs" style={{ color: pageTheme.ink }}>
               {label}
             </Text>
-          </View>
+          </ToolbarPill>
         </View>
-        <View style={[pill, { position: 'absolute', right: 0, overflow: 'hidden' }]}>
+        <ToolbarPill pageTheme={pageTheme} blurTarget={blurTarget} style={{ position: 'absolute', right: 0 }}>
           <IconButton icon={Sparkles} label="AI" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} disabled onPress={() => {}} />
-        </View>
+            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} disabled onPress={() => {}} />
+        </ToolbarPill>
       </FadeContents>
       <FadeContents
         visible={visible}
@@ -373,16 +374,54 @@ function ReaderToolbar({
           justifyContent: 'space-between',
         }}
       >
-        <View style={[pill, { overflow: 'hidden' }]}>
+        <ToolbarPill pageTheme={pageTheme} blurTarget={blurTarget}>
           <IconButton icon={List} label="Contents" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} onPress={onContents} />
-        </View>
-        <View style={[pill, { overflow: 'hidden' }]}>
+            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onContents} />
+        </ToolbarPill>
+        <ToolbarPill pageTheme={pageTheme} blurTarget={blurTarget}>
           <IconButton icon={Settings2} label="Reader settings" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} onPress={onSettings} />
-        </View>
+            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onSettings} />
+        </ToolbarPill>
       </FadeContents>
     </>
+  );
+}
+
+function ToolbarPill({ pageTheme, blurTarget, style, contentStyle, children }: {
+  pageTheme: PageTheme;
+  blurTarget: React.RefObject<ComponentRef<typeof View> | null>;
+  style?: StyleProp<ViewStyle>;
+  contentStyle?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={[{
+      borderRadius: controls.toolbarRadius,
+      shadowColor: '#000',
+      shadowOpacity: controls.toolbarShadowOpacity,
+      shadowRadius: controls.toolbarShadowRadius,
+      shadowOffset: { width: 0, height: controls.toolbarShadowOffsetY },
+      elevation: controls.toolbarShadowElevation,
+    }, style]}>
+      <View style={[{
+        borderColor: pageTheme.inkDimmed,
+        borderWidth: controls.toolbarOutlineWidth,
+        borderRadius: controls.toolbarRadius,
+        overflow: 'hidden',
+      }, contentStyle]}>
+        <BlurView
+          pointerEvents="none"
+          blurTarget={blurTarget}
+          blurMethod="dimezisBlurViewSdk31Plus"
+          intensity={controls.toolbarBlurIntensity}
+          tint={pageTheme.dark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
+          style={StyleSheet.absoluteFill}
+        >
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: pageTheme.toolbarFill }]} />
+        </BlurView>
+        {children}
+      </View>
+    </View>
   );
 }
 

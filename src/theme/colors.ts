@@ -38,6 +38,8 @@ export interface PageTheme {
   artTint: string;
   pressed: string;
   border: string;
+  /** Translucent fill for floating reader controls. */
+  toolbarFill: string;
   switchOff: string;
   switchThumb: string;
   backdrop: string;
