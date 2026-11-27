@@ -10,6 +10,7 @@ import {
 } from '@gorhom/bottom-sheet';
 import { Check, ChevronDown, Minus, Plus } from 'lucide-react-native';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,84 +83,105 @@ function SettingsControls({ value, onChange }: SettingsProps) {
   return (
     <>
       <Text style={[styles.title, { color: theme.ink }]}>Reader settings</Text>
-      <SettingsDropdown
-        label="Reading mode"
-        value={value.readingMode}
-        options={[
-          { value: 'continuous', label: 'Continuous' },
-          { value: 'paginated', label: 'Paginated' },
-        ]}
-        theme={theme}
-        onChange={(readingMode) => onChange({ readingMode })}
-      />
-      {value.readingMode === 'paginated' && (
-        <>
-          <SettingsDropdown
-            label="Swipe direction"
-            value={value.pageDirection}
-            options={[
-              { value: 'vertical', label: 'Vertical' },
-              { value: 'horizontal', label: 'Horizontal' },
-            ]}
-            theme={theme}
-            onChange={(pageDirection) => onChange({ pageDirection })}
-          />
-          <SettingsDropdown
-            label="Page transition"
-            value={value.pageTransition}
-            options={[
-              { value: 'fade', label: 'Fast fade' },
-              { value: 'instant', label: 'Instant' },
-            ]}
-            theme={theme}
-            onChange={(pageTransition) => onChange({ pageTransition })}
-          />
-        </>
-      )}
-      <TextSize value={value.fontSize} theme={theme} onChange={(fontSize) => onChange({ fontSize })} />
-      <SettingsDropdown
-        label="Page theme"
-        value={value.theme}
-        options={THEME_IDS.map((id) => ({ value: id, label: pageThemes[id].label }))}
-        theme={theme}
-        onChange={(newTheme) => onChange({ theme: newTheme })}
-      />
-      <FontDropdown value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} fontError={fontError} />
-      <SteppedSlider
-        label="Line spacing"
-        value={value.lineHeight}
-        steps={lineHeightSteps}
-        format={(n) => `${n}×`}
-        onChange={(lineHeight) => onChange({ lineHeight })}
-        colors={sliderColors}
-      />
-      <SteppedSlider
-        label="Side margins"
-        value={value.margin}
-        steps={marginSteps}
-        format={(n) => `${n} px`}
-        onChange={(margin) => onChange({ margin })}
-        colors={sliderColors}
-      />
-      {value.readingMode === 'paginated' && (
+      <SettingsGroup title="Appearance" theme={theme}>
+        <TextSize value={value.fontSize} theme={theme} onChange={(fontSize) => onChange({ fontSize })} />
+        <SettingsDropdown
+          label="Page theme"
+          value={value.theme}
+          options={THEME_IDS.map((id) => ({ value: id, label: pageThemes[id].label }))}
+          theme={theme}
+          onChange={(newTheme) => onChange({ theme: newTheme })}
+        />
+        <FontDropdown value={value} theme={theme} onChange={onChange} fontsReady={fontsReady} fontError={fontError} />
+        <ToggleRow label="Tint images" value={value.tintImages} theme={theme}
+          onChange={(tintImages) => onChange({ tintImages })} />
+      </SettingsGroup>
+      <SettingsGroup title="Reading mode" theme={theme}>
+        <SettingsDropdown
+          label="Reading mode"
+          value={value.readingMode}
+          options={[
+            { value: 'continuous', label: 'Continuous' },
+            { value: 'paginated', label: 'Paginated' },
+          ]}
+          theme={theme}
+          onChange={(readingMode) => onChange({ readingMode })}
+        />
+        {value.readingMode === 'paginated' && (
+          <>
+            <SettingsDropdown
+              label="Swipe direction"
+              value={value.pageDirection}
+              options={[
+                { value: 'vertical', label: 'Vertical' },
+                { value: 'horizontal', label: 'Horizontal' },
+              ]}
+              theme={theme}
+              onChange={(pageDirection) => onChange({ pageDirection })}
+            />
+            <SettingsDropdown
+              label="Page transition"
+              value={value.pageTransition}
+              options={[
+                { value: 'fade', label: 'Fast fade' },
+                { value: 'instant', label: 'Instant' },
+              ]}
+              theme={theme}
+              onChange={(pageTransition) => onChange({ pageTransition })}
+            />
+          </>
+        )}
+      </SettingsGroup>
+      <SettingsGroup title="Text layout" theme={theme}>
         <SteppedSlider
-          label="Top and bottom margins"
-          value={value.pageVerticalMargin}
-          steps={pageVerticalMarginSteps}
-          format={(n) => `${n} px`}
-          onChange={(pageVerticalMargin) => onChange({ pageVerticalMargin })}
+          label="Line spacing"
+          value={value.lineHeight}
+          steps={lineHeightSteps}
+          format={(n) => `${n}×`}
+          onChange={(lineHeight) => onChange({ lineHeight })}
           colors={sliderColors}
         />
-      )}
-      <ToggleRow label="Indent paragraphs" value={value.indentParagraphs} theme={theme}
-        onChange={(indentParagraphs) => onChange({ indentParagraphs })} />
-      <ToggleRow label="Justify text" value={value.justify} theme={theme}
-        onChange={(justify) => onChange({ justify })} />
-      <ToggleRow label="Hyphenation" value={value.hyphenate} theme={theme}
-        onChange={(hyphenate) => onChange({ hyphenate })} />
-      <ToggleRow label="Tint images" value={value.tintImages} theme={theme}
-        onChange={(tintImages) => onChange({ tintImages })} />
+        <ToggleRow label="Indent paragraphs" value={value.indentParagraphs} theme={theme}
+          onChange={(indentParagraphs) => onChange({ indentParagraphs })} />
+        <ToggleRow label="Justify text" value={value.justify} theme={theme}
+          onChange={(justify) => onChange({ justify })} />
+        <ToggleRow label="Hyphenation" value={value.hyphenate} theme={theme}
+          onChange={(hyphenate) => onChange({ hyphenate })} />
+      </SettingsGroup>
+      <SettingsGroup title="Margins" theme={theme}>
+        <SteppedSlider
+          label="Side margins"
+          value={value.margin}
+          steps={marginSteps}
+          format={(n) => `${n} px`}
+          onChange={(margin) => onChange({ margin })}
+          colors={sliderColors}
+        />
+        {value.readingMode === 'paginated' && (
+          <SteppedSlider
+            label="Top and bottom margins"
+            value={value.pageVerticalMargin}
+            steps={pageVerticalMarginSteps}
+            format={(n) => `${n} px`}
+            onChange={(pageVerticalMargin) => onChange({ pageVerticalMargin })}
+            colors={sliderColors}
+          />
+        )}
+      </SettingsGroup>
     </>
+  );
+}
+
+function SettingsGroup({ title, theme, children }: {
+  title: string;
+  theme: PageTheme;
+  children: React.ReactNode;
+}) {
+  return (
+    <Card className="py-0 gap-0" style={[styles.group, { backgroundColor: theme.pressed, borderColor: theme.border }]}>
+      <Text accessibilityRole="header" style={[styles.sectionTitle, { color: theme.ink }]}>{title}</Text>
+      {children}
+    </Card>
   );
 }
 
@@ -184,9 +206,7 @@ function SettingsDropdown<T extends string>({
       <DropdownMenu style={styles.fontPicker}>
         <DropdownMenuTrigger
           accessibilityLabel={`${label}: ${selected?.label ?? value}`}
-          style={({ pressed }) => [styles.fontRow, {
-            backgroundColor: pressed ? theme.pressed : theme.background,
-          }]}
+          style={[styles.fontRow, { backgroundColor: theme.pressed }]}
         >
           <Text numberOfLines={1} style={[styles.fontName, { color: theme.ink }]}>
             {selected?.label ?? value}
@@ -212,9 +232,7 @@ function SettingsDropdown<T extends string>({
                 textValue={option.label}
                 accessibilityState={{ selected: isSelected }}
                 onPress={() => onChange(option.value)}
-                style={({ pressed }) => [styles.fontRow, {
-                  backgroundColor: pressed ? theme.pressed : theme.background,
-                }]}
+                style={styles.fontRow}
               >
                 <Text style={[styles.fontName, { color: theme.ink }]} numberOfLines={1}>
                   {option.label}
@@ -260,9 +278,7 @@ function FontDropdown({ value, theme, onChange, fontsReady, fontError }: Setting
       <DropdownMenu style={styles.fontPicker}>
         <DropdownMenuTrigger
           accessibilityLabel={`Font: ${activeFont?.label ?? value.font}`}
-          style={({ pressed }) => [styles.fontRow, {
-            backgroundColor: pressed ? theme.pressed : theme.background,
-          }]}
+          style={[styles.fontRow, { backgroundColor: theme.pressed }]}
         >
           <Text
             numberOfLines={1}
@@ -301,9 +317,7 @@ function FontDropdown({ value, theme, onChange, fontsReady, fontError }: Setting
                   textValue={font.label}
                   accessibilityState={{ selected }}
                   onPress={() => onChange({ font: font.id })}
-                  style={({ pressed }) => [styles.fontRow, {
-                    backgroundColor: pressed ? theme.pressed : theme.background,
-                  }]}
+                  style={styles.fontRow}
                 >
                   <Text style={[styles.fontName, { color: theme.ink, fontFamily: fontFamily(font.id) }]}
                     numberOfLines={1}>{font.label}</Text>
@@ -350,6 +364,19 @@ const styles = StyleSheet.create({
   },
   content: { paddingHorizontal: 16, gap: 16 },
   title: { fontSize: 18, fontWeight: '600' },
+  group: {
+    paddingTop: controls.settingsGroupPadding,
+    paddingBottom: controls.settingsGroupPadding,
+    paddingLeft: controls.settingsGroupPadding,
+    paddingRight: controls.settingsGroupPadding,
+    borderRadius: controls.settingsGroupRadius,
+    gap: controls.settingsGroupGap,
+  },
+  sectionTitle: {
+    fontSize: controls.settingsGroupHeadingSize,
+    fontWeight: '600',
+    marginBottom: controls.settingsGroupHeadingGap,
+  },
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   stepper: { flexDirection: 'row', alignItems: 'center' },
   sizeValue: { minWidth: 26, textAlign: 'center', fontVariant: ['tabular-nums'] },
