@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseInline, parseMarkdown, positionLabel, toPlainText } from './markdown';
+import { parseInline, parseMarkdown, positionLabel } from './markdown';
 import { splitUserContent } from './prompt';
 
 test('inline parsing covers emphasis, code, links, and citations', () => {
@@ -101,19 +101,11 @@ test('a position link always renders a visible label', () => {
   assert.equal(positionLabel((index) => `c${index}`, Number.NaN), 'chapter NaN');
 });
 
-test('copied answers lose the markdown and keep readable citations', () => {
-  const text = [
-    'A few spots:',
-    '',
-    '- The opening line [I: Down the Rabbit-Hole](#-5-235)',
-    '- Where you are [I: Down the Rabbit-Hole](#-5-517)',
-    '',
-    'Done.',
-  ].join('\n');
-  assert.equal(
-    toPlainText(text, (chapter) => `chapter ${chapter} title`),
-    'A few spots:\n\n- The opening line I: Down the Rabbit-Hole\n- Where you are I: Down the Rabbit-Hole\n\nDone.',
-  );
+test('a link with no label still points into the book', () => {
+  const spans = parseInline('[](#-5-0) — you are already at the start of it.');
+  assert.deepEqual(spans[0].position, { chapter: 5, pos: 0 });
+  assert.equal(spans[0].text, '');
+  assert.equal(spans.map((span) => span.text).join(''), ' — you are already at the start of it.');
 });
 
 test('a backticked link stays a link, not code', () => {

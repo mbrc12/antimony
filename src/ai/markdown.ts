@@ -27,16 +27,18 @@ export type Block =
 
 const TICK = '`';
 
+// Numbered groups, not named ones: Hermes drops `match.groups` for some
+// alternatives, which silently swallowed matched text.
 const INLINE_PATTERN = new RegExp(
   [
-    `(?<code>${TICK}[^${TICK}\\n]+${TICK})`,
-    String.raw`(?<boldA>\*\*[^*\n]+\*\*)`,
-    String.raw`(?<boldB>__[^_\n]+__)`,
-    String.raw`(?<italic>\*[^*\s][^*\n]*\*)`,
-    String.raw`(?<link>\[[^\]\n]+\]\([^)\n]+\))`,
-    String.raw`(?<citation>\[chapter[^\]\n]+\])`,
+    `(${TICK}[^${TICK}\\n]+${TICK})`,          // 1 code
+    '(\\*\\*[^*\\n]+\\*\\*)',               // 2 bold **
+    '(__[^_\\n]+__)',                        // 3 bold __
+    '(\\*[^*\\s][^*\\n]*\\*)',              // 4 italic
+    '(\\[[^\\]\\n]*\\]\\([^)\\n]+\\))',      // 5 markdown link
+    '(\\[chapter[^\\]\\n]+\\])',             // 6 citation
   ].join('|'),
-  'g',
+  'gi',
 );
 
 /** `#-<chapter>-<charOffset>` is a link into the book. */
@@ -58,62 +60,44 @@ export function positionLabel(resolve: ((index: number) => string) | undefined, 
 
 export function parseInline(text: string): InlineSpan[] {
   const spans: InlineSpan[] = [];
+  const pattern = new RegExp(INLINE_PATTERN.source, INLINE_PATTERN.flags);
   let cursor = 0;
-  for (const match of text.matchAll(INLINE_PATTERN)) {
-    const groups = match.groups ?? {};
-    const raw = match[0];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const [raw, code, boldA, boldB, italic, link, citation] = match;
+    if (raw === '') {
+      pattern.lastIndex++;
+      continue;
+    }
     if (match.index > cursor) spans.push({ text: text.slice(cursor, match.index) });
     cursor = match.index + raw.length;
-    if (groups.code) {
+    if (code) {
       const inner = parseInline(raw.slice(1, -1));
       // The model often backticks the whole link; keep it tappable and drop the
       // code styling rather than showing raw markdown.
       if (inner.length === 1 && inner[0].position) spans.push(inner[0]);
       else spans.push({ text: raw.slice(1, -1), code: true });
-    }
-    else if (groups.boldA || groups.boldB) {
+    } else if (boldA || boldB) {
       spans.push(...parseInline(raw.slice(2, -2)).map((span) => ({ ...span, bold: true })));
-    } else if (groups.italic) {
+    } else if (italic) {
       spans.push(...parseInline(raw.slice(1, -1)).map((span) => ({ ...span, italic: true })));
-    } else if (groups.link) {
+    } else if (link) {
       const label = raw.slice(1, raw.indexOf(']'));
       const target = raw.slice(raw.indexOf('](') + 2, -1);
       const position = positionTarget(target);
       if (position) spans.push({ text: label, position });
       else spans.push({ text: label, link: target });
-    } else if (groups.citation) spans.push({ text: raw, citation: true });
+    } else if (citation) spans.push({ text: raw, citation: true });
   }
   if (cursor < text.length) spans.push({ text: text.slice(cursor) });
-  return spans.filter((span) => span.text !== '');
+  // A link may have no label; the view supplies the chapter name instead.
+  return spans.filter((span) => span.text !== '' || span.position !== undefined);
 }
 
 const LIST_BULLET = /^[-*+]\s+/;
 const LIST_NUMBERED = /^\d+[.)]\s+/;
 const HEADING = /^(#{1,6})\s+/;
 const RULE = /^(---+|___+)$/;
-
-/**
- * Plain text for the clipboard: markdown removed, position links turned into
- * their chapter label so the copied answer reads the way it looks.
- */
-export function toPlainText(text: string, resolveLabel?: (chapter: number) => string): string {
-  const render = (spans: InlineSpan[]) =>
-    spans
-      .map((span) => (span.position ? span.text || positionLabel(resolveLabel, span.position.chapter) : span.text))
-      .join('');
-  return parseMarkdown(text)
-    .map((block) => {
-      if (block.kind === 'rule') return '';
-      if (block.kind === 'code') return block.text;
-      if (block.kind === 'list') {
-        return block.items.map((item, index) => `${block.ordered ? `${index + 1}.` : '-'} ${render(item)}`).join('\n');
-      }
-      if (block.kind === 'heading') return render(block.spans);
-      return render(block.spans);
-    })
-    .filter((line) => line !== '')
-    .join('\n\n');
-}
 
 export function parseMarkdown(text: string): Block[] {
   const lines = text.replace(/\r\n/g, '\n').split('\n');

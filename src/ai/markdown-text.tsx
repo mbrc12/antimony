@@ -21,18 +21,19 @@ export interface PositionLinkProps {
   onPosition?: (chapter: number, pos: number) => void;
 }
 
-function BlockText({ spans, theme, chapterLabel, onPosition, ...textProps }: ComponentProps<typeof Text> & { spans: InlineSpan[]; theme: MarkdownTheme } & PositionLinkProps) {
+function BlockText({ spans, theme, chapterLabel, onPosition, style, ...textProps }: ComponentProps<typeof Text> & { spans: InlineSpan[]; theme: MarkdownTheme } & PositionLinkProps) {
+  // The block always carries text styles: an unstyled parent Text stops
+  // rendering an interactive nested run on iOS.
+  const base = { color: theme.ink, fontSize: theme.fontSize, fontFamily: theme.fontFamily };
   return (
-    <Text {...textProps}>
-      <SpanText spans={spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} />
+    <Text {...textProps} style={[base, style]}>
+      {renderSpans(spans, theme, chapterLabel, onPosition)}
     </Text>
   );
 }
 
-function SpanText({ spans, theme, chapterLabel, onPosition }: { spans: InlineSpan[]; theme: MarkdownTheme } & PositionLinkProps) {
-  return (
-    <>
-      {spans.map((span, index) => {
+function renderSpans(spans: InlineSpan[], theme: MarkdownTheme, chapterLabel?: (index: number) => string, onPosition?: (chapter: number, pos: number) => void) {
+  return spans.map((span, index) => {
         const position = span.position;
         if (position && onPosition) {
           // Inline text link: keeps the surrounding paragraph's line layout.
@@ -66,9 +67,7 @@ function SpanText({ spans, theme, chapterLabel, onPosition }: { spans: InlineSpa
           {span.text}
         </Text>
         );
-      })}
-    </>
-  );
+  });
 }
 
 export function MarkdownText({ text, theme, chapterLabel, onPosition }: { text: string; theme: MarkdownTheme } & PositionLinkProps) {

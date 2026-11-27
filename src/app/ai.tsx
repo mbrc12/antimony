@@ -32,7 +32,6 @@ import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity,
 import { aiBookId, aiDigests, getActiveFont, getActivePageTheme, getAiBook, getReadingProgressMark, setPendingJump, takePendingContext, type PendingContext } from '@/ai/session';
 import { appendMessage, clearChat, getAiSetting, loadChat, setAiSetting, type ChatMessage } from '@/ai/store';
 import { MarkdownText, type MarkdownTheme } from '@/ai/markdown-text';
-import { toPlainText } from '@/ai/markdown';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { spineChapters } from '@/reader/chapters';
 import { fontFamily } from '@/reader/fonts';
@@ -363,7 +362,7 @@ export default function AiPage() {
                       accessibilityRole="button"
                       accessibilityLabel="Copy this answer"
                       hitSlop={10}
-                      onPress={() => copyAnswer(index, toPlainText(message.content, chapterLabel))}
+                      onPress={() => copyAnswer(index, message.content)}
                       style={styles.copyButton}
                     >
                       <Icon as={copied === index ? Check : Copy} color={theme.inkDimmed} size={14} strokeWidth={ICON_STROKE} />
