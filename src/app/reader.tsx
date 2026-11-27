@@ -183,6 +183,7 @@ function ReaderScreen({
   const paging = useReader((state) => state.paging);
   const preferences = useReader((state) => state.preferences);
   const pageRevision = useReader((state) => state.pageRevision);
+  const turnKey = useReader((state) => state.turnKey);
   const fontReady = useReader((state) => state.fontReady);
   const scrollCommand = useReader((state) => state.scrollCommand);
   const resolveRevision = useReader((state) => state.resolveRevision);
@@ -197,6 +198,7 @@ function ReaderScreen({
   const gotoOffset = useReader((state) => state.gotoOffset);
   const gotoAnchor = useReader((state) => state.gotoAnchor);
   const pagingAction = useReader((state) => state.pagingAction);
+  const turnPageInStore = useReader((state) => state.turnPage);
   const layout = useReader((state) => state.layout);
   const documentStarted = useReader((state) => state.documentStarted);
   const fontReadyNow = useReader((state) => state.fontReadyNow);
@@ -213,6 +215,8 @@ function ReaderScreen({
   const scrollMetrics = useRef({ top: 0, limit: 0 });
   const swipeStartEdges = useRef({ atTop: false, atEnd: false });
   const lastSwipeAt = useRef(0);
+  // The chapter whose first page has already been shown, so only later turns fade.
+  const chapterSettled = useRef(-1);
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
@@ -360,12 +364,18 @@ function ReaderScreen({
       return;
     }
     if (message.type === 'layout') {
-      layout(message.pages);
+      layout({ pages: message.pages, chars: [], length: 0 });
       return;
     }
-    if (message.type === 'offsetPage' || message.type === 'anchorPage') {
-      const expected = message.type === 'offsetPage' ? 'offset' : 'anchor';
-      if (paging.entryTarget === expected) pagingAction({ type: 'resolvedPage', page: message.page });
+    if (message.type === 'pages') {
+      layout({ pages: message.pages, chars: message.chars, length: message.length });
+      return;
+    }
+    if (message.type === 'location') {
+      chapterSettled.current = chapterIndex;
+    }
+    if (message.type === 'anchorPage') {
+      if (paging.entryTarget === 'anchor') pagingAction({ type: 'resolvedPage', page: message.page });
       return;
     }
     if (message.type === 'progress') setProgress(message.progress);
@@ -438,8 +448,7 @@ function ReaderScreen({
     if (preferences.readingMode !== 'paginated' || paging.pages === null) return;
     const nextPage = paging.page + direction;
     if (nextPage >= 1 && nextPage <= paging.pages) {
-      pagingAction({ type: 'turnPage', direction });
-      clearTargets();
+      turnPageInStore(direction);
       return;
     }
     moveChapter(direction);
@@ -503,6 +512,7 @@ function ReaderScreen({
               documentKey={chapterIndex}
               page={preferences.readingMode === 'paginated' && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
               pageRevision={pageRevision}
+              pageAnimKey={preferences.pageTransition === 'fade' ? turnKey : -1}
               scrollCommand={fontReady && paging.targetResolved ? scrollCommand : undefined}
               resolveRevision={resolveRevision}
               language={meta.languages[0]}

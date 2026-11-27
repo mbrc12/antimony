@@ -1,3 +1,4 @@
+import config from '@/theme/config.json';
 import type { ReadingFlow } from './preferences';
 
 export type ReadingProgress =
@@ -24,6 +25,49 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     window.ReactNativeWebView?.postMessage(JSON.stringify({ ...message, documentId: ${JSON.stringify(documentId)} }));
   }
 
+  // Every page's first digest offset, rebuilt on each layout revision. This is
+  // the whole page model: offset → page, page → text, progress and jumps all
+  // read it instead of sampling the viewport.
+  let pageChars = [];
+  let chapterLength = 0;
+
+  function buildPageMap() {
+    root.style.setProperty('--page-width', pageWidth() + 'px');
+    const pages = pageCount();
+    const chars = new Array(pages).fill(-1);
+    const contentLeft = viewport.getBoundingClientRect().left;
+    const state = digestState();
+    let filled = 0;
+    walkDigest(content, state, (node, st) => {
+      const value = cleanText(node.nodeValue || '');
+      if (value.trim()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (!rect.width && !rect.height) continue;
+          const index = clamp(Math.floor((rect.left - contentLeft) / pageWidth()), 0, pages - 1);
+          if (chars[index] < 0) {
+            chars[index] = st.length;
+            filled++;
+          }
+        }
+      }
+      st.add(value);
+    });
+    // Pages that start with an image or a gap inherit the next known offset.
+    let next = state.length;
+    for (let i = pages - 1; i >= 0; i--) {
+      if (chars[i] >= 0) next = chars[i];
+      else chars[i] = next;
+    }
+    // The first page starts at the chapter's first character, not at the first
+    // text that happens to be laid out on it.
+    if (chars.length) chars[0] = 0;
+    pageChars = chars;
+    chapterLength = state.length;
+    post({ type: 'pages', pages, chars, length: chapterLength });
+  }
+
   function measure() {
     if (!paginated()) {
       const top = scrolling().scrollTop;
@@ -32,14 +76,38 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
       return;
     }
-    root.style.setProperty('--page-width', pageWidth() + 'px');
-    post({ type: 'layout', pages: pageCount() });
+    buildPageMap();
   }
 
-  function showPage(number) {
-    viewport.scrollLeft = (number - 1) * pageWidth();
-    reveal();
-    postLocation();
+  let fadeTimer;
+  // Animate only when React Native says this command is a fresh user turn.
+  let lastAnimKey = -1;
+  function showPage(number, animKey) {
+    const left = (number - 1) * pageWidth();
+    const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
+    // The first command places the reader; only a later key change animates.
+    const animate = lastAnimKey !== -1 && key > lastAnimKey;
+    if (lastAnimKey === -1) lastAnimKey = key;
+    clearTimeout(fadeTimer);
+    lastAnimKey = key;
+    if (!animate || reduceMotion.matches) {
+      viewport.scrollLeft = left;
+      reveal();
+      postLocation();
+      return;
+    }
+    // Fast fade: fade out, move, fade back in. No snapshot layers needed.
+    content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-out';
+    content.style.opacity = '0';
+    fadeTimer = setTimeout(() => {
+      viewport.scrollLeft = left;
+      reveal();
+      postLocation();
+      requestAnimationFrame(() => {
+        content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-in';
+        content.style.opacity = '1';
+      });
+    }, ${Math.round(config.pagination.crossfadeMs / 2)});
   }
 
   function setVars(vars) {
@@ -248,28 +316,23 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       }
       st.add(value);
     });
-    if (!rect) {
-      post(paginated() ? { type: 'offsetPage', page: 1 } : { type: 'offsetScroll', top: 0 });
-      return false;
-    }
-    if (paginated()) {
-      const left = rect.left - viewport.getBoundingClientRect().left + viewport.scrollLeft;
-      post({ type: 'offsetPage', page: Math.floor(left / pageWidth()) + 1 });
-    } else {
+    if (rect && !paginated()) {
       post({ type: 'offsetScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
     }
-    return true;
+    // Paginated offsets are resolved by React Native from the page map.
+    return Boolean(rect);
   }
 
   function resolveAnchor(anchor) {
     const target = document.getElementById(anchor) || document.getElementsByName(anchor)[0];
     if (!target) {
-      post(paginated() ? { type: 'anchorPage', page: 1 } : { type: 'anchorScroll', top: 0 });
+      if (paginated()) post({ type: 'anchorPage', page: 1 });
+      else post({ type: 'anchorScroll', top: 0 });
       return false;
     }
     const rect = target.getBoundingClientRect();
     if (paginated()) {
-      const left = rect.left - viewport.getBoundingClientRect().left + viewport.scrollLeft;
+      const left = rect.left - viewport.getBoundingClientRect().left;
       post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1 });
     } else {
       post({ type: 'anchorScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });

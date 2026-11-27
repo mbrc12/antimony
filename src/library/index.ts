@@ -6,6 +6,7 @@ import { bookCover, type BookCover } from '@/reader/cover';
 import { parseEpub } from '../epub';
 import type { BookMeta } from '../epub/types';
 import { READING_PROGRESS_SCHEMA, UPSERT_READING_PROGRESS, type ReadingPosition } from './reading-progress';
+import { serializeWrite } from './write-queue';
 
 /** A book imported into the app's durable document storage. */
 export interface LibraryBook {
@@ -111,7 +112,7 @@ export async function pickAndImportEpub(): Promise<PickImportResult> {
   try {
     source.copy(destination);
     if (cover) coverFile.write(JSON.stringify(cover));
-    await db.runAsync(
+    await serializeWrite(() => db.runAsync(
       `INSERT INTO imported_books
         (id, filename, uri, title, authors_json, imported_at, last_opened_at)
        VALUES (?, ?, ?, ?, ?, ?, NULL)`,
@@ -121,7 +122,7 @@ export async function pickAndImportEpub(): Promise<PickImportResult> {
       displayTitle(meta, asset.name),
       JSON.stringify(meta.creators.map((creator) => creator.name)),
       importedAt,
-    );
+    ));
   } catch (error) {
     if (destination.info().exists) destination.delete();
     if (coverFile.info().exists) coverFile.delete();
@@ -174,11 +175,11 @@ export async function listImportedBooks(): Promise<LibraryBook[]> {
 export async function markBookOpened(id: string): Promise<LibraryBook> {
   const db = await database();
   const openedAt = Date.now();
-  const update = await db.runAsync(
+  const update = await serializeWrite(() => db.runAsync(
     'UPDATE imported_books SET last_opened_at = ? WHERE id = ?',
     openedAt,
     id,
-  );
+  ));
   if (update.changes === 0) throw new Error(`No imported book found for ID: ${id}`);
   const row = await db.getFirstAsync<{
     id: string;
@@ -195,18 +196,20 @@ export async function markBookOpened(id: string): Promise<LibraryBook> {
 }
 
 /** Delete the imported copy and its saved position; the original file is untouched. */
-export async function deleteImportedBook(id: string): Promise<void> {
-  const db = await database();
-  const row = await db.getFirstAsync<{ uri: string }>('SELECT uri FROM imported_books WHERE id = ?', id);
-  if (!row) throw new Error('The book is no longer in the library.');
-  const bookFile = new File(row.uri);
-  const coverFile = new File(booksDirectory, `${id}.cover.json`);
-  if (bookFile.exists) bookFile.delete();
-  if (coverFile.exists) coverFile.delete();
-  await db.withTransactionAsync(async () => {
-    await db.runAsync('DELETE FROM reading_progress WHERE book_id = ?', id);
-    await db.runAsync('DELETE FROM book_percent WHERE book_id = ?', id);
-    await db.runAsync('DELETE FROM imported_books WHERE id = ?', id);
+export function deleteImportedBook(id: string): Promise<void> {
+  return serializeWrite(async () => {
+    const db = await database();
+    const row = await db.getFirstAsync<{ uri: string }>('SELECT uri FROM imported_books WHERE id = ?', id);
+    if (!row) throw new Error('The book is no longer in the library.');
+    const bookFile = new File(row.uri);
+    const coverFile = new File(booksDirectory, `${id}.cover.json`);
+    if (bookFile.exists) bookFile.delete();
+    if (coverFile.exists) coverFile.delete();
+    await db.withTransactionAsync(async () => {
+      await db.runAsync('DELETE FROM reading_progress WHERE book_id = ?', id);
+      await db.runAsync('DELETE FROM book_percent WHERE book_id = ?', id);
+      await db.runAsync('DELETE FROM imported_books WHERE id = ?', id);
+    });
   });
 }
 
@@ -217,14 +220,16 @@ export async function loadReadingPosition(bookId: string): Promise<ReadingPositi
   );
 }
 
-export async function saveReadingPosition(bookId: string, position: ReadingPosition, fraction: number | null): Promise<void> {
-  const db = await database();
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(UPSERT_READING_PROGRESS, bookId, position.chapterIndex, position.charOffset);
-    await db.runAsync(
-      'INSERT INTO book_percent (book_id, percent) VALUES (?, ?) ON CONFLICT(book_id) DO UPDATE SET percent = excluded.percent',
-      bookId, fraction === null ? null : fraction * 100,
-    );
+export function saveReadingPosition(bookId: string, position: ReadingPosition, fraction: number | null): Promise<void> {
+  return serializeWrite(async () => {
+    const db = await database();
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(UPSERT_READING_PROGRESS, bookId, position.chapterIndex, position.charOffset);
+      await db.runAsync(
+        'INSERT INTO book_percent (book_id, percent) VALUES (?, ?) ON CONFLICT(book_id) DO UPDATE SET percent = excluded.percent',
+        bookId, fraction === null ? null : fraction * 100,
+      );
+    });
   });
 }
 

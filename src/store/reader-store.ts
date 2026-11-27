@@ -15,6 +15,7 @@ import type { ReaderPreferences } from '@/reader/preferences';
 import { defaultReaderPreferences } from '@/reader/preferences';
 import { initialPagingState, reducePagingState, type PagingAction } from '@/reader/paging-state';
 import type { ChapterOffsetJump } from '@/reader/chapter-jump';
+import { pageForOffset, pageOffset as offsetForPage } from '@/reader/page-map';
 
 export interface AiSelection {
   text: string;
@@ -28,19 +29,26 @@ interface ReaderState {
   chapterIndex: number;
   paging: typeof initialPagingState;
   paginated: boolean;
-  /** Bumped after each layout so the same page is re-applied. */
+  /** Bumped only when a measurement actually moves the page. */
   pageRevision: number;
+  /** Bumped for user-initiated turns; the document animates once per key. */
+  turnKey: number;
   /** Set once the document has its font and can be revealed. */
   fontReady: boolean;
   /** Continuous-scroll command chosen by React Native. */
   scrollCommand?: { top: number; revision: number };
   /** Bumped to re-resolve an offset or anchor after a reflow. */
   resolveRevision: number;
+  /** Digest offset of the first text on each page, per layout revision. */
+  pageChars: number[];
+  chapterLength: number;
 
   // ── targets ──
   anchor?: string;
   anchorJump: number;
   offsetJump: ChapterOffsetJump | null;
+  /** Text offset the reader asked for, resolved to a page from the page map. */
+  targetOffset?: number;
 
   // ── presentation ──
   preferences: ReaderPreferences;
@@ -52,7 +60,10 @@ interface ReaderState {
   begin: (options: { chapterIndex: number; preferences: ReaderPreferences; saved: ReadingPosition | null }) => void;
   setPreferences: (patch: Partial<ReaderPreferences>) => void;
   pagingAction: (action: PagingAction) => void;
-  layout: (pages: number) => void;
+  layout: (map: { pages: number; chars: number[]; length: number }) => void;
+  turnPage: (direction: -1 | 1) => void;
+  /** Global digest offset at the top of the given page. */
+  pageOffset: (page: number) => number;
   fontReadyNow: () => void;
   documentStarted: () => void;
   enterChapter: (chapterIndex: number, target: 'start' | 'end' | 'offset' | 'anchor') => void;
@@ -75,8 +86,11 @@ export const useReader = create<ReaderState>((set, get) => ({
   paging: initialPagingState,
   paginated: defaultReaderPreferences.readingMode === 'paginated',
   pageRevision: 0,
+  turnKey: 0,
   fontReady: false,
   resolveRevision: 0,
+  pageChars: [],
+  chapterLength: 0,
   anchorJump: 0,
   offsetJump: null,
   preferences: defaultReaderPreferences,
@@ -97,11 +111,15 @@ export const useReader = create<ReaderState>((set, get) => ({
       },
       offsetJump: resumes ? { chapterIndex, offset: saved.charOffset, bump: 1 } : null,
       pageRevision: 0,
+      turnKey: 0,
       resolveRevision: 0,
+      pageChars: [],
+      chapterLength: 0,
       fontReady: false,
       scrollCommand: undefined,
       anchor: undefined,
       anchorJump: 0,
+      targetOffset: undefined,
       progress: null,
       chromeVisible: true,
       aiSelection: null,
@@ -123,13 +141,41 @@ export const useReader = create<ReaderState>((set, get) => ({
     set({ paging: reducePagingState(get().paging, action) });
   },
 
-  layout(pages) {
-    get().pagingAction({ type: 'layout', pages });
-    set({ pageRevision: bump(get().pageRevision) });
-    const { entryTarget } = get().paging;
-    if (entryTarget === 'offset' || entryTarget === 'anchor') {
-      set({ resolveRevision: bump(get().resolveRevision) });
+  layout(map) {
+    const before = get().paging;
+    if (before.entryTarget === 'offset' && map.chars.length) {
+      set({ pageChars: map.chars, chapterLength: map.length });
+      get().pagingAction({ type: 'layout', pages: map.pages });
+      get().pagingAction({
+        type: 'resolvedPage',
+        page: pageForOffset(map.chars, get().targetOffset ?? 0),
+      });
+      set({ pageRevision: bump(get().pageRevision) });
+      return;
     }
+    // A reflow keeps the reader on the same text unless an entry target wins.
+    const anchorOffset = before.entryTarget === 'start' || before.entryTarget === 'end'
+      ? 0
+      : offsetForPage(get().pageChars, before.page, get().chapterLength);
+    get().pagingAction({ type: 'layout', pages: map.pages });
+    set({ pageChars: map.chars, chapterLength: map.length });
+    const paging = get().paging;
+    const keepsText = paging.entryTarget !== 'start' && paging.entryTarget !== 'end'
+      && (before.entryTarget === 'offset' || before.entryTarget === 'anchor');
+    if (keepsText) {
+      get().pagingAction({ type: 'resolvedPage', page: pageForOffset(map.chars, anchorOffset) });
+    }
+    if (get().paging.page !== before.page) set({ pageRevision: bump(get().pageRevision) });
+    if (keepsText) set({ resolveRevision: bump(get().resolveRevision) });
+  },
+
+  turnPage(direction) {
+    get().pagingAction({ type: 'turnPage', direction });
+    set({ turnKey: bump(get().turnKey), offsetJump: null, anchor: undefined });
+  },
+
+  pageOffset(page) {
+    return offsetForPage(get().pageChars, page, get().chapterLength);
   },
 
   fontReadyNow() {
@@ -143,6 +189,9 @@ export const useReader = create<ReaderState>((set, get) => ({
   enterChapter(chapterIndex, target) {
     set({
       chapterIndex,
+      pageChars: [],
+      chapterLength: 0,
+      targetOffset: target === 'offset' ? get().offsetJump?.offset : undefined,
       paging: reducePagingState(initialPagingState, { type: 'chapterEntry', target }),
       anchor: undefined,
       anchorJump: 0,
@@ -173,6 +222,7 @@ export const useReader = create<ReaderState>((set, get) => ({
 
   gotoOffset(chapterIndex, offset) {
     const same = chapterIndex === get().chapterIndex;
+    set({ targetOffset: offset });
     if (!same) get().enterChapter(chapterIndex, 'offset');
     else get().pagingAction({ type: 'target', target: 'offset' });
     const current = get().offsetJump;

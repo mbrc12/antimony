@@ -14,6 +14,7 @@ export type ReaderHtmlMessage =
   | { type: 'tap'; x: number; y: number }
   | { type: 'progress'; progress: ReadingProgress }
   | { type: 'layout'; pages: number }
+  | { type: 'pages'; pages: number; chars: number[]; length: number }
   | { type: 'offsetPage'; page: number }
   | { type: 'anchorPage'; page: number }
   | { type: 'offsetScroll'; top: number }
@@ -39,6 +40,8 @@ interface ReaderHtmlProps {
   page?: number;
   /** Reapply the native page after a layout measurement. */
   pageRevision?: number;
+  /** Changes once per user turn; the document animates a page change once. */
+  pageAnimKey?: number;
   /** Native-owned continuous scroll command. */
   scrollCommand?: { top: number; revision: number };
   /** Re-resolve an entry target after the document reflows. */
@@ -61,6 +64,7 @@ export function ReaderHtml({
   language,
   page,
   pageRevision,
+  pageAnimKey = 0,
   scrollCommand,
   resolveRevision,
   anchor,
@@ -109,9 +113,9 @@ export function ReaderHtml({
   useEffect(() => {
     if (!documentReady || page === undefined) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + '); true;',
+      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + '); true;',
     );
-  }, [documentReady, page, pageRevision]);
+  }, [documentReady, page, pageRevision, pageAnimKey]);
 
   useEffect(() => {
     if (!documentReady || !scrollCommand) return;

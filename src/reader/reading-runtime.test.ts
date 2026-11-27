@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { readingRuntime } from './reading-runtime';
 
-type Message = { type: string; pages?: number; progress?: { mode: string; fraction?: number } };
+type Message = { type: string; pages?: number; chars?: number[]; progress?: { mode: string; fraction?: number } };
 
 /** A minimal DOM for testing the document's stateless measurement and commands. */
 function documentRuntime(mode: 'paginated' | 'continuous') {
@@ -28,10 +28,36 @@ function documentRuntime(mode: 'paginated' | 'continuous') {
     getSelection: () => null,
     ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
   }) as unknown as EventTarget & { __reader: { showPage: (page: number) => void; setFlow: (value: object) => void } };
+  // A two-paragraph chapter: the first page starts at 0, the second at 40.
+  const paragraph = (start: number) => ({
+    nodeType: 1,
+    tagName: 'P',
+    childNodes: [{
+      nodeType: 3,
+      nodeValue: 'x'.repeat(40),
+      parentElement: null,
+      ownerDocument: null,
+    }],
+  });
+  const content = {
+    nodeType: 1,
+    tagName: 'SECTION',
+    childNodes: [paragraph(0), paragraph(40)],
+    getBoundingClientRect: () => ({ width: 377.28125, left: 0, top: 0, bottom: 700 }),
+  };
   const document = Object.assign(new EventTarget(), {
     documentElement: root,
     scrollingElement: scroller,
-    getElementById: (id: string) => id === 'reader-scroll' ? viewport : {},
+    getElementById: (id: string) => id === 'reader-scroll' ? viewport : content,
+    createRange: () => ({
+      selectNodeContents(node: { childNodes: unknown[] }) { (this as unknown as { node: unknown }).node = node; },
+      setStart() {},
+      collapse() {},
+      getClientRects: () => [{
+        left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20,
+      }],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }),
+    }),
     images: [],
   });
   runInNewContext(readingRuntime({ readingMode: mode, pageDirection: 'horizontal', pageTransition: 'instant' }), {
@@ -52,7 +78,10 @@ test('the document measures fractional-width columns without choosing a page', (
   const doc = documentRuntime('paginated');
   assert.equal(doc.viewport.scrollLeft, 0, 'even end entry is chosen by React Native');
   assert.equal(doc.vars.get('--page-width'), '377.28125px');
-  assert.equal(doc.messages.find((message) => message.type === 'layout')?.pages, 29);
+  const map = doc.messages.find((message) => message.type === 'pages');
+  assert.equal(map?.pages, 29, 'the page count is measured');
+  assert.equal(map?.chars?.length, 29, 'every page gets a starting offset');
+  assert.equal(map?.chars?.[0], 0);
   assert.equal(doc.messages.some((message) => message.type === 'progress'), false);
 });
 
