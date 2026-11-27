@@ -30,31 +30,79 @@ export interface WholeBook {
 }
 
 export function buildWholeBook(input: WholeBookInput): WholeBook {
-  const { meta, files, readImage } = input;
-  const styles = new Set<string>();
-  const sections: string[] = [];
-  const imageChapters = new Map<string, Set<number>>();
-
-  for (let spineIndex = 0; spineIndex < meta.spine.length; spineIndex++) {
-    const item = meta.spine[spineIndex];
-    if (!item || !files[item.path]) continue;
-    let prepared: string;
-    try {
-      prepared = chapterText({ meta, files, spineIndex }).bodyHtml;
-    } catch {
-      continue;
-    }
-    // Hoist this chapter's stylesheet blocks; the union is written once.
-    for (const match of prepared.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
-      styles.add(match[1]);
-    }
-    const markup = prepared.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '');
-    const body = reserveImages(markup, { meta, files, readImage, spineIndex, imageChapters });
-    sections.push(`<section data-chapter="${spineIndex}" id="ch-${spineIndex}">${body}</section>`);
+  const state = createBuilderState();
+  for (let spineIndex = 0; spineIndex < input.meta.spine.length; spineIndex++) {
+    appendChapter(input, state, spineIndex);
   }
+  return finishBook(state);
+}
 
-  const css = [...styles].map((sheet) => `<style>${sheet}</style>`).join('');
-  return { body: css + sections.join(''), imageChapters };
+export interface BuildWholeBookAsyncOptions {
+  /** Called once per eligible chapter after its markup has been prepared. */
+  onProgress?: (completed: number, total: number) => void;
+  /** Stop preparing chapters when the owning load has been cancelled. */
+  isCancelled?: () => boolean;
+  /** Yield to the event loop between chapters so UI updates can paint. */
+  yieldControl?: () => Promise<void>;
+}
+
+/** Async counterpart to buildWholeBook; output is byte-for-byte equivalent. */
+export async function buildWholeBookAsync(
+  input: WholeBookInput,
+  options: BuildWholeBookAsyncOptions = {},
+): Promise<WholeBook | undefined> {
+  const { onProgress, isCancelled, yieldControl = yieldToEventLoop } = options;
+  const state = createBuilderState();
+  const total = input.meta.spine.reduce((count, item) =>
+    count + Number(Boolean(item && item.linear && item.resolved && /html/i.test(item.mediaType) && input.files[item.path])), 0);
+  let completed = 0;
+
+  for (let spineIndex = 0; spineIndex < input.meta.spine.length; spineIndex++) {
+    if (isCancelled?.()) return undefined;
+    const item = input.meta.spine[spineIndex];
+    if (!item || !item.linear || !item.resolved || !/html/i.test(item.mediaType) || !input.files[item.path]) continue;
+    appendChapter(input, state, spineIndex);
+    completed++;
+    onProgress?.(completed, total);
+    await yieldControl();
+    if (isCancelled?.()) return undefined;
+  }
+  return finishBook(state);
+}
+
+interface BookBuilderState {
+  styles: Set<string>;
+  sections: string[];
+  imageChapters: Map<string, Set<number>>;
+}
+
+function createBuilderState(): BookBuilderState {
+  return { styles: new Set(), sections: [], imageChapters: new Map() };
+}
+
+function appendChapter(input: WholeBookInput, state: BookBuilderState, spineIndex: number): void {
+  const { meta, files, readImage } = input;
+  const item = meta.spine[spineIndex];
+  if (!item || !item.linear || !item.resolved || !/html/i.test(item.mediaType) || !files[item.path]) return;
+  let prepared: string;
+  try {
+    prepared = chapterText({ meta, files, spineIndex }).bodyHtml;
+  } catch {
+    return;
+  }
+  for (const match of prepared.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) state.styles.add(match[1]);
+  const markup = prepared.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '');
+  const body = reserveImages(markup, { meta, files, readImage, spineIndex, imageChapters: state.imageChapters });
+  state.sections.push(`<section data-chapter="${spineIndex}" id="ch-${spineIndex}">${body}</section>`);
+}
+
+function finishBook(state: BookBuilderState): WholeBook {
+  const css = [...state.styles].map((sheet) => `<style>${sheet}</style>`).join('');
+  return { body: css + state.sections.join(''), imageChapters: state.imageChapters };
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /** Replace image sources with a path and an exact box; bytes arrive later. */

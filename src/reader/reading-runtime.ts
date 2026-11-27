@@ -12,6 +12,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   const root = document.documentElement;
   const viewport = document.getElementById('reader-scroll');
   const content = document.getElementById('reader-content');
+  root.dataset.pageDirection = ${JSON.stringify(_initialFlow.pageDirection)};
   const fontSheet = document.getElementById('reader-font');
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
@@ -45,11 +46,31 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     return -1;
   }
 
+  function chapterRoot(chapter) {
+    for (const section of content.querySelectorAll('[data-chapter]')) {
+      if (Number(section.dataset.chapter) === Number(chapter)) return section;
+    }
+    return null;
+  }
+
+  function findChapterTarget(rootNode, anchor) {
+    if (!rootNode) return null;
+    const pending = [rootNode];
+    while (pending.length) {
+      const node = pending.shift();
+      if (node.nodeType === 1 && node.getAttribute
+        && (node.getAttribute('id') === anchor || node.getAttribute('name') === anchor)) return node;
+      for (const child of node.childNodes || []) pending.push(child);
+    }
+    return null;
+  }
+
   function buildPageMap() {
     root.style.setProperty('--page-width', pageWidth() + 'px');
     const pages = pageCount();
     const chapters = new Array(pages).fill(-1);
     const offsets = new Array(pages).fill(0);
+    const hasTextOffset = new Array(pages).fill(false);
     chapterFirstPage = [];
     chapterLengths = [];
     const contentLeft = viewport.getBoundingClientRect().left;
@@ -71,25 +92,64 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       }
     }
 
-    function markPage(index) {
-      if (index < 0 || index >= pages) return;
-      if (chapters[index] < 0) {
-        chapters[index] = chapter;
-        offsets[index] = state.length;
-        if (chapterFirstPage[chapter] == null) chapterFirstPage[chapter] = index + 1;
-      }
-    }
-
     function collect(node) {
       for (const child of node.childNodes) {
         if (child.nodeType === 3) {
-          const value = cleanText(child.nodeValue || '');
+          const raw = child.nodeValue || '';
+          const value = cleanText(raw);
           if (value.trim()) {
+            // Measure the whole node once to discover its columns, then binary
+            // search for the first character on each column. This avoids one
+            // DOM Range query per code unit on long text nodes.
             const range = document.createRange();
             range.selectNodeContents(child);
+            const touchedPages = new Set();
             for (const rect of range.getClientRects()) {
               if (!rect.width && !rect.height) continue;
-              markPage(clamp(Math.floor((rect.left - contentLeft) / pageWidth()), 0, pages - 1));
+              touchedPages.add(clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1));
+            }
+            const nextTextIndex = (from) => {
+              let index = from;
+              while (index < raw.length && (raw[index] === '\\u00AD' || (raw.charCodeAt(index) >= 0xdc00 && raw.charCodeAt(index) <= 0xdfff))) index++;
+              return index;
+            };
+            const codePointLength = (index) => {
+              const first = raw.charCodeAt(index);
+              return first >= 0xd800 && first <= 0xdbff && index + 1 < raw.length
+                && raw.charCodeAt(index + 1) >= 0xdc00 && raw.charCodeAt(index + 1) <= 0xdfff ? 2 : 1;
+            };
+            const characterPage = (index) => {
+              const end = Math.min(raw.length, index + codePointLength(index));
+              range.setStart(child, index);
+              range.setEnd(child, end);
+              for (const rect of range.getClientRects()) {
+                if (rect.width || rect.height) {
+                  return clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+                }
+              }
+              return null;
+            };
+            for (const page of touchedPages) {
+              let low = 0;
+              let high = raw.length;
+              while (low < high) {
+                const mid = Math.floor((low + high) / 2);
+                const probe = nextTextIndex(mid);
+                if (probe >= raw.length) {
+                  high = mid;
+                  continue;
+                }
+                const foundPage = characterPage(probe);
+                if (foundPage == null || foundPage >= page) high = mid;
+                else low = probe + codePointLength(probe);
+              }
+              const first = nextTextIndex(low);
+              if (first >= raw.length || characterPage(first) !== page) continue;
+              if (chapters[page] < 0) chapters[page] = chapter;
+              if (!hasTextOffset[page]) {
+                offsets[page] = state.length + cleanText(raw.slice(0, first)).length;
+                hasTextOffset[page] = true;
+              }
             }
           }
           state.add(value);
@@ -103,6 +163,28 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       }
     }
 
+    // A chapter may begin on a page already owned by the previous one, so its
+    // first page is measured from the section element itself.
+    for (const section of content.querySelectorAll('[data-chapter]')) {
+      const index = Number(section.dataset.chapter);
+      const rects = section.getClientRects();
+      if (!rects.length) continue;
+      let left = Infinity;
+      for (const rect of rects) if (rect.width || rect.height) left = Math.min(left, rect.left);
+      if (!Number.isFinite(left)) continue;
+      const firstPage = clamp(Math.floor((left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+      chapterFirstPage[index] = firstPage + 1;
+      // Section geometry owns image-only and otherwise textless pages too.
+      for (const rect of rects) {
+        if (!rect.width && !rect.height) continue;
+        const first = clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+        const last = clamp(Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()), first, pages - 1);
+        for (let page = first; page <= last; page++) {
+          if (chapters[page] < 0) chapters[page] = index;
+        }
+      }
+    }
+
     // A page with no text of its own (an illustration, a gap) inherits the
     // next page's chapter and offset so every page maps to something readable.
     for (let i = pages - 1; i >= 0; i--) {
@@ -112,7 +194,37 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
         offsets[i] = next ? next.offset : (chapterLengths[chapter] || 0);
       }
     }
-    if (pages) { chapters[0] = chapters[0] < 0 ? 0 : chapters[0]; offsets[0] = 0; }
+    if (pages && chapters[0] < 0) { chapters[0] = 0; offsets[0] = 0; }
+
+    // Image-only pages still need a chapter-local coordinate. Use the nearest
+    // prior text position within that chapter, or the next one for leading
+    // image pages. This keeps page offsets ordered for pageOfOffset lookups.
+    const hasNeighborOffset = new Array(pages).fill(false);
+    let previousChapter = -1;
+    let previousOffset = 0;
+    for (let i = 0; i < pages; i++) {
+      if (hasTextOffset[i]) {
+        previousChapter = chapters[i];
+        previousOffset = offsets[i];
+      } else if (chapters[i] === previousChapter) {
+        offsets[i] = previousOffset;
+        hasNeighborOffset[i] = true;
+      }
+    }
+    let nextChapter = -1;
+    let nextOffset = 0;
+    for (let i = pages - 1; i >= 0; i--) {
+      if (hasTextOffset[i]) {
+        nextChapter = chapters[i];
+        nextOffset = offsets[i];
+        continue;
+      }
+      if (!hasNeighborOffset[i] && chapters[i] === nextChapter) {
+        offsets[i] = nextOffset;
+        hasNeighborOffset[i] = true;
+      }
+      if (!hasNeighborOffset[i]) offsets[i] = chapterLengths[chapters[i]] || 0;
+    }
 
     pageChapter = chapters;
     pageOffset = offsets;
@@ -121,6 +233,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       pages,
       chapters,
       offsets,
+      textPages: hasTextOffset,
       chapterFirstPage,
       chapterLengths,
     });
@@ -138,17 +251,70 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   let fadeTimer;
+  let lastPreviewPage = null;
+  let operationToken = 0;
+  let activeMotion = null;
   // Animate only when React Native says this command is a fresh user turn.
   let lastAnimKey = -1;
+
+  function invalidateMotion(commitTarget = false) {
+    const motion = activeMotion;
+    operationToken++;
+    clearTimeout(fadeTimer);
+    cancelAnimationFrame(snapFrame);
+    activeMotion = null;
+    settlingPage = null;
+    settlingOriginPage = null;
+    content.style.opacity = '1';
+    content.style.transition = '';
+    delete root.dataset.turnDirection;
+    if (commitTarget && motion) {
+      viewport.scrollLeft = (motion.target - 1) * pageWidth();
+      postPagePreview(motion.target);
+    }
+    return motion;
+  }
+
+  function cancelForExplicitResolution() {
+    const page = drag?.originPage ?? activeMotion?.originPage ?? pageAtLeft(viewport.scrollLeft);
+    drag = null;
+    invalidateMotion();
+    if (paginated()) {
+      viewport.scrollLeft = (page - 1) * pageWidth();
+      postPagePreview(page);
+    }
+    flushDeferredMeasure();
+  }
+
   function showPage(number, animKey, direction) {
-    const left = (number - 1) * pageWidth();
+    const page = Math.max(1, Number(number) || 1);
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
-    const animate = lastAnimKey !== -1 && key > lastAnimKey;
+    const explicitNavigation = lastAnimKey !== -1 && key > lastAnimKey;
+    const ownedTarget = drag
+      ? drag.startPage
+      : activeMotion?.target ?? settlingPage;
+    const ownedOrigin = drag
+      ? drag.originPage
+      : activeMotion?.originPage ?? settlingOriginPage;
+    if ((drag || activeMotion || settlingPage !== null)
+      && !explicitNavigation
+      && (page === ownedTarget || page === ownedOrigin)) return;
+    if (drag || activeMotion || settlingPage !== null) {
+      const cancelledGesture = Boolean(drag || activeMotion?.kind === 'gesture');
+      drag = null;
+      invalidateMotion();
+      if (cancelledGesture) flushDeferredMeasure();
+    }
+
+    const left = (page - 1) * pageWidth();
+    const animate = explicitNavigation;
     if (lastAnimKey === -1) lastAnimKey = key;
     lastAnimKey = key;
-    clearTimeout(fadeTimer);
+    content.style.opacity = '1';
+    content.style.transition = '';
     const place = () => {
       viewport.scrollLeft = left;
+      lastPreviewPage = Math.max(1, Math.min(page, pageChapter.length || 1));
       reveal();
       postLocation();
     };
@@ -157,24 +323,40 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       place();
       return;
     }
+    const motion = { token: ++operationToken, target: page, originPage: pageAtLeft(viewport.scrollLeft), kind: 'native' };
+    activeMotion = motion;
     if (transition === 'slide' && document.startViewTransition) {
       root.dataset.turnDirection = direction < 0 ? 'backward' : 'forward';
-      const running = document.startViewTransition(place);
+      const running = document.startViewTransition(() => {
+        if (activeMotion === motion && operationToken === motion.token) place();
+      });
       running.ready.catch(() => {});
-      running.finished.catch(() => {}).finally(() => { delete root.dataset.turnDirection; });
+      running.finished.catch(() => {}).finally(() => {
+        if (activeMotion !== motion) return;
+        delete root.dataset.turnDirection;
+        activeMotion = null;
+      });
       return;
     }
     if (transition !== 'fade') {
+      activeMotion = null;
       place();
       return;
     }
     content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-out';
     content.style.opacity = '0';
     fadeTimer = setTimeout(() => {
+      if (activeMotion !== motion || operationToken !== motion.token) return;
       place();
       requestAnimationFrame(() => {
+        if (activeMotion !== motion || operationToken !== motion.token) return;
         content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-in';
         content.style.opacity = '1';
+        fadeTimer = setTimeout(() => {
+          if (activeMotion !== motion || operationToken !== motion.token) return;
+          content.style.transition = '';
+          activeMotion = null;
+        }, ${Math.round(config.pagination.crossfadeMs / 2)});
       });
     }, ${Math.round(config.pagination.crossfadeMs / 2)});
   }
@@ -218,8 +400,28 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     transition.finished.finally(() => root.classList.remove('theme-wipe'));
   }
 
+  let measureFrame = null;
+  let measureDeferred = false;
   function scheduleMeasure() {
-    requestAnimationFrame(measure);
+    if (drag || activeMotion?.kind === 'gesture') {
+      measureDeferred = true;
+      return;
+    }
+    if (measureFrame !== null) return;
+    measureFrame = requestAnimationFrame(() => {
+      measureFrame = null;
+      if (drag || activeMotion?.kind === 'gesture') {
+        measureDeferred = true;
+        return;
+      }
+      measure();
+    });
+  }
+
+  function flushDeferredMeasure() {
+    if (!measureDeferred) return;
+    measureDeferred = false;
+    scheduleMeasure();
   }
 
   /** The chapter that owns the visible page. */
@@ -244,8 +446,19 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   function setFlow(next) {
+    const page = drag?.originPage
+      ?? (activeMotion?.kind === 'gesture' ? activeMotion.originPage : activeMotion?.target)
+      ?? pageAtLeft(viewport.scrollLeft);
+    drag = null;
+    invalidateMotion();
     root.dataset.readingMode = next.readingMode;
+    root.dataset.pageDirection = next.pageDirection;
     root.dataset.pageTransition = next.pageTransition;
+    if (next.readingMode === 'paginated') {
+      viewport.scrollLeft = (page - 1) * pageWidth();
+      postPagePreview(page);
+    }
+    measureDeferred = false;
     scheduleMeasure();
   }
 
@@ -302,7 +515,8 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const state = digestState();
     let charStart = -1;
     let charEnd = -1;
-    walkDigest(content, state, (node, st) => {
+    const chapter = chapterOf(start.node);
+    walkDigest(chapterRoot(chapter), state, (node, st) => {
       const value = cleanText(node.nodeValue || '');
       if (node === start.node) charStart = st.length + cleanText(node.nodeValue.slice(0, start.offset)).length;
       if (node === end.node) charEnd = st.length + cleanText(node.nodeValue.slice(0, end.offset)).length;
@@ -326,6 +540,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     post({
       type: 'selection',
       text: range.toString(),
+      chapter: chapterOf(range.startContainer),
       charStart: digest.charStart,
       charEnd: digest.charEnd,
       rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -353,12 +568,13 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       if (!target) continue;
       const state = digestState();
       let offset = -1;
-      walkDigest(content, state, (node, st) => {
+      const chapter = chapterOf(target.node);
+      walkDigest(chapterRoot(chapter), state, (node, st) => {
         const value = cleanText(node.nodeValue || '');
         if (offset < 0 && node === target.node) offset = st.length + cleanText(node.nodeValue.slice(0, target.offset)).length;
         st.add(value);
       });
-      if (offset >= 0) return offset;
+      if (offset >= 0) return { offset, chapter };
     }
     return null;
   }
@@ -375,10 +591,21 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   /** Convert a digest offset into a page or continuous scroll coordinate. */
-  function resolveOffset(offset) {
+  function resolveOffset(offset, chapter) {
+    cancelForExplicitResolution();
+    const targetChapter = Number(chapter);
+    const section = chapterRoot(targetChapter);
+    if (!section) return false;
+    if (!paginated() && offset === 0) {
+      // Offset zero names the section start, including any opening artwork
+      // before its first text node.
+      const sectionRect = section.getBoundingClientRect();
+      post({ type: 'offsetScroll', top: scrolling().scrollTop + sectionRect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: targetChapter });
+      return true;
+    }
     const state = digestState();
     let rect = null;
-    walkDigest(content, state, (node, st) => {
+    walkDigest(section, state, (node, st) => {
       const value = cleanText(node.nodeValue || '');
       if (!rect && offset <= st.length + value.length) {
         const local = Math.max(0, offset - st.length);
@@ -394,22 +621,32 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       st.add(value);
     });
     if (rect && !paginated()) {
-      post({ type: 'offsetScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
+      post({ type: 'offsetScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: targetChapter });
     }
     // Paginated offsets are resolved by React Native from the page map.
     return Boolean(rect);
   }
 
-  function resolveAnchor(anchor) {
-    const target = document.getElementById(anchor) || document.getElementsByName(anchor)[0];
+  function resolveAnchor(anchor, chapter) {
+    cancelForExplicitResolution();
+    const section = chapterRoot(chapter);
+    const target = findChapterTarget(section, anchor);
     if (!target) {
-      if (paginated()) post({ type: 'anchorPage', page: 1 });
-      else post({ type: 'anchorScroll', top: 0 });
+      if (section) {
+        const sectionRect = section.getBoundingClientRect();
+        if (paginated()) {
+          const left = sectionRect.left + viewport.scrollLeft - viewport.getBoundingClientRect().left;
+          post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1, chapter: Number(chapter) });
+        } else {
+          post({ type: 'anchorScroll', top: scrolling().scrollTop + sectionRect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: Number(chapter) });
+        }
+      } else if (paginated()) post({ type: 'anchorPage', page: 1, chapter: Number(chapter) });
+      else post({ type: 'anchorScroll', top: 0, chapter: Number(chapter) });
       return false;
     }
     const rect = target.getBoundingClientRect();
     if (paginated()) {
-      const left = rect.left - viewport.getBoundingClientRect().left;
+      const left = rect.left + viewport.scrollLeft - viewport.getBoundingClientRect().left;
       post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1, chapter: chapterOf(target) });
     } else {
       post({ type: 'anchorScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
@@ -418,18 +655,57 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   let locationTimer;
+  function visibleSectionLocation() {
+    const box = viewport.getBoundingClientRect();
+    const top = Math.max(0, box.top);
+    const bottom = Math.min(innerHeight, box.bottom);
+    if (bottom <= top) return null;
+    const center = (top + bottom) / 2;
+    let best = null;
+    let bestOverlap = 0;
+    for (const section of content.querySelectorAll('[data-chapter]')) {
+      const chapter = Number(section.dataset.chapter);
+      const rect = section.getBoundingClientRect();
+      const overlap = Math.max(0, Math.min(bottom, rect.bottom) - Math.max(top, rect.top));
+      if (overlap <= 0) continue;
+      if (rect.top <= center && rect.bottom >= center) return { chapter, offset: 0 };
+      if (overlap > bestOverlap) {
+        best = { chapter, offset: 0 };
+        bestOverlap = overlap;
+      }
+    }
+    return best;
+  }
+
   function postLocation() {
     clearTimeout(locationTimer);
     locationTimer = setTimeout(() => {
-      const offset = viewportOffset();
-      if (offset == null) return;
-      // Spoiler-free mode needs the far edge of the page the reader can see,
-      // not just where the page starts.
-      const visibleEnd = viewportOffset(true) ?? offset;
+      const caretLocation = viewportOffset();
+      let location;
+      let visibleEnd;
+      if (paginated()) {
+        const index = clamp(Math.round(viewport.scrollLeft / pageWidth()), 0, pageChapter.length - 1);
+        const mapped = pageChapter.length ? { chapter: pageChapter[index], offset: pageOffset[index] || 0 } : null;
+        // The page map is authoritative when the visible column has no text,
+        // and prevents a caret probe from borrowing text in an adjacent section.
+        location = caretLocation && (!mapped || caretLocation.chapter === mapped.chapter) ? caretLocation : mapped;
+        if (!location) return;
+        const endLocation = viewportOffset(true);
+        visibleEnd = caretLocation === location && endLocation && endLocation.chapter === location.chapter
+          ? endLocation.offset : location.offset;
+      } else {
+        const sectionLocation = visibleSectionLocation();
+        location = caretLocation && (!sectionLocation || caretLocation.chapter === sectionLocation.chapter)
+          ? caretLocation : sectionLocation;
+        if (!location) return;
+        const endLocation = viewportOffset(true);
+        visibleEnd = caretLocation === location && endLocation && endLocation.chapter === location.chapter
+          ? endLocation.offset : location.offset;
+      }
       const fraction = paginated()
         ? clamp(viewport.scrollLeft / Math.max(1, viewport.scrollWidth - pageWidth()), 0, 1)
         : clamp(scrolling().scrollTop / Math.max(1, scrollLimit()), 0, 1);
-      post({ type: 'location', charOffset: offset, visibleEnd: Math.max(offset, visibleEnd), fraction });
+      post({ type: 'location', chapter: location.chapter, charOffset: location.offset, visibleEnd: Math.max(location.offset, visibleEnd), fraction });
     }, 250);
   }
 
@@ -438,20 +714,62 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   // page, settles back, or asks React Native to change chapter at an edge.
   let drag = null;
   let snapFrame;
+  let settlingPage = null;
+  let settlingOriginPage = null;
   const SNAP_MS = ${config.pagination.slideMs};
 
-  function settleTo(left, done) {
+  function settleTo(page, done, direction, originPage) {
     cancelAnimationFrame(snapFrame);
+    const left = (page - 1) * pageWidth();
     const from = viewport.scrollLeft;
     const distance = left - from;
-    if (!distance) { done(); return; }
+    const motion = { token: ++operationToken, target: page, originPage, kind: 'gesture' };
+    activeMotion = motion;
+    settlingPage = page;
+    settlingOriginPage = originPage;
+    const finish = () => {
+      if (activeMotion !== motion || operationToken !== motion.token) return;
+      viewport.scrollLeft = left;
+      postPagePreview(page);
+      activeMotion = null;
+      settlingPage = null;
+      settlingOriginPage = null;
+      content.style.opacity = '1';
+      content.style.transition = '';
+      done();
+      flushDeferredMeasure();
+    };
+    postPagePreview(page);
+    if (!distance || root.dataset.pageTransition === 'instant' || reduceMotion.matches) { finish(); return; }
+    if (root.dataset.pageTransition === 'fade') {
+      const halfFade = ${Math.round(config.pagination.crossfadeMs / 2)};
+      content.style.transition = 'opacity ' + halfFade + 'ms ease-out';
+      content.style.opacity = '0';
+      fadeTimer = setTimeout(() => {
+        if (activeMotion !== motion || operationToken !== motion.token) return;
+        viewport.scrollLeft = left;
+        requestAnimationFrame(() => {
+          if (activeMotion !== motion || operationToken !== motion.token) return;
+          content.style.transition = 'opacity ' + halfFade + 'ms ease-in';
+          content.style.opacity = '1';
+          fadeTimer = setTimeout(() => {
+            if (activeMotion !== motion || operationToken !== motion.token) return;
+            content.style.transition = '';
+            finish();
+          }, halfFade);
+        });
+      }, halfFade);
+      return;
+    }
     const started = performance.now();
     const step = (now) => {
+      if (activeMotion !== motion || operationToken !== motion.token) return;
       const progress = Math.min(1, (now - started) / SNAP_MS);
       const eased = 1 - Math.pow(1 - progress, 3);
       viewport.scrollLeft = from + distance * eased;
+      postPagePreview(pageAtLeft(viewport.scrollLeft));
       if (progress < 1) snapFrame = requestAnimationFrame(step);
-      else done();
+      else finish();
     };
     snapFrame = requestAnimationFrame(step);
   }
@@ -460,40 +778,86 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     return clamp(Math.round(left / pageWidth()) + 1, 1, pageChapter.length || 1);
   }
 
+  function postPagePreview(page) {
+    const pages = pageChapter.length || 1;
+    const normalized = clamp(page, 1, pages);
+    if (lastPreviewPage === normalized) return;
+    lastPreviewPage = normalized;
+    post({ type: 'pagePreview', page: normalized, pages });
+  }
+
+  function cancelGestureToOrigin() {
+    const page = drag?.originPage ?? activeMotion?.originPage ?? pageAtLeft(viewport.scrollLeft);
+    const hadGesture = Boolean(drag || activeMotion?.kind === 'gesture');
+    drag = null;
+    invalidateMotion();
+    if (paginated()) {
+      viewport.scrollLeft = (page - 1) * pageWidth();
+      postPagePreview(page);
+      if (hadGesture) post({ type: 'pageSettled', page });
+      flushDeferredMeasure();
+    }
+  }
+
   document.addEventListener('touchstart', (event) => {
     if (!paginated() || event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) {
-      drag = null;
+      if (drag) cancelGestureToOrigin();
+      else if (activeMotion?.kind === 'gesture') cancelGestureToOrigin();
       return;
     }
-    cancelAnimationFrame(snapFrame);
+    if (drag) cancelGestureToOrigin();
+    suppressedClick = null;
+    // Finish an interrupted turn at its intended destination before using it
+    // as the next gesture's origin. This also prevents a touch from discarding
+    // a native fade command halfway through its timer.
+    const startPage = activeMotion?.target ?? settlingPage ?? pageAtLeft(viewport.scrollLeft);
+    const originPage = activeMotion?.originPage ?? settlingOriginPage ?? startPage;
+    if (activeMotion) invalidateMotion(true);
     drag = {
       x: event.touches[0].clientX,
       y: event.touches[0].clientY,
       start: viewport.scrollLeft,
+      startPage,
+      originPage,
       moved: 0,
-      // Seed the velocity sample with the touch origin, not with 0.
+      lastPrimary: root.dataset.pageDirection === 'vertical' ? event.touches[0].clientY : event.touches[0].clientX,
       lastX: event.touches[0].clientX,
+      lastY: event.touches[0].clientY,
       lastAt: performance.now(),
       velocity: 0,
     };
   }, { passive: true });
 
   document.addEventListener('touchmove', (event) => {
-    if (!drag || event.touches.length !== 1) return;
+    if (!drag) return;
+    if (event.touches.length !== 1) { cancelGestureToOrigin(); return; }
     const touch = event.touches[0];
     const dx = touch.clientX - drag.x;
     const dy = touch.clientY - drag.y;
-    if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 12) { drag = null; return; }
-    drag.moved = dx;
+    const vertical = root.dataset.pageDirection === 'vertical';
+    const primary = vertical ? dy : dx;
+    const cross = vertical ? dx : dy;
+    if (Math.abs(cross) > Math.abs(primary) && Math.abs(cross) > 12) {
+      cancelGestureToOrigin();
+      return;
+    }
+    drag.moved = primary;
+    const primaryPosition = vertical ? touch.clientY : touch.clientX;
     const now = performance.now();
-    drag.velocity = (touch.clientX - drag.lastX) / Math.max(1, now - drag.lastAt);
+    drag.velocity = (primaryPosition - drag.lastPrimary) / Math.max(1, now - drag.lastAt);
+    drag.lastPrimary = primaryPosition;
     drag.lastX = touch.clientX;
+    drag.lastY = touch.clientY;
     drag.lastAt = now;
-    viewport.scrollLeft = drag.start - dx;
+    if (root.dataset.pageTransition === 'slide') {
+      viewport.scrollLeft = drag.start - primary;
+      postPagePreview(pageAtLeft(viewport.scrollLeft));
+    }
     if (event.cancelable) event.preventDefault();
   }, { passive: false });
 
-  function endDrag(cancelled) {
+  let suppressedClick = null;
+  function endDrag(cancelled, releaseTouch) {
     const gesture = drag;
     drag = null;
     if (!gesture) return;
@@ -501,11 +865,21 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const distance = cancelled ? 0 : -gesture.moved;
     // Finger velocity becomes a scroll delta, capped so one fast flick cannot
     // skip more than a page.
-    const momentum = clamp(-(gesture.velocity || 0) * width * 0.35, -width * 0.6, width * 0.6);
+    const momentum = cancelled ? 0 : clamp(-(gesture.velocity || 0) * width * 0.35, -width * 0.6, width * 0.6);
     const travel = distance + momentum;
-    const from = pageAtLeft(gesture.start);
-    if (Math.abs(travel) < width * 0.2 && Math.abs(gesture.moved) < width * 0.25) {
-      settleTo((from - 1) * width, () => postLocation());
+    const from = gesture.startPage;
+    if (Math.abs(gesture.moved) >= ${config.pagination.swipeThreshold}) {
+      suppressedClick = {
+        x: releaseTouch?.clientX ?? gesture.lastX,
+        y: releaseTouch?.clientY ?? gesture.lastY,
+        expires: performance.now() + 450,
+      };
+    }
+    if (cancelled || (Math.abs(travel) < width * 0.2 && Math.abs(gesture.moved) < width * 0.25)) {
+      settleTo(from, () => {
+        post({ type: 'pageSettled', page: from });
+        postLocation();
+      }, 0, from);
       return;
     }
     // travel is a scroll delta: positive means the strip moved forward.
@@ -513,25 +887,37 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const target = forward ? from + 1 : from - 1;
     if (target < 1 || target > (pageChapter.length || 1)) {
       // Beyond the book: show the edge page and stop there.
-      settleTo((clamp(target, 1, pageChapter.length || 1) - 1) * width, () => postLocation());
+      const edgePage = clamp(target, 1, pageChapter.length || 1);
+      settleTo(edgePage, () => post({ type: 'pageSettled', page: edgePage }), forward ? 1 : -1, from);
       return;
     }
-    settleTo((target - 1) * width, () => {
-      post({ type: 'turnIntent', direction: forward ? 1 : -1 });
+    settleTo(target, () => {
+      post({ type: 'pageSettled', page: target });
       postLocation();
-    });
+    }, forward ? 1 : -1, from);
   }
 
-  document.addEventListener('touchend', () => endDrag(false));
-  document.addEventListener('touchcancel', () => endDrag(true));
+  document.addEventListener('touchend', (event) => endDrag(false, event.changedTouches?.[0]));
+  document.addEventListener('touchcancel', (event) => endDrag(true, event.changedTouches?.[0]));
 
   // Report document events without interpreting them as navigation.
   document.addEventListener('click', (event) => {
+    if (suppressedClick) {
+      const suppression = suppressedClick;
+      suppressedClick = null;
+      const closeToRelease = Math.abs(event.clientX - suppression.x) < 36
+        && Math.abs(event.clientY - suppression.y) < 36;
+      if (performance.now() <= suppression.expires && closeToRelease) {
+        event.preventDefault();
+        event.stopImmediatePropagation?.();
+        return;
+      }
+    }
     const link = event.target.closest?.('a');
     if (link) {
       event.preventDefault();
       const href = link.getAttribute('href') || '';
-      if (href && !href.startsWith('javascript:')) post({ type: 'link', href });
+      if (href && !href.startsWith('javascript:')) post({ type: 'link', href, chapter: chapterOf(link) });
     } else if (window.getSelection()?.isCollapsed !== false) {
       post({ type: 'tap', x: event.clientX / innerWidth, y: event.clientY / innerHeight });
     }
@@ -566,8 +952,8 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       }
     },
     resolveAnchor,
-    resolveOffset(target) {
-      return resolveOffset(Math.max(0, Number(target) || 0));
+    resolveOffset(target, chapter) {
+      return resolveOffset(Math.max(0, Number(target) || 0), chapter);
     },
     showScroll(top) {
       scrolling().scrollTop = Math.max(0, Number(top) || 0);

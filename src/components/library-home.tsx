@@ -19,7 +19,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import type { BookCover as CoverData } from '@/reader/cover';
-import { pageThemes } from '@/theme/colors';
+import { pageThemes, uiThemes } from '@/theme/colors';
 import config from '@/theme/config.json';
 
 /** A library entry ready to display; the caller owns loading and persistence. */
@@ -126,9 +126,9 @@ export function LibraryHome({
                 <IconButton icon={Plus} label="Add book" onPress={onAddBook} color={palette.ink} disabled={deleteMode || deleting}
                   pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
               </View>
-              <View style={[styles.addButton, { backgroundColor: deleteMode ? palette.ink : palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
+              <View style={[styles.addButton, { backgroundColor: palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
                 <IconButton icon={Trash2} label={deleteMode ? `Delete ${selectedBooks.size} selected books` : 'Select books to delete'}
-                  onPress={toggleDeleteMode} color={deleteMode ? palette.toolbarFill : palette.ink} disabled={deleting}
+                  onPress={toggleDeleteMode} color={deleteMode ? uiThemes[appTheme === 'dark' ? 'dark' : 'light'].destructive : palette.ink} disabled={deleting}
                   pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
               </View>
             </View>

@@ -18,8 +18,27 @@ export interface ContentsEntry {
   label: string;
   /** spine index of the target document */
   index: number;
+  /** Fragment identifier within the target document, without `#`. */
+  fragment?: string;
   /** nesting for display; 0 is top level */
   depth: number;
+}
+
+export type ChapterNavigationTarget =
+  | { type: 'anchor'; chapterIndex: number; fragment: string }
+  | { type: 'offset'; chapterIndex: number }
+  | { type: 'page'; page: number };
+
+/** Choose a whole-book navigation target for a chapter or TOC entry. */
+export function chapterNavigationTarget(
+  chapterIndex: number,
+  fragment: string | undefined,
+  readingMode: 'continuous' | 'paginated',
+  firstPage: number | null,
+): ChapterNavigationTarget {
+  if (fragment) return { type: 'anchor', chapterIndex, fragment };
+  if (readingMode === 'continuous' || firstPage === null) return { type: 'offset', chapterIndex };
+  return { type: 'page', page: firstPage };
 }
 
 /** Readable spine documents, in reading order. */
@@ -47,7 +66,14 @@ export function contentsEntries(meta: BookMeta, chapters: ChapterRef[]): Content
   const entries: ContentsEntry[] = [];
   walkToc(meta.toc, 0, (node, depth) => {
     const index = byPath.get(node.path);
-    if (index !== undefined) entries.push({ label: node.label, index, depth });
+    if (index !== undefined) {
+      entries.push({
+        label: node.label,
+        index,
+        ...(node.fragment ? { fragment: decodeFragment(node.fragment) } : {}),
+        depth,
+      });
+    }
   });
   return entries;
 }
@@ -60,6 +86,16 @@ function walkToc(
   for (const node of nodes) {
     visit(node, depth);
     if (node.children.length) walkToc(node.children, depth + 1, visit);
+  }
+}
+
+function decodeFragment(fragment: string): string {
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    // Keep malformed source identifiers intact; the reader can still attempt
+    // an exact lookup rather than dropping the TOC destination.
+    return fragment;
   }
 }
 

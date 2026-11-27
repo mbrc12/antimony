@@ -29,11 +29,10 @@ import { useSampleBook } from '@/reader/use-sample-book';
 import { loadReadingPosition, saveReadingPosition } from '@/library';
 import { calculateBookProgress, normalizeReadingPosition, type ReadingPosition } from '@/library/reading-progress';
 import { aiBookId, setActivePageTheme, setAiBook, setPendingContext, setReadingProgressMark, takePendingJump } from '@/ai/session';
-import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
+import { chapterNavigationTarget, contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
 import type { WholeBook } from '@/reader/book-html';
 import { chapterImageBatch, imageWindow, type ImageBatchEntry } from '@/reader/image-batch';
-import { jumpForChapter, type ChapterOffsetJump } from '@/reader/chapter-jump';
 import { pageTarget } from '@/reader/page-map';
 import { resolvePath } from '@/epub/parse';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
@@ -133,6 +132,9 @@ function LoadingScreen({
   const coverWidth = Math.round(width * (parseFloat(controls.loadingCoverWidth) / 100));
   const barWidth = Math.round(width * (parseFloat(controls.loadingBarWidth) / 100));
   const percent = Math.max(0, Math.min(1, progress));
+  const barFillStyle = useAnimatedStyle(() => ({
+    width: withTiming(barWidth * percent, { duration: 180 }),
+  }), [barWidth, percent]);
 
   return (
     <View style={styles.loading}>
@@ -148,7 +150,7 @@ function LoadingScreen({
         accessibilityValue={{ min: 0, max: 100, now: Math.round(percent * 100) }}
         style={[styles.barTrack, { width: barWidth, backgroundColor: pageTheme.toolbarFill }]}
       >
-        <View style={[styles.barFill, { width: `${percent * 100}%`, backgroundColor: pageTheme.ink }]} />
+        <Animated.View style={[styles.barFill, { backgroundColor: pageTheme.ink }, barFillStyle]} />
       </View>
     </View>
   );
@@ -181,9 +183,13 @@ function ReaderScreen({
   const paging = useReader((state) => state.paging);
   const sessionChapter = useReader((state) => state.chapterIndex);
   const pageMap = useReader((state) => state.pageMap);
-  // With the whole book in one strip, the chapter follows the current page.
-  const chapterIndex = pageMap.pages > 0 ? pageTarget(pageMap, paging.page).chapter : sessionChapter;
   const preferences = useReader((state) => state.preferences);
+  const [continuousChapterIndex, setContinuousChapterIndex] = useState<number | null>(null);
+  // Paginated mode follows the selected page. In continuous mode the runtime
+  // reports the section under the viewport, independent of the page cursor.
+  const chapterIndex = preferences.readingMode === 'continuous'
+    ? continuousChapterIndex ?? sessionChapter
+    : pageMap.pages > 0 ? pageTarget(pageMap, paging.page).chapter : sessionChapter;
   const pageRevision = useReader((state) => state.pageRevision);
   const turnKey = useReader((state) => state.turnKey);
   const turnDirection = useReader((state) => state.turnDirection);
@@ -191,6 +197,7 @@ function ReaderScreen({
   const scrollCommand = useReader((state) => state.scrollCommand);
   const resolveRevision = useReader((state) => state.resolveRevision);
   const anchor = useReader((state) => state.anchor);
+  const anchorChapter = useReader((state) => state.anchorChapter);
   const anchorJump = useReader((state) => state.anchorJump);
   const offsetJump = useReader((state) => state.offsetJump);
   const chromeVisible = useReader((state) => state.chromeVisible);
@@ -213,7 +220,12 @@ function ReaderScreen({
   const setAiSelection = useReader((state) => state.setAiSelection);
   const clearTargets = useReader((state) => state.clearTargets);
   const begin = useReader((state) => state.begin);
-  const locationRef = useRef({ charOffset: 0, fraction: 0 });
+  const locationRef = useRef({
+    chapterIndex: savedPosition?.chapterIndex ?? sessionChapter,
+    charOffset: savedPosition?.charOffset ?? 0,
+    fraction: 0,
+  });
+  const selectionChapterRef = useRef<number | null>(null);
   const webViewFrame = useRef({ x: 0, y: 0 });
   const scrollMetrics = useRef({ top: 0, limit: 0 });
   const swipeStartEdges = useRef({ atTop: false, atEnd: false });
@@ -268,9 +280,16 @@ function ReaderScreen({
   // the reader never waits for images and memory stays bounded.
   const [images, setImages] = useState<ImageBatchEntry[]>([]);
   const loadedImageChapters = useRef<Set<number>>(new Set());
+  const pendingImageChapter = paging.entryTarget === 'anchor'
+    ? anchorChapter
+    : paging.entryTarget === 'offset' ? offsetJump?.chapterIndex : undefined;
+  const imageChapter = preferences.readingMode === 'continuous'
+    ? pendingImageChapter ?? chapterIndex
+    : chapterIndex;
   useEffect(() => {
-    if (preferences.readingMode !== 'paginated') return;
-    const window = imageWindow(chapterIndex, 1);
+    // Continuous mode follows the runtime-reported chapter, or the active
+    // target while a chapter-scoped anchor/offset jump is being resolved.
+    const window = imageWindow(imageChapter, 1);
     const missing = window.filter((chapter) => !loadedImageChapters.current.has(chapter));
     if (missing.length === 0) return;
     const timer = setTimeout(() => {
@@ -281,25 +300,46 @@ function ReaderScreen({
       if (batch.length) setImages((previous) => [...previous.slice(-24), ...batch]);
     }, 120);
     return () => clearTimeout(timer);
-  }, [book.imageChapters, chapterIndex, meta, preferences.readingMode, readImage]);
+  }, [book.imageChapters, imageChapter, meta, preferences.readingMode, readImage]);
 
-  /** Jump to a chapter's first page; the strip keeps the reader in place. */
+  /** Navigate to a chapter or its exact TOC fragment in the whole-book strip. */
+  const navigateToAnchor = (fragment: string, targetChapterIndex: number): void => {
+    gotoAnchor(
+      fragment,
+      targetChapterIndex !== locationRef.current.chapterIndex,
+      targetChapterIndex,
+    );
+  };
+
+  const navigateToChapter = (targetChapterIndex: number, fragment?: string): void => {
+    const target = chapterNavigationTarget(
+      targetChapterIndex,
+      fragment,
+      preferences.readingMode,
+      pageOfChapter(targetChapterIndex),
+    );
+    if (target.type === 'anchor') {
+      // Resolve by both fragment and spine chapter; EPUBs can repeat IDs.
+      navigateToAnchor(target.fragment, target.chapterIndex);
+    } else if (target.type === 'offset') {
+      // Continuous mode must scroll the strip; changing only the page number
+      // leaves the WebView at its previous chapter.
+      gotoOffset(target.chapterIndex, 0);
+    } else {
+      goToPage(target.page);
+    }
+  };
+
   const openChapter = (entry: ContentsEntry): void => {
     contentsRef.current?.dismiss();
-    const page = pageOfChapter(entry.index);
-    if (page === null) {
-      // The map is not ready yet: resolve the chapter start after measuring.
-      gotoOffset(entry.index, 0);
-      return;
-    }
-    goToPage(page);
+    navigateToChapter(entry.index, entry.fragment);
   };
 
   /**
    * Links inside the book. External URLs leave the app; internal targets are
    * resolved against the current chapter, then routed or scrolled to.
    */
-  const followLink = (href: string): void => {
+  const followLink = (href: string, sourceChapter?: number): void => {
     if (/^(https?:|mailto:|tel:)/i.test(href)) {
       Linking.openURL(href).catch((error: unknown) => {
         showError({ title: 'Could not open the link', message: `Try again or open the link in another app.\n\n${errorDetail(error)}` });
@@ -309,24 +349,21 @@ function ReaderScreen({
     const hash = href.indexOf('#');
     const pathPart = hash === -1 ? href : href.slice(0, hash);
     const fragment = hash === -1 ? '' : decodeURIComponent(href.slice(hash + 1));
+    const originatingChapterIndex = sourceChapter ?? (preferences.readingMode === 'continuous'
+      ? locationRef.current.chapterIndex
+      : chapterIndex);
     if (!pathPart && fragment) {
-      gotoAnchor(fragment, false);
+      navigateToAnchor(fragment, originatingChapterIndex);
       return;
     }
-    const current = meta.spine[chapterIndex];
+    const current = meta.spine[originatingChapterIndex];
     const base = current && current.path.includes('/')
       ? current.path.slice(0, current.path.lastIndexOf('/'))
       : '';
     const targetPath = pathPart ? resolvePath(base, pathPart) : current?.path;
     const chapter = chapters.find((candidate) => candidate.path === targetPath);
     if (!chapter) return;
-    if (fragment) {
-      gotoAnchor(fragment, chapter.index !== chapterIndex);
-      return;
-    }
-    const page = pageOfChapter(chapter.index);
-    if (page === null) gotoOffset(chapter.index, 0);
-    else goToPage(page);
+    navigateToChapter(chapter.index, fragment || undefined);
   };
 
   const onMessage = (message: ReaderHtmlMessage): void => {
@@ -336,9 +373,15 @@ function ReaderScreen({
     }
     if (message.type === 'fontReady') {
       fontReadyNow();
-      if (preferences.readingMode === 'continuous' && paging.entryTarget !== 'offset' && paging.entryTarget !== 'anchor') {
-        setScrollCommand(paging.entryTarget === 'end' ? scrollMetrics.current.limit
-          : paging.entryTarget === 'start' ? 0 : scrollMetrics.current.top);
+      if (preferences.readingMode === 'continuous' && paging.entryTarget === 'start') {
+        // Resolve chapter zero-offset through the bridge. This is important
+        // when the requested chapter starts with images and has no text node.
+        gotoOffset(useReader.getState().chapterIndex, 0);
+      } else if (preferences.readingMode === 'continuous'
+        && paging.entryTarget !== 'offset' && paging.entryTarget !== 'anchor') {
+        setScrollCommand(paging.entryTarget === 'end'
+          ? scrollMetrics.current.limit
+          : scrollMetrics.current.top);
       }
       return;
     }
@@ -347,13 +390,19 @@ function ReaderScreen({
       return;
     }
     if (message.type === 'location') {
-      chapterSettled.current = chapterIndex;
+      chapterSettled.current = message.chapter;
+      if (preferences.readingMode === 'continuous') setContinuousChapterIndex(message.chapter);
     }
     if (message.type === 'anchorPage') {
       if (paging.entryTarget === 'anchor') pagingAction({ type: 'resolvedPage', page: message.page });
       return;
     }
     if (message.type === 'progress') setProgress(message.progress);
+    if (message.type === 'pagePreview') {
+      // Preview the visible/target page without changing native-owned paging.
+      setProgress({ mode: 'paginated', page: message.page, pages: message.pages });
+      return;
+    }
     if (message.type === 'scrollMetrics') {
       scrollMetrics.current = { top: message.top, limit: message.limit };
       if (paging.entryTarget === 'end' && Math.abs(message.limit - message.top) > 1) {
@@ -367,17 +416,20 @@ function ReaderScreen({
     if (message.type === 'offsetScroll' || message.type === 'anchorScroll') {
       const expected = message.type === 'offsetScroll' ? 'offset' : 'anchor';
       if (paging.entryTarget === expected) {
+        const targetChapter = expected === 'offset' ? offsetJump?.chapterIndex : anchorChapter;
+        if (preferences.readingMode === 'continuous' && targetChapter !== undefined) {
+          setContinuousChapterIndex(targetChapter);
+        }
         pagingAction({ type: 'resolved' });
         setScrollCommand(message.top);
       }
     }
-    if (message.type === 'turnIntent') {
-      // The document already moved the page; record it without animating again.
+    if (message.type === 'pageSettled') {
+      // The document reports the absolute result because multiple gestures can
+      // interrupt one another before native state has rendered an update.
       if (preferences.readingMode !== 'paginated') return;
-      if (paging.pages !== null && paging.page + message.direction >= 1
-        && paging.page + message.direction <= paging.pages) {
-        turnPageInStore(message.direction, false);
-      }
+      pagingAction({ type: 'interaction' });
+      pagingAction({ type: 'resolvedPage', page: message.page });
       return;
     }
     if (message.type === 'tap') {
@@ -391,18 +443,25 @@ function ReaderScreen({
       // A tap that changes nothing must not cancel "enter at the end".
       setChromeVisible(!chromeVisible);
     }
-    if (message.type === 'link') followLink(message.href);
+    if (message.type === 'link') followLink(message.href, message.chapter);
     if (message.type === 'selection') {
+      const hasSelection = Boolean(message.text && message.rect);
+      selectionChapterRef.current = hasSelection ? (message.chapter ?? chapterIndex) : null;
       setAiSelection(
-        message.text && message.rect
+        hasSelection && message.rect
           ? { text: message.text, charStart: message.charStart, charEnd: message.charEnd, rect: message.rect }
           : null,
       );
     }
     if (message.type === 'location') {
-      locationRef.current = { charOffset: message.charOffset, fraction: message.fraction };
+      const locationChapter = message.chapter;
+      locationRef.current = {
+        chapterIndex: locationChapter,
+        charOffset: message.charOffset,
+        fraction: message.fraction,
+      };
       const lengths = useReader.getState().chapterLengths;
-      const position = normalizeReadingPosition({ chapterIndex, charOffset: message.charOffset }, meta.spine.length, lengths[chapterIndex] || undefined);
+      const position = normalizeReadingPosition({ chapterIndex: locationChapter, charOffset: message.charOffset }, meta.spine.length, lengths[locationChapter] || undefined);
       if (bookId && position) {
         void saveReadingPosition(bookId, position, calculateBookProgress(position, lengths))
           .then(() => { saveErrorShown.current = false; })
@@ -415,8 +474,8 @@ function ReaderScreen({
       }
       // Spoiler-free mode follows the current visible edge.
       setReadingProgressMark({
-        chapterIndex,
-        chapterLimit: chapterIndex,
+        chapterIndex: locationChapter,
+        chapterLimit: locationChapter,
         // The spoiler edge is the last character the reader can see.
         charOffset: message.visibleEnd ?? message.charOffset,
       });
@@ -497,15 +556,17 @@ function ReaderScreen({
               documentKey="book"
               page={preferences.readingMode === 'paginated' && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
               pageRevision={pageRevision}
-              pageAnimKey={preferences.pageTransition === 'instant' ? -1 : turnKey}
+              pageAnimKey={turnKey}
               turnDirection={turnDirection}
               scrollCommand={fontReady && paging.targetResolved ? scrollCommand : undefined}
               resolveRevision={resolveRevision}
               language={meta.languages[0]}
-                      anchor={anchor}
+              anchor={anchor}
+              anchorChapter={anchorChapter}
               anchorJump={anchorJump}
-              charOffset={jumpForChapter(offsetJump, chapterIndex)?.offset}
-              offsetJump={jumpForChapter(offsetJump, chapterIndex)?.bump}
+              charOffset={offsetJump?.offset}
+              offsetChapter={offsetJump?.chapterIndex}
+              offsetJump={offsetJump?.bump}
               preferences={preferences}
               onMessage={onMessage}
             />
@@ -521,7 +582,7 @@ function ReaderScreen({
             setAiSelection(null);
             setPendingContext({
               source: 'selection',
-              chapterIndex,
+              chapterIndex: selectionChapterRef.current ?? chapterIndex,
               charStart: aiSelection.charStart,
               charEnd: aiSelection.charEnd,
               text: aiSelection.text,
@@ -560,7 +621,7 @@ function ReaderScreen({
           setAiSelection(null);
           setPendingContext({
             source: 'viewport',
-            chapterIndex,
+            chapterIndex: locationRef.current.chapterIndex,
             charOffset: locationRef.current.charOffset,
             fraction: locationRef.current.fraction,
           });
@@ -575,7 +636,7 @@ function ReaderScreen({
           const changesFlow = patch.readingMode && patch.readingMode !== preferences.readingMode;
           setPreferences(patch);
           if (changesFlow) {
-            gotoOffset(chapterIndex, locationRef.current.charOffset);
+            gotoOffset(locationRef.current.chapterIndex, locationRef.current.charOffset);
             setScrollCommand(0);
           }
         }}

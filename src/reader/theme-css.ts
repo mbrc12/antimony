@@ -110,6 +110,10 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     padding-left: var(--page-pad-x);
     padding-right: var(--page-pad-x);
   }
+  /* Every chapter starts a fresh page. */
+  html[data-reading-mode="paginated"] #reader-content > [data-chapter] ~ [data-chapter] {
+    break-before: column;
+  }
 
   html[data-reading-mode="paginated"] #reader-scroll {
     touch-action: none;

@@ -15,7 +15,7 @@ import type { ReaderPreferences } from '@/reader/preferences';
 import { defaultReaderPreferences } from '@/reader/preferences';
 import { initialPagingState, reducePagingState, type PagingAction } from '@/reader/paging-state';
 import type { ChapterOffsetJump } from '@/reader/chapter-jump';
-import { pageOfChapter as pageOfChapterAction, pageOfOffset, pageTarget, EMPTY_PAGE_MAP, type PageMap } from '@/reader/page-map';
+import { pageOfChapter as pageOfChapterAction, pageOfOffset, pageOffsetOccurrence, pageTarget, EMPTY_PAGE_MAP, type PageMap } from '@/reader/page-map';
 
 export interface AiSelection {
   text: string;
@@ -51,6 +51,8 @@ interface ReaderState {
 
   // ── targets ──
   anchor?: string;
+  /** Chapter scope passed to the whole-book runtime's anchor resolver. */
+  anchorChapter?: number;
   anchorJump: number;
   offsetJump: ChapterOffsetJump | null;
   /** Text offset the reader asked for, resolved to a page from the page map. */
@@ -80,7 +82,8 @@ interface ReaderState {
   enterChapter: (chapterIndex: number, target: 'start' | 'end' | 'offset' | 'anchor') => void;
   openStart: (chapterIndex: number) => void;
   gotoOffset: (chapterIndex: number, offset: number) => void;
-  gotoAnchor: (anchor: string, newChapter: boolean) => void;
+  /** Set an anchor target scoped to its owning chapter. */
+  gotoAnchor: (anchor: string, newChapter: boolean, chapterIndex: number) => void;
   setScrollCommand: (top: number) => void;
   requestResolve: () => void;
   setAnchorJump: (value: number) => void;
@@ -139,6 +142,7 @@ export const useReader = create<ReaderState>((set, get) => ({
       fontReady: false,
       scrollCommand: undefined,
       anchor: undefined,
+      anchorChapter: undefined,
       anchorJump: 0,
       progress: null,
       chromeVisible: true,
@@ -153,7 +157,7 @@ export const useReader = create<ReaderState>((set, get) => ({
     if (patch.readingMode && patch.readingMode !== previous.readingMode) {
       // Keep the reader at the same text across a flow change.
       get().pagingAction({ type: 'target', target: 'offset' });
-      set({ anchor: undefined, scrollCommand: undefined, resolveRevision: bump(get().resolveRevision) });
+      set({ anchor: undefined, anchorChapter: undefined, scrollCommand: undefined, resolveRevision: bump(get().resolveRevision) });
     }
   },
 
@@ -168,6 +172,7 @@ export const useReader = create<ReaderState>((set, get) => ({
     const hold = before.entryTarget === 'start' || before.entryTarget === 'end'
       ? null
       : pageTarget(previous, before.page);
+    const holdOccurrence = hold ? pageOffsetOccurrence(previous, before.page) : 0;
 
     set({
       pageMap: map,
@@ -178,7 +183,10 @@ export const useReader = create<ReaderState>((set, get) => ({
     });
     get().pagingAction({ type: 'layout', pages: map.pages });
 
-    if (before.entryTarget === 'offset' && map.pages > 0) {
+    if (before.entryTarget === 'start' && map.pages > 0) {
+      const chapterPage = pageOfChapterAction(map, get().chapterIndex);
+      if (chapterPage !== null) get().pagingAction({ type: 'resolvedPage', page: chapterPage });
+    } else if (before.entryTarget === 'offset' && map.pages > 0) {
       get().pagingAction({
         type: 'resolvedPage',
         page: pageOfOffset(map, get().targetChapter ?? 0, get().targetOffset ?? 0),
@@ -186,7 +194,7 @@ export const useReader = create<ReaderState>((set, get) => ({
     } else if (before.entryTarget === 'anchor' && map.pages > 0) {
       // Resolved by the document; the answer arrives as `anchorPage`.
     } else if (hold && map.pages > 0) {
-      get().pagingAction({ type: 'resolvedPage', page: pageOfOffset(map, hold.chapter, hold.offset) });
+      get().pagingAction({ type: 'resolvedPage', page: pageOfOffset(map, hold.chapter, hold.offset, holdOccurrence) });
     }
 
     if (get().paging.page !== before.page) set({ pageRevision: bump(get().pageRevision) });
@@ -194,12 +202,16 @@ export const useReader = create<ReaderState>((set, get) => ({
   },
 
   goToPage(page, animate = true) {
+    // A direct page choice supersedes any entry target. Otherwise a later
+    // measurement would re-resolve the stale offset/anchor and move the page.
+    get().pagingAction({ type: 'interaction' });
     get().pagingAction({ type: 'resolvedPage', page });
     set({
       turnKey: animate ? bump(get().turnKey) : get().turnKey,
       turnDirection: 1,
       offsetJump: null,
       anchor: undefined,
+      anchorChapter: undefined,
     });
   },
 
@@ -223,6 +235,7 @@ export const useReader = create<ReaderState>((set, get) => ({
       turnDirection: direction,
       offsetJump: null,
       anchor: undefined,
+      anchorChapter: undefined,
     });
   },
 
@@ -235,17 +248,16 @@ export const useReader = create<ReaderState>((set, get) => ({
   },
 
   enterChapter(chapterIndex, target) {
+    // The page map describes the whole book, not just the active chapter.
+    // Keep it across chapter navigation so known targets need no remeasurement.
+    const map = get().pageMap;
     set({
       chapterIndex,
-      pageMap: EMPTY_PAGE_MAP,
-      pageChapters: [],
-      pageOffsets: [],
-      chapterFirstPage: [],
-      chapterLengths: [],
-      targetOffset: target === 'offset' ? get().offsetJump?.offset : undefined,
-      targetChapter: target === 'offset' ? get().offsetJump?.chapterIndex : undefined,
+      targetOffset: target === 'offset' ? get().targetOffset : undefined,
+      targetChapter: target === 'offset' ? chapterIndex : undefined,
       paging: reducePagingState(initialPagingState, { type: 'chapterEntry', target }),
       anchor: undefined,
+      anchorChapter: undefined,
       anchorJump: 0,
       offsetJump: null,
       progress: null,
@@ -253,17 +265,24 @@ export const useReader = create<ReaderState>((set, get) => ({
       scrollCommand: undefined,
       resolveRevision: 0,
     });
+    if (map.pages > 0) get().pagingAction({ type: 'layout', pages: map.pages });
+    if (target === 'offset' && map.pages > 0) {
+      const page = pageOfOffset(map, chapterIndex, get().targetOffset ?? 0);
+      get().pagingAction({ type: 'resolvedPage', page });
+    } else if (target === 'start' && map.pages > 0) {
+      const page = pageOfChapterAction(map, chapterIndex);
+      if (page !== null) get().pagingAction({ type: 'resolvedPage', page });
+    }
   },
 
   openStart(chapterIndex) {
-    const same = chapterIndex === get().chapterIndex;
-    if (same) {
-      get().pagingAction({ type: 'target', target: 'start' });
-      get().pagingAction({ type: 'resolvedPage', page: 1 });
+    const page = pageOfChapterAction(get().pageMap, chapterIndex);
+    if (page !== null) {
+      set({ chapterIndex });
+      get().goToPage(page);
       set({
-        pageRevision: bump(get().pageRevision),
-        scrollCommand: { top: 0, revision: (get().scrollCommand?.revision ?? 0) + 1 },
         anchor: undefined,
+        anchorChapter: undefined,
         anchorJump: 0,
         offsetJump: null,
       });
@@ -274,21 +293,32 @@ export const useReader = create<ReaderState>((set, get) => ({
 
   gotoOffset(chapterIndex, offset) {
     const same = chapterIndex === get().chapterIndex;
+    const current = get().offsetJump;
     set({ targetOffset: offset, targetChapter: chapterIndex });
     if (!same) get().enterChapter(chapterIndex, 'offset');
     else get().pagingAction({ type: 'target', target: 'offset' });
-    const current = get().offsetJump;
     set({
       anchor: undefined,
+      anchorChapter: undefined,
       anchorJump: 0,
       offsetJump: { chapterIndex, offset, bump: (current?.bump ?? 0) + 1 },
     });
+    // Resolve from the whole-book map immediately when available. The WebView
+    // still performs the precise text/scroll jump, but page state need not wait
+    // for another layout event.
+    const map = get().pageMap;
+    if (map.pages > 0 && pageOfChapterAction(map, chapterIndex) !== null) {
+      get().pagingAction({ type: 'resolvedPage', page: pageOfOffset(map, chapterIndex, offset) });
+    }
   },
 
-  gotoAnchor(anchor, newChapter) {
-    get().pagingAction({ type: newChapter ? 'chapterEntry' : 'target', target: 'anchor' });
+  gotoAnchor(anchor, _newChapter, chapterIndex) {
+    // The whole-book document remains measured across chapter anchors. Mark an
+    // anchor target without resetting the measured page count.
+    get().pagingAction({ type: 'target', target: 'anchor' });
     set({
       anchor,
+      anchorChapter: chapterIndex,
       anchorJump: bump(get().anchorJump),
       offsetJump: null,
       resolveRevision: bump(get().resolveRevision),
@@ -321,6 +351,6 @@ export const useReader = create<ReaderState>((set, get) => ({
 
   clearTargets() {
     get().pagingAction({ type: 'interaction' });
-    set({ offsetJump: null, anchor: undefined });
+    set({ offsetJump: null, anchor: undefined, anchorChapter: undefined });
   },
 }));
