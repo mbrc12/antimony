@@ -27,7 +27,7 @@ import config from '@/theme/config.json';
 
 const controls = config.readerControls;
 const THEME_IDS = Object.keys(pageThemes) as PageThemeName[];
-const { minFontSize, maxFontSize, lineHeightSteps, marginSteps } = config.reader;
+const { minFontSize, maxFontSize, lineHeightSteps, marginSteps, pageVerticalMarginSteps } = config.reader;
 
 type SettingsProps = {
   value: ReaderPreferences;
@@ -141,6 +141,16 @@ function SettingsControls({ value, onChange }: SettingsProps) {
         onChange={(margin) => onChange({ margin })}
         colors={sliderColors}
       />
+      {value.readingMode === 'paginated' && (
+        <SteppedSlider
+          label="Top and bottom margins"
+          value={value.pageVerticalMargin}
+          steps={pageVerticalMarginSteps}
+          format={(n) => `${n} px`}
+          onChange={(pageVerticalMargin) => onChange({ pageVerticalMargin })}
+          colors={sliderColors}
+        />
+      )}
       <ToggleRow label="Indent paragraphs" value={value.indentParagraphs} theme={theme}
         onChange={(indentParagraphs) => onChange({ indentParagraphs })} />
       <ToggleRow label="Justify text" value={value.justify} theme={theme}

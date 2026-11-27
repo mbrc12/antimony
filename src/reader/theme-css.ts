@@ -26,11 +26,12 @@ export function pageThemeVars(t: PageTheme): Record<string, string> {
 export type TextLayout = Omit<ReaderPreferences, 'theme' | 'font' | 'tintImages' | keyof ReadingFlow>;
 
 export function textLayoutVars(layout: TextLayout) {
-  const { fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = layout;
+  const { fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate } = layout;
   return {
     '--font-px': `${fontSize}px`,
     '--line-height': String(lineHeight),
     '--page-pad-x': `${margin}px`,
+    '--page-pad-y': `${pageVerticalMargin}px`,
     '--paragraph-indent': indentParagraphs ? `${config.reader.paragraphIndentEm}em` : '0',
     '--paragraph-gap': indentParagraphs ? '0' : `${config.reader.paragraphGapEm}em`,
     '--text-align': justify ? 'justify' : 'start',
@@ -77,6 +78,9 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   body {
     box-sizing: border-box;
     padding-block: ${config.reader.pagePaddingTop}px ${config.reader.pagePaddingBottom}px;
+  }
+  html[data-reading-mode="paginated"] body {
+    padding-block: var(--page-pad-y);
   }
   #reader-scroll {
     height: 100%;
@@ -158,6 +162,9 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     object-fit: contain;
     break-inside: avoid;
     margin: 1em auto;
+  }
+  html[data-reading-mode="paginated"] #reader-content img {
+    max-height: calc(100vh - 2 * var(--page-pad-y) - 4em);
   }
   #reader-content figure { break-inside: avoid; }
   #reader-content figure img { margin-block: 0; }

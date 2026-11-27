@@ -47,7 +47,7 @@ export function ReaderHtml({
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
   const [documentVersion, setDocumentVersion] = useState(0);
-  const { theme, font, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate } = preferences;
+  const { theme, font, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate } = preferences;
   const { readingMode, pageDirection, pageTransition } = preferences;
   // The document is built with the CURRENT preferences so its first paint is
   // already correct, then revealed once the font is applied.
@@ -92,9 +92,9 @@ export function ReaderHtml({
 
   useEffect(() => {
     if (documentVersion) {
-      send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate }));
+      send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }));
     }
-  }, [documentVersion, fontSize, lineHeight, margin, indentParagraphs, justify, hyphenate]);
+  }, [documentVersion, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate]);
 
   useEffect(() => {
     if (!documentVersion) return;

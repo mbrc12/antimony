@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import config from '@/theme/config.json';
+import { pageThemes } from '@/theme/colors';
+import { readerCss, textLayoutVars, type TextLayout } from './theme-css';
+
+const layout: TextLayout = {
+  fontSize: config.reader.fontSize,
+  lineHeight: config.reader.lineHeight,
+  margin: config.reader.margin,
+  pageVerticalMargin: config.reader.pageVerticalMargin,
+  indentParagraphs: config.reader.indentParagraphs,
+  justify: config.reader.justify,
+  hyphenate: config.reader.hyphenate,
+};
+
+test('paginated vertical margin is a live CSS variable for both edges and images', () => {
+  assert.equal(textLayoutVars({ ...layout, pageVerticalMargin: 48 })['--page-pad-y'], '48px');
+  const theme = pageThemes['paper-light'];
+  const css = readerCss(theme, {
+    ...layout,
+    theme: 'paper-light',
+    font: 'lora',
+    tintImages: false,
+    readingMode: 'paginated',
+    pageDirection: 'horizontal',
+    pageTransition: 'instant',
+  });
+  assert.match(css, /html\[data-reading-mode="paginated"\] body\s*\{\s*padding-block: var\(--page-pad-y\)/);
+  assert.match(css, /max-height: calc\(100vh - 2 \* var\(--page-pad-y\) - 4em\)/);
+  assert.match(css, /html\[data-reading-mode="continuous"\] body\s*\{\s*padding-bottom: 0/);
+});

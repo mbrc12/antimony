@@ -14,6 +14,7 @@ export interface ReaderPreferences extends ReadingFlow {
   fontSize: number;
   lineHeight: number;
   margin: number;
+  pageVerticalMargin: number;
   indentParagraphs: boolean;
   justify: boolean;
   hyphenate: boolean;
@@ -31,6 +32,7 @@ export const defaultReaderPreferences: ReaderPreferences = {
   fontSize: defaults.fontSize,
   lineHeight: defaults.lineHeight,
   margin: defaults.margin,
+  pageVerticalMargin: defaults.pageVerticalMargin,
   indentParagraphs: defaults.indentParagraphs,
   justify: defaults.justify,
   hyphenate: defaults.hyphenate,

@@ -262,8 +262,11 @@ function ReaderScreen({
   return (
     <View className="flex-1" style={{ backgroundColor: pageTheme.background }}>
       <StatusBar style={pageTheme.dark ? 'light' : 'dark'} />
-      {/* The viewport keeps only the top safe area; it extends to the bottom. */}
-      <BlurTargetView ref={blurTargetRef} style={{ flex: 1, paddingTop: insets.top }}>
+      {/* Paginated content can extend into the top safe area by a configured offset. */}
+      <BlurTargetView ref={blurTargetRef} style={{
+        flex: 1,
+        paddingTop: Math.max(0, insets.top + (preferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0)),
+      }}>
         <ReaderHtml
           bodyHtml={chapter}
           language={meta.languages[0]}
