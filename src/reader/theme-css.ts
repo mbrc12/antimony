@@ -138,7 +138,7 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
 
   /* ── placeholder element styles — every value user-directed ── */
   #reader-content p:not(hgroup *, [epub\\:type~="z3998:poem"] *, [epub\\:type~="z3998:song"] *, [epub\\:type~="z3998:verse"] *) {
-    margin: 0 0 ${config.reader.paragraphGapEm}em;
+    margin-block: 0 ${config.reader.paragraphGapEm}em;
   }
   #reader-content p:not([epub\\:type]):not(hgroup *, header *, figure *, [epub\\:type~="z3998:poem"] *):not(hgroup + p, h1 + p, h2 + p, h3 + p, h4 + p, h5 + p, h6 + p, header + p, hr + p) {
     margin-block-end: var(--paragraph-gap);

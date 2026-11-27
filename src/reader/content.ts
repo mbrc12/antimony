@@ -106,17 +106,26 @@ export function inlineChapterImages(input: InlineImagesInput): string {
   if (!item) return text;
   const itemDir = dirOf(item.path);
   const encoded = new Map<string, string>();
-  return text.replace(
-    /(<img\b[^>]*\bsrc\s*=\s*["'])([^"']+)(["'])/gi,
-    (_m, open: string, src: string, close: string) => {
-      let dataUrl = encoded.get(src);
-      if (dataUrl === undefined) {
-        dataUrl = chapterImageDataUrl({ src, itemDir, meta, files, readImage });
-        encoded.set(src, dataUrl);
-      }
-      return `${open}${dataUrl}${close}`;
-    },
-  );
+  const inline = (src: string): string => {
+    let dataUrl = encoded.get(src);
+    if (dataUrl === undefined) {
+      dataUrl = chapterImageDataUrl({ src, itemDir, meta, files, readImage });
+      encoded.set(src, dataUrl);
+    }
+    return dataUrl;
+  };
+  return text.replace(/<img\b[^>]*>/gi, (tag) => tag
+    .replace(/(\s+src\s*=\s*["'])([^"']+)(["'])/i,
+      (_match, open: string, src: string, close: string) => `${open}${inline(src)}${close}`)
+    .replace(/(\s+srcset\s*=\s*["'])([^"']+)(["'])/i,
+      (_match, open: string, srcset: string, close: string) => {
+        // Data URLs can contain commas; leave an already embedded srcset alone.
+        if (/\bdata:/i.test(srcset)) return `${open}${srcset}${close}`;
+        const candidates = srcset.split(',').map((candidate) => candidate.replace(
+          /^(\s*)(\S+)/, (_part, whitespace: string, src: string) => `${whitespace}${inline(src)}`,
+        ));
+        return `${open}${candidates.join(',')}${close}`;
+      }));
 }
 
 /** Prepared text plus embedded images, for one-shot rendering and tests. */
