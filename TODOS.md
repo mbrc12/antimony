@@ -13,4 +13,4 @@
 14. [partial] External and cross-chapter links have routing. Same-chapter links call `setAnchor`, but the WebView runtime does not expose that method. Implement it and verify all link types on the phone.
 15. [done] Continuous-mode backward navigation no longer bounces into the next chapter. The fix was confirmed on the phone.
 16. [done] Paginated mode has a shared top and bottom margin slider and a configurable `contentTopYOffset`.
-17. The AI UI seems to start with sans and then switch to the right font.
+17. [done] The reading fonts load at the app root, so the AI page no longer starts in the system sans font.

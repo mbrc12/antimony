@@ -188,6 +188,20 @@ format, so no meta-instructions are needed per turn.
    transcripts are not persisted; replayed history is therefore compact and
    deterministic.
 
+### Parser constraints on Hermes
+
+The AI page parses model output at runtime in Hermes, which differs from Bun.
+Two rules follow from bugs that took a while to find:
+
+- **No named capture groups.** Hermes returned an incomplete `match.groups`, so
+  a matched Markdown link was consumed without producing a span and its text
+  disappeared. Use numbered groups and an `exec` loop.
+- **No custom components or fragments inside `<Text>`.** Render spans as direct
+  `<Text>` children from a plain function, and give the block `<Text>` explicit
+  text styles.
+
+Test parser changes in the app, not only with `bun test`.
+
 ### Position links back into the book
 
 Assistant text may contain Markdown links into the book:
