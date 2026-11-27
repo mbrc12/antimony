@@ -3,15 +3,21 @@
  * mounts the portal host overlays (dialogs, menus, tooltips) need.
  */
 import '../../global.css';
+import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { PortalHost } from '@rn-primitives/portal';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
+import { previewFontAssets } from '@/reader/fonts';
 import { applyUiColors } from '@/theme/apply';
 
 applyUiColors();
 
 export default function RootLayout() {
+  // Load the reading fonts once, at the root, so screens that use them never
+  // flash the system font on their first frame.
+  useFonts(previewFontAssets);
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <BottomSheetModalProvider>

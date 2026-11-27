@@ -25,20 +25,6 @@ export type Block =
   | { kind: 'list'; ordered: boolean; items: InlineSpan[][] }
   | { kind: 'rule' };
 
-// Position links arrive in several shapes: compact JSON, spaced JSON, unquoted
-// keys, smart quotes, and occasionally a missing brace or closing quote. Accept
-// all of them so a tappable link never depends on the model's punctuation.
-/** A key/value pair inside a citation: `"ch": 5`, `pos:1150`, `character: 12`. */
-const KEY_PAIR = String.raw`["“”']?(?:ch|chapter|pos|char|charoffset|offset|position)["“”']?\s*:\s*["“”']?\d+`;
-
-// Positions arrive as JSON-ish objects in any key order and with any of several
-// key names, sometimes wrapped in parentheses or backticks. Match 1-2 key/value
-// pairs and read the numbers afterwards, so order and naming never matter.
-const POSITION = String.raw`(?:\(\s*)?\{?\s*${KEY_PAIR}(?:\s*,\s*${KEY_PAIR})?\s*["“”']?\s*\}?\)?`;
-
-const CH_KEY = /["“”']?(?:ch|chapter)["“”']?\s*:\s*["“”']?(\d+)/i;
-const POS_KEY = /["“”']?(?:pos|charoffset|char|offset|position)["“”']?\s*:\s*["“”']?(\d+)/i;
-
 const TICK = '`';
 
 const INLINE_PATTERN = new RegExp(
@@ -49,21 +35,19 @@ const INLINE_PATTERN = new RegExp(
     String.raw`(?<italic>\*[^*\s][^*\n]*\*)`,
     String.raw`(?<link>\[[^\]\n]+\]\([^)\n]+\))`,
     String.raw`(?<citation>\[chapter[^\]\n]+\])`,
-    `(?<position>${POSITION})`,
   ].join('|'),
-  // Case-insensitive so key names like `charOffset` match too.
-  'gi',
+  'g',
 );
 
-/** A span that is nothing but a position link, or null. */
-function parsePositionLink(raw: string): { text: string; position: { chapter: number; pos: number } } | null {
-  const chapter = Number(CH_KEY.exec(raw)?.[1]);
-  const pos = Number(POS_KEY.exec(raw)?.[1]);
-  if (CH_KEY.exec(raw) === null || POS_KEY.exec(raw) === null) return null;
-  if (!Number.isFinite(chapter) || !Number.isFinite(pos)) return null;
-  // Keep the surrounding punctuation out of the link body; the view draws its
-  // own parentheses.
-  return { text: raw.trim().replace(/^\(/, '').replace(/\)$/, ''), position: { chapter, pos } };
+/** `#-<chapter>-<charOffset>` is a link into the book. */
+const POSITION_TARGET = /^#-(\d+)-(\d+)$/;
+
+function positionTarget(target: string): { chapter: number; pos: number } | null {
+  const match = POSITION_TARGET.exec(target.trim());
+  if (!match) return null;
+  const chapter = Number(match[1]);
+  const pos = Number(match[2]);
+  return Number.isFinite(chapter) && Number.isFinite(pos) ? { chapter, pos } : null;
 }
 
 /** A link always needs a visible label, even without an outline yet. */
@@ -81,29 +65,23 @@ export function parseInline(text: string): InlineSpan[] {
     if (match.index > cursor) spans.push({ text: text.slice(cursor, match.index) });
     cursor = match.index + raw.length;
     if (groups.code) {
-      const inner = raw.slice(1, -1);
-      // A model that wraps the citation in backticks still wants it tappable.
-      const position = parsePositionLink(inner);
-      if (position) spans.push(position);
-      else spans.push({ text: inner, code: true });
-    } else if (groups.boldA || groups.boldB) {
-      const position = parsePositionLink(raw.slice(2, -2));
-      if (position) spans.push(position);
-      else spans.push(...parseInline(raw.slice(2, -2)).map((span) => ({ ...span, bold: true })));
+      const inner = parseInline(raw.slice(1, -1));
+      // The model often backticks the whole link; keep it tappable and drop the
+      // code styling rather than showing raw markdown.
+      if (inner.length === 1 && inner[0].position) spans.push(inner[0]);
+      else spans.push({ text: raw.slice(1, -1), code: true });
+    }
+    else if (groups.boldA || groups.boldB) {
+      spans.push(...parseInline(raw.slice(2, -2)).map((span) => ({ ...span, bold: true })));
     } else if (groups.italic) {
-      const inner = raw.slice(1, -1);
-      const position = parsePositionLink(inner);
-      if (position) spans.push(position);
-      else spans.push(...parseInline(inner).map((span) => ({ ...span, italic: true })));
+      spans.push(...parseInline(raw.slice(1, -1)).map((span) => ({ ...span, italic: true })));
     } else if (groups.link) {
       const label = raw.slice(1, raw.indexOf(']'));
       const target = raw.slice(raw.indexOf('](') + 2, -1);
-      spans.push({ text: label, link: target });
+      const position = positionTarget(target);
+      if (position) spans.push({ text: label, position });
+      else spans.push({ text: label, link: target });
     } else if (groups.citation) spans.push({ text: raw, citation: true });
-    else if (groups.position) {
-      const position = parsePositionLink(raw);
-      spans.push(position ?? { text: raw });
-    }
   }
   if (cursor < text.length) spans.push({ text: text.slice(cursor) });
   return spans.filter((span) => span.text !== '');
@@ -113,6 +91,29 @@ const LIST_BULLET = /^[-*+]\s+/;
 const LIST_NUMBERED = /^\d+[.)]\s+/;
 const HEADING = /^(#{1,6})\s+/;
 const RULE = /^(---+|___+)$/;
+
+/**
+ * Plain text for the clipboard: markdown removed, position links turned into
+ * their chapter label so the copied answer reads the way it looks.
+ */
+export function toPlainText(text: string, resolveLabel?: (chapter: number) => string): string {
+  const render = (spans: InlineSpan[]) =>
+    spans
+      .map((span) => (span.position ? span.text || positionLabel(resolveLabel, span.position.chapter) : span.text))
+      .join('');
+  return parseMarkdown(text)
+    .map((block) => {
+      if (block.kind === 'rule') return '';
+      if (block.kind === 'code') return block.text;
+      if (block.kind === 'list') {
+        return block.items.map((item, index) => `${block.ordered ? `${index + 1}.` : '-'} ${render(item)}`).join('\n');
+      }
+      if (block.kind === 'heading') return render(block.spans);
+      return render(block.spans);
+    })
+    .filter((line) => line !== '')
+    .join('\n\n');
+}
 
 export function parseMarkdown(text: string): Block[] {
   const lines = text.replace(/\r\n/g, '\n').split('\n');

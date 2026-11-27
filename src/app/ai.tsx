@@ -18,12 +18,12 @@ import {
   View,
   type ScrollViewInstance,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
 import { useKeyboardPadding } from '@/lib/use-keyboard-padding';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { defaultReaderPreferences } from '@/reader/preferences';
-import { useFonts } from 'expo-font';
-import { ChevronLeft, SendHorizontal, Settings2, Trash2 } from 'lucide-react-native';
+import { Check, ChevronLeft, Copy, SendHorizontal, Settings2, Trash2 } from 'lucide-react-native';
 import { Icon } from '@/components/ui/icon';
 import { AI_PROVIDER } from '@/ai/config';
 import { runConversation, streamViaFetch, streamViaXhr, type ConversationItem, type RangeRequest } from '@/ai/client';
@@ -32,9 +32,10 @@ import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity,
 import { aiBookId, aiDigests, getActiveFont, getActivePageTheme, getAiBook, getReadingProgressMark, setPendingJump, takePendingContext, type PendingContext } from '@/ai/session';
 import { appendMessage, clearChat, getAiSetting, loadChat, setAiSetting, type ChatMessage } from '@/ai/store';
 import { MarkdownText, type MarkdownTheme } from '@/ai/markdown-text';
+import { toPlainText } from '@/ai/markdown';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { spineChapters } from '@/reader/chapters';
-import { fontFamily, previewFontAssets } from '@/reader/fonts';
+import { fontFamily } from '@/reader/fonts';
 import { AiSettingsSheet, defaultAiAppearance, type AiAppearance } from '@/components/ai-settings-sheet';
 import { pageThemes } from '@/theme/colors';
 
@@ -63,13 +64,14 @@ export default function AiPage() {
   const [context, setContext] = useState<PendingContext | null>(null);
   // Tapping a context pill shows exactly what was sent, as JSON.
   const [inspect, setInspect] = useState<{ title: string; json: string } | null>(null);
+  // Index of the answer whose copy button was just pressed.
+  const [copied, setCopied] = useState<number | null>(null);
   const [appearance, setAppearance] = useState<AiAppearance>(() => ({
     ...defaultAiAppearance,
     font: getActiveFont(defaultAiAppearance.font),
   }));
   const settingsRef = useRef<ComponentRef<typeof AiSettingsSheet>>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
-  const [fontsReady] = useFonts(previewFontAssets);
 
   // Digests live on the session so reopening the page is instant.
   const outline = useRef<OutlineChapter[]>([]);
@@ -219,7 +221,13 @@ export default function AiPage() {
     ink: theme.ink,
     inkDimmed: theme.inkDimmed,
     fontSize: appearance.fontSize,
-    fontFamily: fontsReady ? fontFamily(appearance.font) : undefined,
+    fontFamily: fontFamily(appearance.font),
+  };
+
+  const copyAnswer = async (index: number, text: string) => {
+    await Clipboard.setStringAsync(text);
+    setCopied(index);
+    setTimeout(() => setCopied((current) => (current === index ? null : current)), 1500);
   };
 
   const openPosition = (chapter: number, pos: number) => {
@@ -345,18 +353,29 @@ export default function AiPage() {
                   </Pressable>
                 )}
                 {message.role === 'user' ? (
-                  <Text style={{ color: theme.ink, fontSize: appearance.fontSize, fontFamily: fontsReady ? fontFamily(appearance.font) : undefined }}>
+                  <Text style={{ color: theme.ink, fontSize: appearance.fontSize, fontFamily: fontFamily(appearance.font) }}>
                     {split.question}
                   </Text>
                 ) : (
-                  <MarkdownText selectable text={message.content} theme={markdownTheme} chapterLabel={chapterLabel} onPosition={openPosition} />
+                  <>
+                    <MarkdownText text={message.content} theme={markdownTheme} chapterLabel={chapterLabel} onPosition={openPosition} />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Copy this answer"
+                      hitSlop={10}
+                      onPress={() => copyAnswer(index, toPlainText(message.content, chapterLabel))}
+                      style={styles.copyButton}
+                    >
+                      <Icon as={copied === index ? Check : Copy} color={theme.inkDimmed} size={14} strokeWidth={ICON_STROKE} />
+                    </Pressable>
+                  </>
                 )}
               </View>
             );
           })}
           {streaming !== null && (
             <View style={styles.answerBubble}>
-              {streaming ? <MarkdownText selectable text={streaming} theme={markdownTheme} chapterLabel={chapterLabel} onPosition={openPosition} /> : <Text style={{ color: theme.ink }}>…</Text>}
+              {streaming ? <MarkdownText text={streaming} theme={markdownTheme} chapterLabel={chapterLabel} onPosition={openPosition} /> : <Text style={{ color: theme.ink }}>…</Text>}
             </View>
           )}
           {status && (
@@ -404,7 +423,7 @@ export default function AiPage() {
               maxHeight: 160,
               paddingTop: 10,
               fontSize: appearance.fontSize,
-              fontFamily: fontsReady ? fontFamily(appearance.font) : undefined,
+              fontFamily: fontFamily(appearance.font),
             }}
           />
           <Pressable
@@ -475,5 +494,6 @@ const styles = StyleSheet.create({
   answerBubble: { alignSelf: 'stretch', gap: 6 },
   bubble: { borderRadius: 16, paddingHorizontal: 12, paddingVertical: 8, maxWidth: '85%', gap: 6 },
   contextPill: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 6 },
+  copyButton: { alignSelf: 'flex-start', paddingVertical: 2, paddingRight: 8 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 12, borderTopWidth: StyleSheet.hairlineWidth },
 });

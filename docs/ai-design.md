@@ -134,9 +134,9 @@ Sketch of the actual text — wording final at implementation:
 5. **Grounding rules** — quote only from tool results or the reading
    context; never fabricate text; be **very terse** (expand only for explicit
    recaps/summaries/analysis); to point at a place, emit a position link as
-   exactly `{"ch":<chapter>,"pos":<charOffset>}` — the app renders it as a
-   clickable pill that opens the book there; prefer it over re-quoting long
-   passages; fetch images only when the question is about them.
+   exactly `[<chapter label>](#-<chapter>-<charOffset>)` — the app renders it as
+   an underlined link that opens the book there; prefer it over re-quoting
+   long passages; fetch images only when the question is about them.
 6. **Reading context** — the first user message of a context action carries
    a `READING CONTEXT` JSON block before the question (schema below).
    `source: "selection"` means the reader selected that passage;
@@ -190,8 +190,9 @@ format, so no meta-instructions are needed per turn.
 
 ### Position links back into the book
 
-Assistant text may contain compact position links: `{"ch":N,"pos":M}`.
-The chat renders each as a clickable pill (`¶ chapter label · offset`). Tap →
+Assistant text may contain Markdown links into the book:
+`[I: Down the Rabbit-Hole](#-5-517)`.
+The chat renders each as underlined accent text using the link's own label. Tap →
 the reader opens at that chapter and digest offset: the runtime's `setOffset`
 walks the same digest coordinates, finds the character, and pages or scrolls
 to it. This replaces the earlier `[chapter N, chars a–b]` citation format.

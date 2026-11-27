@@ -24,7 +24,8 @@ test('the system prompt carries identity, outline, and rules', () => {
   assert.match(prompt, /I: Down the Rabbit-Hole · 40213 chars/);
   assert.match(prompt, /read_ranges/);
   assert.match(prompt, /READING CONTEXT/);
-  assert.match(prompt, /\{"ch":<chapter>,"pos":<charOffset>\}/);
+  assert.match(prompt, /#-<chapter>-<charOffset>/);
+  assert.match(prompt, /\[I: Down the Rabbit-Hole\]\(#-5-517\)/);
   assert.match(prompt, /very terse/i);
   assert.ok(!prompt.includes('[chapter N, chars A-B]'), 'position links replace the old citation format');
 });

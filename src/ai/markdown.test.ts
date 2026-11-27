@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseInline, parseMarkdown, positionLabel } from './markdown';
+import { parseInline, parseMarkdown, positionLabel, toPlainText } from './markdown';
 import { splitUserContent } from './prompt';
 
 test('inline parsing covers emphasis, code, links, and citations', () => {
@@ -73,34 +73,24 @@ test('stored user turns split back into context and question', () => {
   assert.deepEqual(splitUserContent(question), { contextJson: null, question });
 });
 
-test('position links survive the model’s punctuation variants', () => {
-  const variants = [
-    '({"ch":5,"pos":1150})',
-    '{"ch": 5, "pos": 1150}',
-    '({"ch":5, "pos":1150})',
-    '{ch:5,pos:1150}',
-    '{“ch”:5,“pos”:1150}',
-    '`{"ch":5,"pos":1150}`',
-    '**{"ch":5,"pos":1150}**',
-    '("ch": 5, "pos": 1150)',
-    '{"ch": 5, "pos: 1150}',
-    '{"ch":5,"pos":1150}',
-    '{"pos":1150,"ch":5}',
-    '{"chapter":5,"charOffset":1150}',
-    '{ "ch" : 5 , "pos" : 1150 }',
-  ];
-  for (const variant of variants) {
-    const spans = parseInline(`see ${variant} there`);
-    const link = spans.find((span) => span.position);
-    assert.ok(link, `no link parsed from ${variant}`);
-    assert.deepEqual(link.position, { chapter: 5, pos: 1150 }, `wrong target for ${variant}`);
-    // The model's own parentheses are consumed; the view draws its own.
-    assert.equal(spans.map((span) => span.text).join(''), `see ${link.text} there`);
-  }
+test('links into the book carry #-chapter-offset', () => {
+  const spans = parseInline('Alice is bored [the opening scene](#-5-235) and runs [the chase](#-5-420).');
+  const links = spans.filter((span) => span.position);
+  assert.deepEqual(links.map((span) => [span.text, span.position]), [
+    ['the opening scene', { chapter: 5, pos: 235 }],
+    ['the chase', { chapter: 5, pos: 420 }],
+  ]);
+  assert.equal(spans.map((span) => span.text).join(''), 'Alice is bored the opening scene and runs the chase.');
 });
 
-test('ordinary text is not mistaken for a position link', () => {
-  assert.equal(parseInline('{"ch":5}').some((span) => span.position), false);
+test('ordinary links stay ordinary', () => {
+  const [span] = parseInline('[Wikipedia](https://wikipedia.org)');
+  assert.equal(span.link, 'https://wikipedia.org');
+  assert.equal(span.position, undefined);
+});
+
+test('text that only looks like a position is left alone', () => {
+  assert.equal(parseInline('[oops](#5-235)').some((span) => span.position), false);
   assert.equal(parseInline('chapter 5, character 1150').some((span) => span.position), false);
 });
 
@@ -109,4 +99,32 @@ test('a position link always renders a visible label', () => {
   assert.equal(positionLabel(() => '', 7), 'chapter 7', 'empty outline label falls back');
   assert.equal(positionLabel(undefined, 3), 'chapter 3', 'no resolver falls back');
   assert.equal(positionLabel((index) => `c${index}`, Number.NaN), 'chapter NaN');
+});
+
+test('copied answers lose the markdown and keep readable citations', () => {
+  const text = [
+    'A few spots:',
+    '',
+    '- The opening line [I: Down the Rabbit-Hole](#-5-235)',
+    '- Where you are [I: Down the Rabbit-Hole](#-5-517)',
+    '',
+    'Done.',
+  ].join('\n');
+  assert.equal(
+    toPlainText(text, (chapter) => `chapter ${chapter} title`),
+    'A few spots:\n\n- The opening line I: Down the Rabbit-Hole\n- Where you are I: Down the Rabbit-Hole\n\nDone.',
+  );
+});
+
+test('a backticked link stays a link, not code', () => {
+  const spans = parseInline('Open here: `[I: Down the Rabbit-Hole](#-5-0)` please.');
+  const link = spans.find((span) => span.position);
+  assert.ok(link, 'the link survives the backticks');
+  assert.deepEqual(link.position, { chapter: 5, pos: 0 });
+  assert.equal(spans.some((span) => span.code), false);
+});
+
+test('real code is still code', () => {
+  const spans = parseInline('Run `setOffset(5, 0)` first.');
+  assert.equal(spans.some((span) => span.code), true);
 });

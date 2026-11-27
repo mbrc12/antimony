@@ -2,6 +2,7 @@
  * Markdown → React Native text. Pure display: maps the parser's blocks to
  * nested <Text> with the theme's colors. Design values are placeholders.
  */
+import type { ComponentProps } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { readerAccent } from '@/theme/colors';
 import { parseInline, parseMarkdown, positionLabel, type InlineSpan } from './markdown';
@@ -20,32 +21,36 @@ export interface PositionLinkProps {
   onPosition?: (chapter: number, pos: number) => void;
 }
 
-function SpanText({ spans, theme, chapterLabel, onPosition, selectable }: { spans: InlineSpan[]; theme: MarkdownTheme; selectable?: boolean } & PositionLinkProps) {
+function BlockText({ spans, theme, chapterLabel, onPosition, ...textProps }: ComponentProps<typeof Text> & { spans: InlineSpan[]; theme: MarkdownTheme } & PositionLinkProps) {
+  return (
+    <Text {...textProps}>
+      <SpanText spans={spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} />
+    </Text>
+  );
+}
+
+function SpanText({ spans, theme, chapterLabel, onPosition }: { spans: InlineSpan[]; theme: MarkdownTheme } & PositionLinkProps) {
   return (
     <>
       {spans.map((span, index) => {
         const position = span.position;
         if (position && onPosition) {
-          const label = positionLabel(chapterLabel, position.chapter);
           // Inline text link: keeps the surrounding paragraph's line layout.
           return (
             <Text
               key={index}
               accessibilityRole="link"
-              accessibilityLabel={`Open the book at ${chapterLabel?.(position.chapter) ?? `chapter ${position.chapter}`}`}
+              accessibilityLabel={`Open the book at ${positionLabel(chapterLabel, position.chapter)}`}
               onPress={() => onPosition(position.chapter, position.pos)}
-              // No `selectable` here: an interactive nested run inside a
-              // selectable parent stops rendering on iOS.
               style={{ color: readerAccent, fontSize: theme.fontSize, textDecorationLine: 'underline' }}
             >
-              ({label})
+              {span.text || positionLabel(chapterLabel, position.chapter)}
             </Text>
           );
         }
         return (
         <Text
           key={index}
-          selectable={selectable}
           style={[
             styles.base,
             {
@@ -66,7 +71,7 @@ function SpanText({ spans, theme, chapterLabel, onPosition, selectable }: { span
   );
 }
 
-export function MarkdownText({ text, theme, chapterLabel, onPosition, selectable }: { text: string; theme: MarkdownTheme; selectable?: boolean } & PositionLinkProps) {
+export function MarkdownText({ text, theme, chapterLabel, onPosition }: { text: string; theme: MarkdownTheme } & PositionLinkProps) {
   const blocks = parseMarkdown(text);
   return (
     <View style={{ gap: 8 }}>
@@ -74,7 +79,7 @@ export function MarkdownText({ text, theme, chapterLabel, onPosition, selectable
         if (block.kind === 'rule') return <View key={index} style={[styles.rule, { backgroundColor: theme.inkDimmed }]} />;
         if (block.kind === 'code') {
           return (
-            <Text key={index} selectable={selectable} style={[styles.code, { color: theme.ink, fontSize: theme.fontSize - 1 }]}>
+            <Text key={index} style={[styles.code, { color: theme.ink, fontSize: theme.fontSize - 1 }]}>
               {block.text}
             </Text>
           );
@@ -87,9 +92,7 @@ export function MarkdownText({ text, theme, chapterLabel, onPosition, selectable
                   <Text style={{ color: theme.inkDimmed, fontFamily: theme.fontFamily, fontSize: theme.fontSize }}>
                     {block.ordered ? `${itemIndex + 1}.` : '•'}
                   </Text>
-                  <Text style={{ flex: 1 }} selectable={selectable}>
-                    <SpanText spans={item} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} selectable={selectable} />
-                  </Text>
+                  <BlockText spans={item} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} style={{ flex: 1 }} />
                 </View>
               ))}
             </View>
@@ -97,24 +100,19 @@ export function MarkdownText({ text, theme, chapterLabel, onPosition, selectable
         }
         if (block.kind === 'heading') {
           return (
-            <Text key={index} selectable={selectable} style={{ fontWeight: '600', fontSize: theme.fontSize + ((block.level ?? 3) <= 2 ? 4 : 2) }}>
-              <SpanText spans={block.spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} selectable={selectable} />
-            </Text>
+            <BlockText key={index} spans={block.spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition}
+              style={{ fontWeight: '600', fontSize: theme.fontSize + ((block.level ?? 3) <= 2 ? 4 : 2) }} />
           );
         }
         if (block.kind === 'quote') {
           return (
             <View key={index} style={[styles.quote, { borderLeftColor: theme.inkDimmed }]}>
-              <Text selectable={selectable}>
-                <SpanText spans={block.spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} selectable={selectable} />
-              </Text>
+              <BlockText spans={block.spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} />
             </View>
           );
         }
         return (
-          <Text key={index} selectable={selectable}>
-            <SpanText spans={block.spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} selectable={selectable} />
-          </Text>
+          <BlockText key={index} spans={block.spans} theme={theme} chapterLabel={chapterLabel} onPosition={onPosition} />
         );
       })}
     </View>
