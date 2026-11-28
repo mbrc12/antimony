@@ -107,16 +107,3 @@ export function pageOfOffset(map: PageMap, chapter: number, offset: number, occu
   }
   return exact.length ? anchor.page : (anchors.find((entry) => entry.offset === anchor.offset)?.page ?? anchor.page);
 }
-
-/** Which page of its own chapter a page shows, for chapter-local progress. */
-export function pageInChapter(map: PageMap, page: number): { page: number; pages: number } {
-  const { chapter } = pageTarget(map, page);
-  const first = pageOfChapter(map, chapter) ?? 1;
-  let last = first;
-  for (let candidate = first; candidate <= map.pages; candidate++) {
-    const owner = map.chapters[candidate - 1];
-    if (owner > chapter) break;
-    if (owner === chapter) last = candidate;
-  }
-  return { page: Math.max(1, page - first + 1), pages: Math.max(1, last - first + 1) };
-}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseInline, parseMarkdown, positionLabel } from './markdown';
-import { splitUserContent } from './prompt';
+import { parseInline, parseMarkdown, positionLabel } from '../markdown';
+import { splitUserContent } from '../prompt';
 
 test('inline parsing covers emphasis, code, links, and citations', () => {
   const spans = parseInline('plain **bold** *italic* `code` [label](https://x) [chapter 6, chars 10-20] tail');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createSseParser, runConversation, type ConversationItem, type StreamTransport } from './client';
+import { createSseParser, runConversation, type ConversationItem, type StreamTransport } from '../client';
 
 function sse(event: string, data: string): string {
   return `event: ${event}\ndata: ${data}\n\n`;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { initialPagingState, normalizePageCount, reducePagingState } from './paging-state';
-import type { PagingAction, PagingState } from './paging-state';
+import { initialPagingState, normalizePageCount, reducePagingState } from '../paging-state';
+import type { PagingAction, PagingState } from '../paging-state';
 
 function apply(state: PagingState, ...actions: PagingAction[]): PagingState {
   return actions.reduce(reducePagingState, state);

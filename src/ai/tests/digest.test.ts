@@ -4,7 +4,7 @@ import { unzipSync } from 'fflate';
 import { parseEpubFiles } from '@/epub';
 import { chapterText } from '@/reader/content';
 import { spineChapters } from '@/reader/chapters';
-import { buildChapterDigest, digestImageDataUrl } from './digest';
+import { buildChapterDigest, digestImageDataUrl } from '../digest';
 
 const { readFile } = await import('node:fs/promises');
 const zip = new Uint8Array(await readFile('sample_books/alice-in-wonderland.epub'));

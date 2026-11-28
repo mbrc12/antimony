@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadingWaitMs } from './loading-timing';
+import { loadingWaitMs } from '../loading-timing';
 
 test('keeps the cover visible for the minimum after it is shown', () => {
   assert.equal(loadingWaitMs(0, 700, 900, 450), 250);

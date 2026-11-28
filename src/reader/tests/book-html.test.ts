@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BookMeta, SpineItem } from '@/epub/types';
-import { buildWholeBook, buildWholeBookAsync } from './book-html';
-import { spineChapters } from './chapters';
+import { buildWholeBook, buildWholeBookAsync } from '../book-html';
+import { spineChapters } from '../chapters';
 
 test('the book strip and chapter list include the same linear HTML spine items', () => {
   const spine: SpineItem[] = [

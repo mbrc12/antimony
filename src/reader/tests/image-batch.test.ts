@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { BookMeta } from '@/epub/types';
+import { ImageBatchDelivery, chapterImageBatch } from '../image-batch';
+
+function fixture(paths: string[]) {
+  const meta = {
+    manifest: Object.fromEntries(paths.map((path, index) => [String(index), {
+      id: String(index), href: path, path, mediaType: 'image/png', properties: [],
+    }])),
+  } as unknown as BookMeta;
+  const imageChapters = new Map(paths.map((path, index) => [path, new Set([index < 13 ? 4 : 5])]));
+  const bytesByPath = new Map(paths.map((path) => [path, Uint8Array.of(1, 2, 3)]));
+  return {
+    meta,
+    imageChapters,
+    readImage: (path: string) => bytesByPath.get(path),
+    bytesByPath,
+  };
+}
+
+test('delivers more than one capped batch of chapter images without skipping paths', () => {
+  const paths = Array.from({ length: 15 }, (_, index) => `images/${index}.png`);
+  const data = fixture(paths);
+  const delivery = new ImageBatchDelivery();
+  const first = delivery.batch({ ...data, chapters: [4, 4] });
+
+  assert.equal(first.length, 12);
+  assert.deepEqual(first.map(({ path }) => path), paths.slice(0, 12));
+  delivery.markDelivered(first);
+
+  const second = delivery.batch({ ...data, chapters: [4] });
+  assert.deepEqual(second.map(({ path }) => path), [paths[12]]);
+  delivery.markDelivered(second);
+
+  const laterChapter = delivery.batch({ ...data, chapters: [5] });
+  assert.deepEqual(laterChapter.map(({ path }) => path), paths.slice(13));
+});
+
+test('skips missing paths for this document and deduplicates shared chapter paths', () => {
+  const paths = ['images/shared.png', 'images/missing.png', 'images/other.png'];
+  const data = fixture(paths);
+  data.imageChapters.set(paths[0], new Set([4, 5]));
+  data.bytesByPath.delete(paths[1]);
+  const delivery = new ImageBatchDelivery();
+
+  const first = delivery.batch({ ...data, chapters: [4, 5] });
+  assert.deepEqual(first.map(({ path }) => path), [paths[0], paths[2]]);
+  assert.equal(first.filter(({ path }) => path === paths[0]).length, 1);
+  delivery.markDelivered(first);
+
+  data.bytesByPath.set(paths[1], Uint8Array.of(9));
+  assert.deepEqual(delivery.batch({ ...data, chapters: [4, 5] }), []);
+  delivery.resetForDocument();
+  const rebuilt = delivery.batch({ ...data, chapters: [4, 5] });
+  assert.deepEqual(rebuilt.map(({ path }) => path), paths);
+});
+
+test('a rebuilt document starts with no paths delivered', () => {
+  const paths = ['images/a.png'];
+  const data = fixture(paths);
+  const delivery = new ImageBatchDelivery();
+  const initial = delivery.batch({ ...data, chapters: [4] });
+  delivery.markDelivered(initial);
+
+  assert.deepEqual(delivery.batch({ ...data, chapters: [4] }), []);
+  delivery.resetForDocument();
+  assert.deepEqual(delivery.batch({ ...data, chapters: [4] }).map(({ path }) => path), paths);
+});
+
+test('chapterImageBatch returns no entries for a non-positive cap', () => {
+  const data = fixture(['images/a.png']);
+  assert.deepEqual(chapterImageBatch({ ...data, chapters: [4], cap: 0 }), []);
+});

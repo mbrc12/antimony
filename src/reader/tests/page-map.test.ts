@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EMPTY_PAGE_MAP, pageInChapter, pageOfChapter, pageOfOffset, pageTarget } from './page-map';
-import type { PageMap } from './page-map';
+import { EMPTY_PAGE_MAP, pageOfChapter, pageOfOffset, pageTarget } from '../page-map';
+import type { PageMap } from '../page-map';
 
 // Three chapters: pages 1-3 (ch 5), 4-6 (ch 6), 7-8 (ch 7).
 const map: PageMap = {
@@ -74,10 +74,4 @@ test('between-offset and past-end lookups choose the first page in an equal-offs
   assert.equal(pageOfOffset(duplicateRuns, 6, 100), 2, 'an exact offset defaults to its first page');
   assert.equal(pageOfOffset(duplicateRuns, 6, 100, 1), 3, 'explicit reflow occurrence can retain a later duplicate page');
   assert.equal(pageOfOffset(duplicateRuns, 6, 250), 4, 'past-end clamps to the first page of the final run');
-});
-
-test('chapter-local progress counts only the chapter pages', () => {
-  assert.deepEqual(pageInChapter(map, 1), { page: 1, pages: 3 });
-  assert.deepEqual(pageInChapter(map, 5), { page: 2, pages: 3 });
-  assert.deepEqual(pageInChapter(map, 8), { page: 2, pages: 2 });
 });

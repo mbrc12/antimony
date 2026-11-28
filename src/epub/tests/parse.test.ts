@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
-import { parseEpub } from './parse';
+import { parseEpub } from '../parse';
 
 test('a truncated EPUB reports an actionable error', () => {
   const archive = zipSync({ mimetype: strToU8('application/epub+zip') });

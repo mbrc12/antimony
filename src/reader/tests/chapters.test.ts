@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chapterNavigationTarget, contentsEntries, type ChapterRef } from './chapters';
+import { chapterNavigationTarget, contentsEntries, type ChapterRef } from '../chapters';
 import type { BookMeta, TocNode } from '@/epub/types';
 
 function tocNode(overrides: Partial<TocNode> & Pick<TocNode, 'label' | 'path'>): TocNode {

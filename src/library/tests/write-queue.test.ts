@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { serializeWrite } from './write-queue';
+import { serializeWrite } from '../write-queue';
 
 test('writes run one at a time, in the order they were queued', async () => {
   const order: string[] = [];

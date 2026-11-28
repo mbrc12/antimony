@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity } from './prompt';
-import type { ChapterDigest } from './digest';
+import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity } from '../prompt';
+import type { ChapterDigest } from '../digest';
 import type { BookMeta } from '@/epub/types';
 
 const meta = {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { readingRuntime } from './reading-runtime';
-import { initialPagingState, reducePagingState } from './paging-state';
+import { readingRuntime } from '../reading-runtime';
+import { initialPagingState, reducePagingState } from '../paging-state';
 
 type Message = { type: string; href?: string; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; progress?: { mode: string; fraction?: number } };
 
@@ -337,6 +337,14 @@ test('zero offset in an image-only chapter resolves to its section start', () =>
   assert.equal(message?.chapter, 2);
 });
 
+test('continuous offsets beyond chapter text still resolve', () => {
+  const doc = documentRuntime('continuous');
+  assert.equal(doc.window.__reader.resolveOffset(9999, 1), true);
+  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.chapter, 1);
+  assert.equal(doc.window.__reader.resolveOffset(9999, 2), true);
+  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top, 1100);
+});
+
 test('paginated image-only pages report their mapped chapter and offset', () => {
   const doc = documentRuntime('paginated');
   doc.window.__reader.showPage(4);
@@ -573,7 +581,25 @@ test('fade and instant cancellation leave the page in place and restore origin p
   }
 });
 
-test('cancelled long drag from a middle page restores that same page', () => {
+test('cancelling a follow-up drag restores its interrupted snap target, not the older origin', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+  doc.window.__reader.showPage(1, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
+  doc.frame(40); // page 2 snap is in flight
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), {
+    touches: [point(80), { ...point(90), identifier: 2 }],
+  })); // multitouch abandonment uses the shared cancel-to-origin path
+  doc.frame(1000);
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
+  assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, 2);
+});
+
+test('cancelling a long drag from a middle page restores that same page', () => {
   const doc = documentRuntime('paginated', 'slide');
   doc.window.__reader.showPage(5, 0);
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
@@ -619,7 +645,24 @@ test('multitouch and cross-axis abandonment restore the gesture origin', () => {
   assert.equal(Math.round(verticalIntent.viewport.scrollLeft / 377.28125) + 1, 2);
 });
 
-test('anchor and offset resolution cancel active gesture ownership', () => {
+test('paginated offset lookup does not override native page navigation', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+  doc.window.__reader.showPage(1, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
+  doc.frame(40);
+  const inFlight = doc.viewport.scrollLeft;
+  assert.ok(inFlight > 0 && inFlight < 377.28125);
+  assert.equal(doc.window.__reader.resolveOffset(39, 0), true);
+  assert.equal(doc.viewport.scrollLeft, inFlight,
+    'resolving the offset already targeted by the gesture must not rewind or cancel its motion');
+  doc.frame(1000);
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
+});
+
+test('anchor resolution cancels active gesture ownership', () => {
   const doc = documentRuntime('paginated', 'slide');
   doc.window.__reader.showPage(5, 0);
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
@@ -629,13 +672,6 @@ test('anchor and offset resolution cancel active gesture ownership', () => {
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 5,
     'anchor lookup starts from a normalized native page, not a partial drag');
   doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-
-  const offset = documentRuntime('paginated', 'slide');
-  offset.window.__reader.showPage(5, 0);
-  offset.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  offset.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  offset.window.__reader.resolveOffset(0, 1);
-  assert.equal(Math.round(offset.viewport.scrollLeft / 377.28125) + 1, 5);
 });
 
 test('touch during a native fade preserves its destination and acknowledgments do not truncate it', () => {
@@ -691,24 +727,50 @@ test('native page fades remain owned through fade-in despite matching acknowledg
 
 test('stale asynchronous snapshot callbacks cannot overwrite a newer navigation', async () => {
   const doc = documentRuntime('paginated', 'slide');
-  const jobs: Array<{ callback: () => void; resolve: () => void }> = [];
+  const jobs: Array<{ callback: () => void; resolve: () => void; skipped: number }> = [];
   Object.assign(doc.document, {
     startViewTransition(callback: () => void) {
       let resolve!: () => void;
       const finished = new Promise<void>((done) => { resolve = done; });
-      jobs.push({ callback, resolve });
-      return { ready: Promise.resolve(), finished };
+      const job = { callback, resolve, skipped: 0 };
+      jobs.push(job);
+      return { ready: Promise.resolve(), finished, skipTransition() { job.skipped++; } };
     },
   });
   doc.window.__reader.showPage(1, 0);
   doc.window.__reader.showPage(2, 1, 1);
   doc.window.__reader.showPage(7, 2, 1);
+  assert.equal(jobs[0].skipped, 1, 'invalidating an active native snapshot calls skipTransition');
   jobs[1].callback();
   jobs[0].callback();
   jobs[0].resolve();
   jobs[1].resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 7);
+});
+
+test('momentum-accepted short flick suppresses the synthetic click', () => {
+  const doc = documentRuntime('paginated', 'instant');
+  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+  doc.window.__reader.showPage(1, -1);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(270)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(270)] }));
+  assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, 2,
+    'velocity accepts a turn despite travel shorter than the distance threshold');
+  doc.clickLink(270, 200);
+  assert.equal(doc.messages.some((message) => message.type === 'link'), false);
+});
+
+test('a hold after a movement expires velocity before release', () => {
+  const doc = documentRuntime('paginated', 'instant');
+  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+  doc.window.__reader.showPage(1, -1);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(270)] }));
+  doc.frame(250); // No recent movement sample: the old flick velocity is stale.
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(270)] }));
+  assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, 1);
 });
 
 test('post-swipe synthetic clicks are suppressed near the release point', () => {
@@ -755,4 +817,19 @@ test('continuous scrolling only reports position and never requests a chapter', 
   doc.window.dispatchEvent(new Event('scroll'));
   assert.equal(doc.messages.filter((message) => message.type === 'progress').at(-1)?.progress?.fraction, 1);
   assert.equal(doc.messages.some((message) => message.type === 'chapter'), false);
+});
+
+test('a pending location report does not report an uncommitted drag preview', () => {
+  const doc = documentRuntime('paginated', 'slide', 'horizontal', true);
+  doc.window.__reader.showPage(1, 0, 1);
+  const start = { identifier: 1, clientX: 300, clientY: 200 };
+  const moved = { ...start, clientX: 100 };
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [start], changedTouches: [] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [moved], changedTouches: [] }));
+  doc.runTimers();
+  assert.equal(doc.messages.some((message) => message.type === 'location'), false);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [moved] }));
+  doc.frame(1000);
+  doc.runTimers();
+  assert.equal(doc.messages.filter((message) => message.type === 'location').length, 1);
 });

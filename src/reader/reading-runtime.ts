@@ -23,7 +23,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   const scrollLimit = () => Math.max(0, scrolling().scrollHeight - scrolling().clientHeight);
 
   function post(message) {
-    window.ReactNativeWebView?.postMessage(JSON.stringify({ ...message, documentId: ${JSON.stringify(documentId)} }));
+    window.ReactNativeWebView?.postMessage(JSON.stringify({ navigationRevision, ...message, documentId: ${JSON.stringify(documentId)} }));
   }
 
   // ── the book's page map ───────────────────────────────────────────
@@ -256,12 +256,25 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   let activeMotion = null;
   // Animate only when React Native says this command is a fresh user turn.
   let lastAnimKey = -1;
+  // Native navigation identity fences delayed gesture and target results.
+  let navigationRevision = 0;
+
+  function acceptNavigation(revision) {
+    if (revision == null) return true;
+    const next = Number(revision);
+    if (!Number.isSafeInteger(next) || next < navigationRevision) return false;
+    navigationRevision = next;
+    return true;
+  }
 
   function invalidateMotion(commitTarget = false) {
     const motion = activeMotion;
     operationToken++;
     clearTimeout(fadeTimer);
     cancelAnimationFrame(snapFrame);
+    if (motion?.transition?.skipTransition) {
+      try { motion.transition.skipTransition(); } catch (error) { /* A finished transition is already inert. */ }
+    }
     activeMotion = null;
     settlingPage = null;
     settlingOriginPage = null;
@@ -276,7 +289,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   function cancelForExplicitResolution() {
-    const page = drag?.originPage ?? activeMotion?.originPage ?? pageAtLeft(viewport.scrollLeft);
+    const page = drag?.startPage ?? activeMotion?.target ?? pageAtLeft(viewport.scrollLeft);
     drag = null;
     invalidateMotion();
     if (paginated()) {
@@ -286,10 +299,12 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     flushDeferredMeasure();
   }
 
-  function showPage(number, animKey, direction) {
+  function showPage(number, animKey, direction, revision) {
     const page = Math.max(1, Number(number) || 1);
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
-    const explicitNavigation = lastAnimKey !== -1 && key > lastAnimKey;
+    const explicitNavigation = revision != null ? Number(revision) > navigationRevision : lastAnimKey !== -1 && key > lastAnimKey;
+    if (!acceptNavigation(revision)) return;
+    const animatedNavigation = lastAnimKey !== -1 && key > lastAnimKey;
     const ownedTarget = drag
       ? drag.startPage
       : activeMotion?.target ?? settlingPage;
@@ -307,7 +322,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     }
 
     const left = (page - 1) * pageWidth();
-    const animate = explicitNavigation;
+    const animate = animatedNavigation;
     if (lastAnimKey === -1) lastAnimKey = key;
     lastAnimKey = key;
     content.style.opacity = '1';
@@ -330,6 +345,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       const running = document.startViewTransition(() => {
         if (activeMotion === motion && operationToken === motion.token) place();
       });
+      motion.transition = running;
       running.ready.catch(() => {});
       running.finished.catch(() => {}).finally(() => {
         if (activeMotion !== motion) return;
@@ -424,13 +440,6 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     scheduleMeasure();
   }
 
-  /** The chapter that owns the visible page. */
-  function currentChapter() {
-    if (!pageChapter.length) return 0;
-    const index = clamp(Math.round(viewport.scrollLeft / pageWidth()), 0, pageChapter.length - 1);
-    return pageChapter[index];
-  }
-
   function reveal() {
     delete root.dataset.pending;
   }
@@ -445,8 +454,9 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     });
   }
 
-  function setFlow(next) {
-    const page = drag?.originPage
+  function setFlow(next, revision) {
+    if (!acceptNavigation(revision)) return;
+    const page = drag?.startPage
       ?? (activeMotion?.kind === 'gesture' ? activeMotion.originPage : activeMotion?.target)
       ?? pageAtLeft(viewport.scrollLeft);
     drag = null;
@@ -591,11 +601,14 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   /** Convert a digest offset into a page or continuous scroll coordinate. */
-  function resolveOffset(offset, chapter) {
-    cancelForExplicitResolution();
+  function resolveOffset(offset, chapter, revision) {
+    // Native state resolves paginated offsets and sends an absolute page.
+    if (paginated()) return true;
+    if (!acceptNavigation(revision)) return false;
     const targetChapter = Number(chapter);
     const section = chapterRoot(targetChapter);
     if (!section) return false;
+    cancelForExplicitResolution();
     if (!paginated() && offset === 0) {
       // Offset zero names the section start, including any opening artwork
       // before its first text node.
@@ -605,8 +618,10 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     }
     const state = digestState();
     let rect = null;
+    let lastTextNode = null;
     walkDigest(section, state, (node, st) => {
       const value = cleanText(node.nodeValue || '');
+      if (value.trim()) lastTextNode = node;
       if (!rect && offset <= st.length + value.length) {
         const local = Math.max(0, offset - st.length);
         try {
@@ -620,14 +635,27 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       }
       st.add(value);
     });
-    if (rect && !paginated()) {
+    if (!paginated()) {
+      // Saved text offsets can outlive a changed chapter. Clamp past-end
+      // positions to its final text, or to the section for image-only chapters.
+      if (!rect && lastTextNode) {
+        try {
+          const range = document.createRange();
+          range.setStart(lastTextNode, Math.max(0, (lastTextNode.nodeValue || '').length - 1));
+          range.collapse(true);
+          const candidate = range.getBoundingClientRect();
+          if (candidate.height || candidate.width) rect = candidate;
+        } catch (error) { /* Fall back to the section. */ }
+      }
+      rect ||= section.getBoundingClientRect();
       post({ type: 'offsetScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: targetChapter });
     }
     // Paginated offsets are resolved by React Native from the page map.
     return Boolean(rect);
   }
 
-  function resolveAnchor(anchor, chapter) {
+  function resolveAnchor(anchor, chapter, revision) {
+    if (!acceptNavigation(revision)) return false;
     cancelForExplicitResolution();
     const section = chapterRoot(chapter);
     const target = findChapterTarget(section, anchor);
@@ -679,7 +707,11 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
 
   function postLocation() {
     clearTimeout(locationTimer);
+    const locationRevision = navigationRevision;
     locationTimer = setTimeout(() => {
+      // A drag preview is not a committed native position. Settlement will
+      // schedule a fresh report after the final page has been selected.
+      if (paginated() && (drag || activeMotion?.kind === 'gesture')) return;
       const caretLocation = viewportOffset();
       let location;
       let visibleEnd;
@@ -705,7 +737,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       const fraction = paginated()
         ? clamp(viewport.scrollLeft / Math.max(1, viewport.scrollWidth - pageWidth()), 0, 1)
         : clamp(scrolling().scrollTop / Math.max(1, scrollLimit()), 0, 1);
-      post({ type: 'location', chapter: location.chapter, charOffset: location.offset, visibleEnd: Math.max(location.offset, visibleEnd), fraction });
+      post({ type: 'location', chapter: location.chapter, charOffset: location.offset, visibleEnd: Math.max(location.offset, visibleEnd), fraction, navigationRevision: locationRevision });
     }, 250);
   }
 
@@ -783,18 +815,18 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const normalized = clamp(page, 1, pages);
     if (lastPreviewPage === normalized) return;
     lastPreviewPage = normalized;
-    post({ type: 'pagePreview', page: normalized, pages });
+    post({ type: 'pagePreview', page: normalized, pages, navigationRevision });
   }
 
   function cancelGestureToOrigin() {
-    const page = drag?.originPage ?? activeMotion?.originPage ?? pageAtLeft(viewport.scrollLeft);
+    const page = drag?.startPage ?? activeMotion?.originPage ?? pageAtLeft(viewport.scrollLeft);
     const hadGesture = Boolean(drag || activeMotion?.kind === 'gesture');
     drag = null;
     invalidateMotion();
     if (paginated()) {
       viewport.scrollLeft = (page - 1) * pageWidth();
       postPagePreview(page);
-      if (hadGesture) post({ type: 'pageSettled', page });
+      if (hadGesture) post({ type: 'pageSettled', page, navigationRevision });
       flushDeferredMeasure();
     }
   }
@@ -814,6 +846,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const originPage = activeMotion?.originPage ?? settlingOriginPage ?? startPage;
     if (activeMotion) invalidateMotion(true);
     drag = {
+      navigationRevision,
       x: event.touches[0].clientX,
       y: event.touches[0].clientY,
       start: viewport.scrollLeft,
@@ -865,34 +898,38 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const distance = cancelled ? 0 : -gesture.moved;
     // Finger velocity becomes a scroll delta, capped so one fast flick cannot
     // skip more than a page.
-    const momentum = cancelled ? 0 : clamp(-(gesture.velocity || 0) * width * 0.35, -width * 0.6, width * 0.6);
+    const velocityAge = Math.max(0, performance.now() - gesture.lastAt);
+    const recentVelocity = velocityAge < 100
+      ? gesture.velocity * (1 - velocityAge / 100)
+      : 0;
+    const momentum = cancelled ? 0 : clamp(-recentVelocity * width * 0.35, -width * 0.6, width * 0.6);
     const travel = distance + momentum;
     const from = gesture.startPage;
-    if (Math.abs(gesture.moved) >= ${config.pagination.swipeThreshold}) {
-      suppressedClick = {
-        x: releaseTouch?.clientX ?? gesture.lastX,
-        y: releaseTouch?.clientY ?? gesture.lastY,
-        expires: performance.now() + 450,
-      };
-    }
     if (cancelled || (Math.abs(travel) < width * 0.2 && Math.abs(gesture.moved) < width * 0.25)) {
       settleTo(from, () => {
-        post({ type: 'pageSettled', page: from });
+        post({ type: 'pageSettled', page: from, navigationRevision: gesture.navigationRevision });
         postLocation();
       }, 0, from);
       return;
     }
+    // A turn accepted by either distance or recent momentum also generates a
+    // synthetic click on some WebKit versions, even for a short finger travel.
+    suppressedClick = {
+      x: releaseTouch?.clientX ?? gesture.lastX,
+      y: releaseTouch?.clientY ?? gesture.lastY,
+      expires: performance.now() + 450,
+    };
     // travel is a scroll delta: positive means the strip moved forward.
     const forward = travel > 0;
     const target = forward ? from + 1 : from - 1;
     if (target < 1 || target > (pageChapter.length || 1)) {
       // Beyond the book: show the edge page and stop there.
       const edgePage = clamp(target, 1, pageChapter.length || 1);
-      settleTo(edgePage, () => post({ type: 'pageSettled', page: edgePage }), forward ? 1 : -1, from);
+      settleTo(edgePage, () => post({ type: 'pageSettled', page: edgePage, navigationRevision: gesture.navigationRevision }), forward ? 1 : -1, from);
       return;
     }
     settleTo(target, () => {
-      post({ type: 'pageSettled', page: target });
+      post({ type: 'pageSettled', page: target, navigationRevision: gesture.navigationRevision });
       postLocation();
     }, forward ? 1 : -1, from);
   }
@@ -952,12 +989,14 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       }
     },
     resolveAnchor,
-    resolveOffset(target, chapter) {
-      return resolveOffset(Math.max(0, Number(target) || 0), chapter);
+    resolveOffset(target, chapter, revision) {
+      return resolveOffset(Math.max(0, Number(target) || 0), chapter, revision);
     },
-    showScroll(top) {
+    showScroll(top, revision, commandRevision) {
+      if (paginated() || !acceptNavigation(revision)) return;
       scrolling().scrollTop = Math.max(0, Number(top) || 0);
       reveal();
+      if (commandRevision != null) post({ type: 'scrollApplied', commandRevision });
       postLocation();
     },
     setLayout(vars) {

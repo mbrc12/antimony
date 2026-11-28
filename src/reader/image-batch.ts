@@ -35,26 +35,85 @@ export function mediaTypeOf(meta: BookMeta, path: string): string | undefined {
  * Paths used by any of `chapters`, in document order and capped, with their
  * data URLs. Missing or unreachable entries are skipped, not thrown.
  */
+export interface ImageBatchResult {
+  entries: ImageBatchEntry[];
+  /** Eligible paths that cannot currently be read or typed as images. */
+  unavailablePaths: string[];
+}
+
+export function chapterImageBatchResult(args: {
+  meta: BookMeta;
+  imageChapters: Map<string, Set<number>>;
+  readImage: ReadEntry;
+  chapters: number[];
+  cap?: number;
+  /** Paths already delivered or known unavailable in the current document. */
+  excludedPaths?: ReadonlySet<string>;
+}): ImageBatchResult {
+  const { meta, imageChapters, readImage, chapters, cap = 12, excludedPaths } = args;
+  const wanted = new Set(chapters);
+  const entries: ImageBatchEntry[] = [];
+  const unavailablePaths: string[] = [];
+  if (cap <= 0) return { entries, unavailablePaths };
+  for (const [path, owners] of imageChapters) {
+    if (entries.length >= cap) break;
+    if (excludedPaths?.has(path) || ![...owners].some((chapter) => wanted.has(chapter))) continue;
+    const mediaType = mediaTypeOf(meta, path);
+    const bytes = mediaType ? readImage(path) : undefined;
+    if (!mediaType || !bytes) {
+      unavailablePaths.push(path);
+      continue;
+    }
+    entries.push({ path, dataUrl: `data:${mediaType};base64,${fromByteArray(bytes)}` });
+  }
+  return { entries, unavailablePaths };
+}
+
 export function chapterImageBatch(args: {
   meta: BookMeta;
   imageChapters: Map<string, Set<number>>;
   readImage: ReadEntry;
   chapters: number[];
   cap?: number;
+  /** Paths already delivered to the current document. */
+  deliveredPaths?: ReadonlySet<string>;
 }): ImageBatchEntry[] {
-  const { meta, imageChapters, readImage, chapters, cap = 12 } = args;
-  const wanted = new Set(chapters);
-  const entries: ImageBatchEntry[] = [];
-  for (const [path, owners] of imageChapters) {
-    if (entries.length >= cap) break;
-    if (![...owners].some((chapter) => wanted.has(chapter))) continue;
-    const mediaType = mediaTypeOf(meta, path);
-    if (!mediaType) continue;
-    const bytes = readImage(path);
-    if (!bytes) continue;
-    entries.push({ path, dataUrl: `data:${mediaType};base64,${fromByteArray(bytes)}` });
+  return chapterImageBatchResult({ ...args, excludedPaths: args.deliveredPaths }).entries;
+}
+
+/**
+ * Tracks path-level delivery for one built reading document. A chapter may
+ * have more images than a single batch can carry, so acknowledged paths are
+ * excluded from later batches. Unavailable paths are skipped for this document
+ * rather than retried forever. Reset when the WebView document is rebuilt.
+ */
+export class ImageBatchDelivery {
+  private readonly completedPaths = new Set<string>();
+
+  batch(args: Omit<Parameters<typeof chapterImageBatch>[0], 'deliveredPaths'>): ImageBatchEntry[] {
+    return this.nextBatch(args).entries;
   }
-  return entries;
+
+  nextBatch(args: Omit<Parameters<typeof chapterImageBatchResult>[0], 'excludedPaths'>): ImageBatchResult {
+    const result = chapterImageBatchResult({ ...args, excludedPaths: this.completedPaths });
+    for (const path of result.unavailablePaths) this.completedPaths.add(path);
+    return result;
+  }
+
+  /** Call only after the document acknowledges applying these entries. */
+  markDelivered(entries: readonly ImageBatchEntry[]): void {
+    for (const { path } of entries) this.completedPaths.add(path);
+  }
+
+  /** Stop retrying paths rejected by the document until its next rebuild. */
+  markUnavailable(paths: readonly string[]): void {
+    for (const path of paths) this.completedPaths.add(path);
+  }
+
+  /** Start fresh after rebuilding/reloading the document. */
+  resetForDocument(): void {
+    this.completedPaths.clear();
+  }
 }
 
 /** Chapters whose images should be ready for `chapter`: it and its neighbours. */

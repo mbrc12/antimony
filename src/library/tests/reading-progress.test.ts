@@ -5,7 +5,7 @@ import {
   fromReadingProgressRow,
   normalizeReadingPosition,
   toReadingProgressRow,
-} from './reading-progress';
+} from '../reading-progress';
 
 test('normalizes and stores a digest position under a per-book key', () => {
   assert.deepEqual(normalizeReadingPosition({ chapterIndex: 1, charOffset: 120 }, 3, 100), {

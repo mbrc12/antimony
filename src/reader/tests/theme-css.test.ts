@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import config from '@/theme/config.json';
 import { pageThemes } from '@/theme/colors';
-import { readerCss, textLayoutVars, type TextLayout } from './theme-css';
+import { readerCss, textLayoutVars, type TextLayout } from '../theme-css';
 
 const layout: TextLayout = {
   fontSize: config.reader.fontSize,

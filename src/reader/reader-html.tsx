@@ -8,9 +8,11 @@ import { buildReaderDocument } from './reader-document';
 import type { ReadingProgress } from './reading-runtime';
 import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
-export type ReaderHtmlMessage =
-  | { type: 'ready' }
+export type ReaderHtmlMessage = (
+  | { type: 'ready'; documentId: string }
   | { type: 'fontReady' }
+  | { type: 'imagesApplied'; batchId: string; paths: string[] }
+  | { type: 'imagesFailed'; batchId: string; paths: string[]; error: string }
   | { type: 'tap'; x: number; y: number }
   /** Ephemeral progress display; native paging state is unchanged. */
   | { type: 'pagePreview'; page: number; pages: number }
@@ -19,6 +21,7 @@ export type ReaderHtmlMessage =
   | { type: 'progress'; progress: ReadingProgress }
   | { type: 'pages'; pages: number; chapters: number[]; offsets: number[]; textPages: boolean[]; chapterFirstPage: number[]; chapterLengths: number[] }
   | { type: 'anchorPage'; page: number }
+  | { type: 'scrollApplied'; commandRevision: number }
   | { type: 'offsetScroll'; top: number }
   | { type: 'anchorScroll'; top: number }
   | { type: 'scrollMetrics'; top: number; limit: number; layout?: boolean }
@@ -29,7 +32,8 @@ export type ReaderHtmlMessage =
   /** the reader selected text (empty text = selection cleared) */
   | { type: 'selection'; text: string; chapter?: number; charStart: number; charEnd: number; rect: { left: number; top: number; width: number; height: number } | null }
   /** debounced report of the current reading position in chapter-local digest coordinates */
-  | { type: 'location'; chapter: number; charOffset: number; visibleEnd: number; fraction: number };
+  | { type: 'location'; chapter: number; charOffset: number; visibleEnd: number; fraction: number }
+) & { navigationRevision?: number };
 
 let nextDocumentId = 0;
 
@@ -40,12 +44,14 @@ interface ReaderHtmlProps {
   language: string | undefined;
   /** Page selected by React Native; omitted until the chapter is measured. */
   page?: number;
-  /** Image bytes for the visible neighbourhood; applied as they arrive. */
-  images?: { path: string; dataUrl: string }[];
+  /** One bounded image batch; completion is reported as imagesApplied/imagesFailed. */
+  imageBatch?: { id: string; entries: { path: string; dataUrl: string }[] };
   /** Reapply the native page after a layout measurement. */
   pageRevision?: number;
   /** Changes once per user turn; the document animates a page change once. */
   pageAnimKey?: number;
+  /** Identity of the latest native navigation. */
+  navigationRevision: number;
   /** Direction of the latest turn, for directional transitions. */
   turnDirection?: 1 | -1;
   /** Native-owned continuous scroll command. */
@@ -73,9 +79,10 @@ export function ReaderHtml({
   documentKey,
   language,
   page,
-  images,
+  imageBatch,
   pageRevision,
   pageAnimKey = 0,
+  navigationRevision,
   turnDirection = 1,
   scrollCommand,
   resolveRevision,
@@ -123,19 +130,44 @@ export function ReaderHtml({
     webRef.current?.injectJavaScript('if (window.__reader) window.__reader.measure(); true;');
   }, [documentReady]);
 
-  // Image bytes arrive after the boxes were reserved, so layout never moves.
+  // A WebView-side acknowledgment is posted only after setImages returns.
   useEffect(() => {
-    if (!documentReady || !images?.length) return;
-    for (let index = 0; index < images.length; index += 4) {
-      const chunk = images.slice(index, index + 4);
-      webRef.current?.injectJavaScript(
-        'if (window.__reader) window.__reader.setImages(' + JSON.stringify(chunk) + '); true;',
-      );
-    }
-  }, [documentReady, images]);
+    if (!documentReady || !imageBatch?.entries.length) return;
+    const { id, entries } = imageBatch;
+    const paths = entries.map(({ path }) => path);
+    const payload = JSON.stringify(entries);
+    const batchId = JSON.stringify(id);
+    const documentId = JSON.stringify(document.id);
+    webRef.current?.injectJavaScript(`
+      (function() {
+        var entries = ${payload};
+        var paths = ${JSON.stringify(paths)};
+        try {
+          if (!window.__reader || typeof window.__reader.setImages !== 'function') throw new Error('Reader image API is unavailable');
+          window.__reader.setImages(entries);
+          var applied = entries.every(function(entry) {
+            var matches = Array.from(document.querySelectorAll('img[data-src]')).filter(function(image) {
+              return image.getAttribute('data-src') === entry.path;
+            });
+            return matches.length > 0 && matches.every(function(image) { return image.getAttribute('src') === entry.dataUrl; });
+          });
+          if (!applied) throw new Error('One or more image paths were not applied to the document');
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesApplied', batchId: ${batchId}, paths: paths, documentId: ${documentId} }));
+        } catch (error) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesFailed', batchId: ${batchId}, paths: paths, error: String(error), documentId: ${documentId} }));
+        }
+      })(); true;
+    `);
+  }, [documentReady, imageBatch]);
 
   useEffect(() => {
-    if (documentReady) send('setFlow', { readingMode, pageDirection, pageTransition });
+    if (!documentReady) return;
+    const flow = { readingMode, pageDirection, pageTransition };
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.setFlow(' + JSON.stringify(flow) + ',' + JSON.stringify(navigationRevision) + '); true;',
+    );
+    // Navigation alone must not restart the flow or interrupt a gesture.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentReady, readingMode, pageDirection, pageTransition]);
 
   // React Native chooses the page; the document only renders that page. Keep
@@ -144,32 +176,32 @@ export function ReaderHtml({
   useEffect(() => {
     if (!documentReady || page === undefined) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + '); true;',
+      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + ',' + JSON.stringify(navigationRevision) + '); true;',
     );
-  }, [documentReady, page, pageRevision, pageAnimKey, turnDirection, readingMode]);
+  }, [documentReady, page, pageRevision, pageAnimKey, turnDirection, readingMode, navigationRevision]);
 
   useEffect(() => {
     if (!documentReady || !scrollCommand) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + '); true;',
+      'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(scrollCommand.revision) + '); true;',
     );
-  }, [documentReady, scrollCommand]);
+  }, [documentReady, scrollCommand, navigationRevision]);
 
   // Jump inside the loaded chapter (contents entry or same-chapter link).
   useEffect(() => {
     if (!documentReady || !anchor || anchorChapter === undefined) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.resolveAnchor(' + JSON.stringify(anchor ?? '') + ',' + JSON.stringify(anchorChapter) + '); true;',
+      'if (window.__reader) window.__reader.resolveAnchor(' + JSON.stringify(anchor ?? '') + ',' + JSON.stringify(anchorChapter) + ',' + JSON.stringify(navigationRevision) + '); true;',
     );
-  }, [documentReady, anchorJump, anchor, anchorChapter, resolveRevision]);
+  }, [documentReady, anchorJump, anchor, anchorChapter, resolveRevision, navigationRevision]);
 
   // Jump to a digest offset (an AI position link).
   useEffect(() => {
-    if (!documentReady || !offsetJump || offsetChapter === undefined) return;
+    if (!documentReady || readingMode !== 'continuous' || !offsetJump || offsetChapter === undefined) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.resolveOffset(' + JSON.stringify(charOffset ?? 0) + ',' + JSON.stringify(offsetChapter) + '); true;',
+      'if (window.__reader) window.__reader.resolveOffset(' + JSON.stringify(charOffset ?? 0) + ',' + JSON.stringify(offsetChapter) + ',' + JSON.stringify(navigationRevision) + '); true;',
     );
-  }, [documentReady, offsetJump, charOffset, offsetChapter, resolveRevision]);
+  }, [documentReady, readingMode, offsetJump, charOffset, offsetChapter, resolveRevision, navigationRevision]);
 
   useEffect(() => {
     if (!documentReady) return;
@@ -202,7 +234,7 @@ export function ReaderHtml({
     return () => { cancelled = true; };
   }, [documentReady, font]);
 
-  function send(method: 'setFlow' | 'setAppearance' | 'setLayout' | 'setFont', payload: object) {
+  function send(method: 'setAppearance' | 'setLayout' | 'setFont', payload: object) {
     webRef.current?.injectJavaScript(
       'if (window.__reader) window.__reader.' + method + '(' + JSON.stringify(payload) + '); true;',
     );
@@ -227,7 +259,11 @@ export function ReaderHtml({
           return;
         }
         if (!message || message.documentId !== document.id) return;
-        if (message.type === 'ready') setReadyDocumentId(document.id);
+        if (message.type === 'ready') {
+          setReadyDocumentId(document.id);
+          onMessage({ type: 'ready', documentId: document.id });
+          return;
+        }
         onMessage(message);
       }}
     />

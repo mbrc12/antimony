@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spoilerLimited, type BookToolkit } from './client';
-import { buildSystemPrompt, buildReadingContext, isBeyondBoundary } from './prompt';
+import { spoilerLimited, type BookToolkit } from '../client';
+import { buildSystemPrompt, buildReadingContext, isBeyondBoundary } from '../prompt';
 
 const toolkit = (text: string): BookToolkit => ({
   readRanges: (ranges) => ranges.map((range) => ({
@@ -81,7 +81,7 @@ test('a context window is clipped by the page, not extrapolated', () => {
 });
 
 test('the spoiler boundary follows the current position, not the furthest reached', async () => {
-  const session = await import('./session');
+  const session = await import('../session');
   session.setReadingProgressMark({ chapterIndex: 6, chapterLimit: 6, charOffset: 7700 });
   assert.equal(session.getReadingProgressMark()?.charOffset, 7700);
   // Scrolling back must pull the boundary back with it.
