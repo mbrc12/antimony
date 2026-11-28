@@ -28,7 +28,8 @@ import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
 import { loadReadingPosition, saveReadingPosition } from '@/library';
 import { calculateBookProgress, normalizeReadingPosition, type ReadingPosition } from '@/library/reading-progress';
-import { aiBookId, setActivePageTheme, setAiBook, setPendingContext, setReadingProgressMark, takePendingJump } from '@/ai/session';
+import { aiBookId } from '@/ai/types';
+import { useAi } from '@/store/ai-store';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
 import type { WholeBook } from '@/reader/book-html';
@@ -249,18 +250,16 @@ function ReaderScreen({
 
   // The AI page is a separate route; it reads the loaded book from here.
   useEffect(() => {
-    setAiBook({ meta, files, readImage });
+    const ai = useAi.getState();
+    ai.setBook({ meta, files, readImage });
+    const position = useReader.getState().location;
+    ai.setProgressMark({ chapterIndex: position.chapterIndex, chapterLimit: position.chapterIndex, charOffset: position.charOffset });
   }, [meta, files, readImage]);
-
-  // The AI route matches the book's current page theme and font.
-  useEffect(() => {
-    setActivePageTheme(preferences.theme, preferences.font);
-  }, [preferences.theme, preferences.font]);
 
   // A position link tapped in the AI chat jumps back into the book.
   useFocusEffect(
     useCallback(() => {
-      const target = takePendingJump();
+      const target = useAi.getState().takePendingJump();
       if (target) gotoOffset(target.chapterIndex, target.charOffset);
     }, [gotoOffset]),
   );
@@ -415,7 +414,7 @@ function ReaderScreen({
           });
       }
       // Spoiler-free mode follows the current visible edge.
-      setReadingProgressMark({
+      useAi.getState().setProgressMark({
         chapterIndex: locationChapter,
         chapterLimit: locationChapter,
         // The spoiler edge is the last character the reader can see.
@@ -474,7 +473,7 @@ function ReaderScreen({
           accessibilityLabel="Ask AI about the selection"
           onPress={() => {
             setAiSelection(null);
-            setPendingContext({
+            useAi.getState().setPendingContext({
               source: 'selection',
               chapterIndex: selectionChapterRef.current ?? chapterIndex,
               charStart: aiSelection.charStart,
@@ -513,7 +512,7 @@ function ReaderScreen({
         aiEnabled={!disableAi}
         onAi={() => {
           setAiSelection(null);
-          setPendingContext({
+          useAi.getState().setPendingContext({
             source: 'viewport',
             chapterIndex: location.chapterIndex,
             charOffset: location.charOffset,

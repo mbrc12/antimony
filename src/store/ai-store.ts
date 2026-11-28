@@ -1,0 +1,267 @@
+/** AI session and conversation state. SQLite remains the persistence layer. */
+import { create } from 'zustand';
+import { AI_PROVIDER } from '@/ai/config';
+import { runConversation, type BookToolkit, type ConversationItem, type RangeRequest, type StreamTransport } from '@/ai/client';
+import { buildChapterDigest, digestImageDataUrl, type ChapterDigest } from '@/ai/digest';
+import { defaultAiAppearance, type AiAppearance } from '@/ai/appearance';
+import { appendMessage, clearChat, getAiSetting, loadChat, setAiSetting, type ChatMessage } from '@/ai/persistence';
+import { aiBookId, type AiBook, type PendingContext, type PendingJump, type ReadingProgressMark } from '@/ai/types';
+import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity, isBeyondBoundary, type OutlineChapter, type ReadingBoundary, type ReadingContext } from '@/ai/prompt';
+import { spineChapters } from '@/reader/chapters';
+import { chapterText } from '@/reader/content';
+import { useSettings } from '@/store/settings-store';
+
+interface AiState {
+  book: AiBook | null;
+  bookId: string | null;
+  loadedBookId: string | null;
+  pendingContext: PendingContext | null;
+  pendingJump: PendingJump | null;
+  progressMark: ReadingProgressMark | null;
+  digests: Map<number, ChapterDigest>;
+  outline: OutlineChapter[];
+  messages: ChatMessage[];
+  streaming: string | null;
+  status: { kind: string; detail?: string } | null;
+  input: string;
+  context: PendingContext | null;
+  appearance: AiAppearance;
+  inspect: { title: string; json: string } | null;
+  copied: number | null;
+  requestRevision: number;
+  setBook: (book: AiBook) => void;
+  setPendingContext: (context: PendingContext) => void;
+  setPendingJump: (jump: PendingJump) => void;
+  takePendingJump: () => PendingJump | null;
+  setProgressMark: (mark: ReadingProgressMark) => void;
+  open: (readerFont: string) => unknown | null;
+  setInput: (input: string) => void;
+  setInspect: (inspect: AiState['inspect']) => void;
+  setCopied: (copied: number | null) => void;
+  updateAppearance: (patch: Partial<AiAppearance>) => unknown | null;
+  clearConversation: () => unknown | null;
+  digestFor: (chapter: number) => ChapterDigest | null;
+  buildOutline: () => void;
+  boundary: () => ReadingBoundary | undefined;
+  buildContext: () => ReadingContext | null;
+  chapterLabel: (chapter: number) => string;
+  send: (transport: StreamTransport) => Promise<unknown | null>;
+}
+
+export const useAi = create<AiState>((set, get) => ({
+  book: null,
+  bookId: null,
+  loadedBookId: null,
+  pendingContext: null,
+  pendingJump: null,
+  progressMark: null,
+  digests: new Map(),
+  outline: [],
+  messages: [],
+  streaming: null,
+  status: null,
+  input: '',
+  context: null,
+  appearance: defaultAiAppearance,
+  inspect: null,
+  copied: null,
+  requestRevision: 0,
+
+  setBook(book) {
+    if (get().book?.meta === book.meta) {
+      set({ book });
+      return;
+    }
+    set({
+      book, bookId: aiBookId(book.meta), loadedBookId: null,
+      pendingContext: null, pendingJump: null, progressMark: null,
+      digests: new Map(), outline: [], messages: [], streaming: null,
+      status: null, input: '', context: null, inspect: null, copied: null,
+      requestRevision: get().requestRevision + 1,
+    });
+  },
+
+  setPendingContext(pendingContext) { set({ pendingContext }); },
+  setPendingJump(pendingJump) { set({ pendingJump }); },
+  takePendingJump() {
+    const jump = get().pendingJump;
+    set({ pendingJump: null });
+    return jump;
+  },
+  setProgressMark(mark) {
+    set({ progressMark: { chapterIndex: mark.chapterIndex, chapterLimit: mark.chapterIndex, charOffset: mark.charOffset } });
+  },
+
+  open(readerFont) {
+    const { bookId, loadedBookId, pendingContext } = get();
+    if (!bookId) return null;
+    try {
+      const storedFont = getAiSetting('font');
+      const storedSize = getAiSetting('fontSize');
+      const spoilers = getAiSetting('spoilerFree');
+      const size = storedSize === null ? defaultAiAppearance.fontSize : Number(storedSize);
+      set({
+        appearance: {
+          font: storedFont ?? readerFont,
+          fontSize: Number.isFinite(size) ? size : defaultAiAppearance.fontSize,
+          spoilerFree: spoilers === null ? true : spoilers === 'true',
+        },
+        ...(loadedBookId === bookId ? {} : { messages: loadChat(bookId), loadedBookId: bookId }),
+        ...(pendingContext ? { context: pendingContext } : {}),
+        pendingContext: null,
+      });
+      return null;
+    } catch (error) {
+      return error;
+    }
+  },
+
+  setInput(input) { set({ input }); },
+  setInspect(inspect) { set({ inspect }); },
+  setCopied(copied) { set({ copied }); },
+  updateAppearance(patch) {
+    try {
+      if (patch.font !== undefined) setAiSetting('font', patch.font);
+      if (patch.fontSize !== undefined) setAiSetting('fontSize', String(patch.fontSize));
+      if (patch.spoilerFree !== undefined) setAiSetting('spoilerFree', String(patch.spoilerFree));
+      set({ appearance: { ...get().appearance, ...patch } });
+      return null;
+    } catch (error) {
+      return error;
+    }
+  },
+  clearConversation() {
+    const { bookId } = get();
+    if (!bookId) return null;
+    try {
+      clearChat(bookId);
+      set({ messages: [] });
+      return null;
+    } catch (error) {
+      return error;
+    }
+  },
+
+  digestFor(spineIndex) {
+    const { book, digests } = get();
+    if (!book || !book.meta.spine[spineIndex]) return null;
+    const cached = digests.get(spineIndex);
+    if (cached) return cached;
+    const text = book.texts?.get(spineIndex)
+      ?? chapterText({ meta: book.meta, files: book.files, spineIndex }).bodyHtml;
+    const digest = buildChapterDigest({
+      bodyHtml: text, meta: book.meta, spineIndex, files: book.files, readImage: book.readImage,
+    });
+    const next = new Map(digests);
+    next.set(spineIndex, digest);
+    set({ digests: next });
+    return digest;
+  },
+  buildOutline() {
+    const { book, outline } = get();
+    if (!book || outline.length) return;
+    const chapters = spineChapters(book.meta, book.files);
+    const entries = chapters.map((chapter) => {
+      const digest = get().digestFor(chapter.index);
+      return digest ? { index: chapter.index, label: chapter.label, charCount: digest.text.length } : null;
+    }).filter((entry): entry is OutlineChapter => entry !== null);
+    set({ outline: entries });
+  },
+  boundary() {
+    const { appearance, progressMark } = get();
+    if (!appearance.spoilerFree) return undefined;
+    // Until the reader reports a position, do not expose unread book text.
+    return progressMark ? { ...progressMark } : { chapterIndex: 0, chapterLimit: 0, charOffset: 0 };
+  },
+  buildContext() {
+    const { context, outline } = get();
+    if (!context) return null;
+    const chapter = outline.find((entry) => entry.index === context.chapterIndex);
+    const digest = get().digestFor(context.chapterIndex);
+    if (!chapter || !digest) return null;
+    const built = buildReadingContext({
+      source: context.source, chapter, digest, charStart: context.charStart,
+      charEnd: context.charEnd, charOffset: context.charOffset, fraction: context.fraction ?? 0,
+    });
+    const limit = get().boundary();
+    if (limit) {
+      const capped = limit.chapterLimit > chapter.index || limit.chapterIndex > chapter.index
+        ? digest.text.length : limit.charOffset;
+      if (built.window.charEnd > capped) {
+        const start = Math.min(built.window.charStart, capped);
+        built.window = { charStart: start, charEnd: Math.max(start, capped) };
+      }
+      if (built.selection && built.selection.charEnd > capped) {
+        built.selection = { ...built.selection, charEnd: Math.max(built.selection.charStart, capped) };
+      }
+    }
+    return built;
+  },
+  chapterLabel(chapter) {
+    return get().outline.find((entry) => entry.index === chapter)?.label?.trim() || `chapter ${chapter}`;
+  },
+
+  async send(transport) {
+    const { input, book, bookId, streaming, messages } = get();
+    const question = input.trim();
+    if (!question || !book || !bookId || useSettings.getState().disableAi || streaming !== null) return null;
+    try {
+      get().buildOutline();
+      const context = get().buildContext();
+      const userContent = buildUserContent(context, question);
+      const user: ChatMessage = { role: 'user', content: userContent, contextJson: context ? JSON.stringify(context) : null };
+      const history: ConversationItem[] = messages.map((message) => ({
+        type: 'message', role: message.role,
+        content: [{ type: message.role === 'user' ? 'input_text' : 'output_text', text: message.content }],
+      }));
+      const revision = get().requestRevision + 1;
+      set({ messages: [...messages, user], input: '', context: null, streaming: '', status: { kind: 'thinking' }, requestRevision: revision });
+      appendMessage(bookId, user);
+      const active = () => get().requestRevision === revision && get().book?.meta === book.meta;
+      const toolkit: BookToolkit = {
+        readRanges: (ranges: RangeRequest[]) => ranges.map((range) => {
+          if (!active()) return { chapter: range.chapter, start: 0, end: 0, text: '', charCount: 0, error: 'session_changed' };
+          const digest = get().digestFor(range.chapter);
+          if (!digest) return { chapter: range.chapter, start: 0, end: 0, text: '', charCount: 0, error: 'no such chapter' };
+          const limit = get().boundary();
+          if (limit && isBeyondBoundary(limit, range.chapter, range.start)) {
+            return { chapter: range.chapter, start: range.start, end: range.start, text: '', charCount: digest.text.length, error: 'spoiler_limit' };
+          }
+          const start = Math.max(0, Math.min(range.start, digest.text.length));
+          const ceiling = limit && range.chapter === limit.chapterLimit ? limit.charOffset : digest.text.length;
+          const end = Math.max(start, Math.min(range.end, start + 12_000, digest.text.length, ceiling));
+          return { chapter: range.chapter, start, end, text: digest.text.slice(start, end), charCount: digest.text.length };
+        }),
+        listImages: (chapter) => active() ? get().digestFor(chapter)?.images ?? { error: 'no such chapter' } : { error: 'session_changed' },
+        getImage: (chapter, index) => {
+          if (!active()) return null;
+          const digest = get().digestFor(chapter);
+          const image = digest?.images[index];
+          if (!image) return null;
+          const dataUrl = digestImageDataUrl(book.meta, book.files, book.readImage, image.zipPath);
+          return dataUrl ? { dataUrl, note: `Image ${index} from ${get().chapterLabel(chapter)}.` } : null;
+        },
+      };
+      const limit = get().boundary();
+      const result = await runConversation({
+        config: { ...AI_PROVIDER, sessionId: bookId },
+        instructions: buildSystemPrompt(bookIdentity(book.meta), get().outline, limit),
+        history, userContent, toolkit,
+        spoilerLimit: limit ? { chapterLimit: limit.chapterLimit, charOffset: limit.charOffset } : undefined,
+        transport,
+        onDelta: (delta) => { if (active()) set({ streaming: (get().streaming ?? '') + delta }); },
+        onStatus: (kind, detail) => { if (active()) set({ status: { kind, detail } }); },
+      });
+      if (result.text.trim()) {
+        const answer: ChatMessage = { role: 'assistant', content: result.text, contextJson: null };
+        appendMessage(bookId, answer);
+        if (active()) set({ messages: [...get().messages, answer] });
+      }
+      if (active()) set({ streaming: null, status: null });
+      return null;
+    } catch (error) {
+      if (get().book?.meta === book.meta) set({ streaming: null, status: null });
+      return error;
+    }
+  },
+}));

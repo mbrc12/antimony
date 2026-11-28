@@ -17,26 +17,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { IconButton } from '@/components/ui/icon-button';
 import { Switch } from '@/components/ui/switch';
 import { fontFamily, previewFontAssets, readerFonts } from '@/reader/fonts';
-import { defaultReaderPreferences } from '@/reader/preferences';
-import { getActiveFont, getActivePageTheme } from '@/ai/session';
+import type { AiAppearance } from '@/ai/appearance';
+import { useReader } from '@/store/reader-store';
 import { pageThemes, type PageTheme } from '@/theme/colors';
 import config from '@/theme/config.json';
 
 const { minFontSize, maxFontSize } = config.ai;
-
-export interface AiAppearance {
-  fontSize: number;
-  font: string;
-  /** never reveal text past the reader's position (default on) */
-  spoilerFree: boolean;
-}
-
-/** Defaults; the font follows the book until the reader picks one. */
-export const defaultAiAppearance: AiAppearance = {
-  fontSize: config.ai.fontSize,
-  font: getActiveFont(config.ai.defaultFont),
-  spoilerFree: true,
-};
 
 type SettingsProps = {
   value: AiAppearance;
@@ -58,7 +44,8 @@ function Backdrop({ color, ...props }: BottomSheetBackdropProps & { color: strin
 export const AiSettingsSheet = forwardRef<ComponentRef<typeof BottomSheetModal>, SettingsProps>(
   function AiSettingsSheet({ value, onChange }, ref) {
     // Match the AI page: the reader's current page theme.
-    const theme: PageTheme = pageThemes[getActivePageTheme(defaultReaderPreferences.theme)];
+    const themeName = useReader((state) => state.preferences.theme);
+    const theme: PageTheme = pageThemes[themeName];
     const { bottom } = useSafeAreaInsets();
     const [fontsReady] = useFonts(previewFontAssets);
     const activeFont = useMemo(() => readerFonts.find((font) => font.id === value.font), [value.font]);

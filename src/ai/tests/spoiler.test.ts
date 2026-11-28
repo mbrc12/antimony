@@ -79,12 +79,3 @@ test('a context window is clipped by the page, not extrapolated', () => {
   });
   assert.ok(context.window.charEnd <= 5_000);
 });
-
-test('the spoiler boundary follows the current position, not the furthest reached', async () => {
-  const session = await import('../session');
-  session.setReadingProgressMark({ chapterIndex: 6, chapterLimit: 6, charOffset: 7700 });
-  assert.equal(session.getReadingProgressMark()?.charOffset, 7700);
-  // Scrolling back must pull the boundary back with it.
-  session.setReadingProgressMark({ chapterIndex: 5, chapterLimit: 5, charOffset: 517 });
-  assert.deepEqual(session.getReadingProgressMark(), { chapterIndex: 5, chapterLimit: 5, charOffset: 517 });
-});

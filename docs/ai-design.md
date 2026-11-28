@@ -220,7 +220,8 @@ to it. This replaces the earlier `[chapter N, chars a–b]` citation format.
 - `src/ai/client.ts` — Responses client, streaming, provider errors.
 - `src/ai/digest.ts` — digest builder, window slicing, chapter image index
   (pure TS, parse5).
-- `src/ai/store.ts` — SQLite chat persistence + secure settings.
+- `src/store/ai-store.ts` — Zustand AI session, conversation, and actions.
+- `src/ai/persistence.ts` — SQLite chat and AI setting persistence.
 - `src/ai/prompt.ts` — system prompt, outline + context JSON assembly.
 - `src/app/ai.tsx` — the AI page.
 - `src/reader/reading-runtime.ts` — selection + viewport anchor reporting.
@@ -247,8 +248,8 @@ Implemented (v1):
 - `src/ai/prompt.ts` + tests — system prompt, reading context, user turn.
 - `src/ai/client.ts` + tests — Responses SSE client, `read_ranges`/
   `list_images`/`get_image`, streaming, tool loop; fetch + XHR transports.
-- `src/ai/store.ts` — per-book chat in SQLite; `src/ai/session.ts` — the
-  hand-off from the reader route.
+- `src/store/ai-store.ts` — AI session, conversation, and reader hand-off.
+- `src/ai/persistence.ts` — per-book chat and AI settings in SQLite.
 - `src/reader/reading-runtime.ts` — selection and viewport reporting in
   digest coordinates (mirrors the digest walk; `digestLength()` verifies
   consistency).
