@@ -47,6 +47,7 @@ interface ReaderState {
   turnDirection: 1 | -1;
   /** Set once the document has its font and can be revealed. */
   fontReady: boolean;
+  initialPositionApplied: boolean;
   /** Continuous-scroll command chosen by React Native. */
   scrollCommand?: { top: number; revision: number };
   /** Bumped to re-resolve an offset or anchor after a reflow. */
@@ -96,6 +97,7 @@ interface ReaderState {
   currentChapter: () => number;
   fontReadyNow: () => void;
   documentStarted: () => void;
+  initialPositionAppliedNow: () => void;
   gotoChapter: (chapterIndex: number, fragment?: string) => void;
   gotoOffset: (chapterIndex: number, offset: number, chapterStart?: boolean) => void;
   /** Set an anchor target scoped to its owning chapter. */
@@ -156,6 +158,7 @@ export const useReader = create<ReaderState>((set, get) => ({
   turnKey: 0,
   turnDirection: 1,
   fontReady: false,
+  initialPositionApplied: false,
   resolveRevision: 0,
   pageMap: EMPTY_PAGE_MAP,
   anchorJump: 0,
@@ -192,6 +195,7 @@ export const useReader = create<ReaderState>((set, get) => ({
       resolveRevision: 0,
       pageMap: EMPTY_PAGE_MAP,
       fontReady: false,
+      initialPositionApplied: false,
       scrollCommand: undefined,
       anchor: undefined,
       anchorChapter: undefined,
@@ -405,7 +409,11 @@ export const useReader = create<ReaderState>((set, get) => ({
   },
 
   documentStarted() {
-    set({ fontReady: false });
+    set({ fontReady: false, initialPositionApplied: false });
+  },
+
+  initialPositionAppliedNow() {
+    set({ initialPositionApplied: true });
   },
 
   gotoChapter(chapterIndex, fragment) {

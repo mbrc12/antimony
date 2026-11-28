@@ -258,6 +258,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   let lastAnimKey = -1;
   // Native navigation identity fences delayed gesture and target results.
   let navigationRevision = 0;
+  let lastPageRevision = 0;
 
   function acceptNavigation(revision) {
     if (revision == null) return true;
@@ -300,14 +301,12 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   function showPage(number, animKey, direction, revision) {
     const page = Math.max(1, Number(number) || 1);
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
-    const explicitNavigation = revision != null ? Number(revision) > navigationRevision : lastAnimKey !== -1 && key > lastAnimKey;
+    const explicitNavigation = revision != null ? Number(revision) > lastPageRevision : lastAnimKey !== -1 && key > lastAnimKey;
     if (!acceptNavigation(revision)) return;
-    // A fresh navigation that actually moves the page animates. Taps, swipes
-    // and keyboard turns all land here, so none of them depends on a key
-    // having arrived before the page did.
-    const animatedNavigation = explicitNavigation
-      ? page !== pageAtLeft(viewport.scrollLeft)
-      : lastAnimKey !== -1 && key > lastAnimKey;
+    if (revision != null) lastPageRevision = Number(revision);
+    // Navigation revisions fence stale commands; only the animation key
+    // requests a transition. TOC and location jumps leave the key unchanged.
+    const animatedNavigation = lastAnimKey !== -1 && key > lastAnimKey;
     const ownedTarget = drag ? drag.startPage : activeMotion?.target;
     const ownedOrigin = drag ? drag.originPage : activeMotion?.originPage;
     if ((drag || activeMotion)
@@ -329,6 +328,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       viewport.scrollLeft = left;
       lastPreviewPage = Math.max(1, Math.min(page, pageChapter.length || 1));
       reveal();
+      post({ type: 'pageApplied', page: pageAtLeft(viewport.scrollLeft), pages: pageChapter.length });
       postLocation();
     };
     const transition = root.dataset.pageTransition;
@@ -468,6 +468,16 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       measure();
       post({ type: 'fontReady' });
     });
+  }
+
+  function syncNavigation(revision) {
+    acceptNavigation(revision);
+  }
+
+  function start(revision) {
+    acceptNavigation(revision);
+    scheduleMeasure();
+    post({ type: 'fontReady' });
   }
 
   function setFlow(next, revision) {
@@ -797,9 +807,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const step = (now) => {
       if (activeMotion !== motion || operationToken !== motion.token) return;
       const progress = Math.max(0, Math.min(1, (now - started) / SNAP_MS));
-      // Smoothstep: zero velocity at both ends, so the snap eases out of the
-      // finger and settles instead of stopping abruptly.
-      const eased = progress * progress * (3 - 2 * progress);
+      const eased = 1 - Math.pow(1 - progress, 3);
       viewport.scrollLeft = from + distance * eased;
       postPagePreview(pageAtLeft(viewport.scrollLeft));
       if (progress < 1) snapFrame = requestAnimationFrame(step);
@@ -978,6 +986,8 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
 
   window.__reader = {
     setFlow,
+    syncNavigation,
+    start,
     setAppearance,
     setFont,
     measure,
@@ -1016,8 +1026,13 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     },
   };
   if (root.dataset.hyphenate === 'false') stripHyphens();
-  measure();
-  post({ type: 'ready' });
+  // Force initial style/layout with the embedded font faces before awaiting the
+  // font set; this makes fonts.ready cover the face used for the first map.
+  content.getBoundingClientRect();
+  document.fonts.ready.then(() => {
+    content.getBoundingClientRect();
+    post({ type: 'ready' });
+  });
 })();
 `;
 }

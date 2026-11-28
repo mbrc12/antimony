@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TypedWebView, type WebViewRefShape } from '@/components/typed-webview';
 import { pageThemes } from '@/theme/colors';
 import { webFont } from './fonts';
+import { prepareDocumentFont } from './font-snapshot';
 import { imageTintMatrix } from './image-tint';
 import type { ReaderPreferences } from './preferences';
 import { buildReaderDocument } from './reader-document';
@@ -10,6 +11,7 @@ import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
 export type ReaderHtmlMessage = (
   | { type: 'ready'; documentId: string }
+  | { type: 'documentStarting' }
   | { type: 'fontReady' }
   | { type: 'imagesApplied'; batchId: string; paths: string[] }
   | { type: 'imagesFailed'; batchId: string; paths: string[]; error: string }
@@ -18,6 +20,7 @@ export type ReaderHtmlMessage = (
   | { type: 'pagePreview'; page: number; pages: number }
   /** Absolute page reached by a completed drag; React Native records it. */
   | { type: 'pageSettled'; page: number }
+  | { type: 'pageApplied'; page: number; pages: number }
   | { type: 'progress'; progress: ReadingProgress }
   | { type: 'pages'; pages: number; chapters: number[]; offsets: number[]; textPages: boolean[]; chapterFirstPage: number[]; chapterLengths: number[] }
   | { type: 'anchorPage'; page: number }
@@ -97,42 +100,96 @@ export function ReaderHtml({
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
   const [readyDocumentId, setReadyDocumentId] = useState<string | null>(null);
+  const [initialFont, setInitialFont] = useState<{ id: string; value: Awaited<ReturnType<typeof webFont>> } | null>(null);
+  const [document, setDocument] = useState<{
+    id: string; contentKey: string; fontId: string; flow: { readingMode: string; pageDirection: string; pageTransition: string };
+    layout: ReturnType<typeof textLayoutVars>; source: { html: string };
+  } | null>(null);
+  const currentFont = useRef<{ id: string; value: Awaited<ReturnType<typeof webFont>> } | null>(null);
+  const flowAppliedTo = useRef<string | null>(null);
+  const layoutAppliedTo = useRef<string | null>(null);
+  const appliedFont = useRef<string | null>(null);
+  const fontDocumentId = useRef<string | null>(null);
   const { theme, font, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate } = preferences;
+  useEffect(() => {
+    let active = true;
+    const openingFont = font;
+    webFont(openingFont).then((value) => {
+      if (!active) return;
+      currentFont.current = { id: openingFont, value };
+      setInitialFont({ id: openingFont, value });
+    })
+      .catch((error) => {
+        console.warn('Could not load reader font:', error);
+        if (active) {
+          const value = { faces: '', stack: 'serif' };
+          currentFont.current = { id: openingFont, value };
+          setInitialFont({ id: openingFont, value });
+        }
+      });
+    return () => { active = false; };
+    // Freeze the opening font snapshot; later selections use the live setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const { readingMode, pageDirection, pageTransition } = preferences;
-  // The document is built with the CURRENT preferences so its first paint is
-  // already correct, then revealed once the font is applied.
-  const document = useMemo(
-    () => {
+  const contentKey = JSON.stringify([bodyHtml, documentKey, language, hyphenate]);
+  const selectedFont = useRef(font);
+  selectedFont.current = font;
+  useEffect(() => {
+    if (!initialFont || document?.contentKey === contentKey) return;
+    let active = true;
+    onMessage({ type: 'documentStarting' });
+    const loadSelectedFont = currentFont.current?.id === font
+      ? Promise.resolve(currentFont.current.value)
+      : webFont(font);
+    prepareDocumentFont(font, () => loadSelectedFont, (fontSnapshot) => {
+      if (!active) return null;
+      currentFont.current = fontSnapshot;
       const id = String(++nextDocumentId);
+      const flow = { readingMode, pageDirection, pageTransition };
+      const layout = textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate });
       return {
         id,
+        contentKey,
+        fontId: fontSnapshot.id,
+        flow,
+        layout,
         source: { html: buildReaderDocument(
           bodyHtml,
           readerCss(pageThemes[preferences.theme], preferences),
-          { readingMode, pageDirection, pageTransition },
+          flow,
           language,
-          preferences.hyphenate,
+          hyphenate,
           id,
+          fontSnapshot.value,
         ) },
       };
-    },
-    // Deliberate: preferences are read when a document is built (chapter
-    // change); edits reach the loaded document through setters.
+    }).then((nextDocument) => {
+      if (active && nextDocument) setDocument(nextDocument);
+    }).catch((error) => {
+      if (!active) return;
+      console.warn('Could not load reader font:', error);
+      const fallback = { id: font, value: { faces: '', stack: 'serif' } };
+      currentFont.current = fallback;
+      const id = String(++nextDocumentId);
+      const flow = { readingMode, pageDirection, pageTransition };
+      setDocument({
+        id, contentKey, fontId: font, flow,
+        layout: textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }),
+        source: { html: buildReaderDocument(bodyHtml, readerCss(pageThemes[preferences.theme], preferences), flow, language, hyphenate, id, fallback.value) },
+      });
+    });
+    return () => { active = false; };
+    // Font changes alone update the current WebView; if a replacement is in
+    // flight, this effect restarts it with the newly selected font.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [bodyHtml, documentKey, language, hyphenate],
-  );
+  }, [contentKey, font, initialFont?.id, document?.contentKey]);
 
-  const documentReady = readyDocumentId === document.id;
-
-  // Request fresh geometry after each document reports ready.
-  useEffect(() => {
-    if (!documentReady) return;
-    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.measure(); true;');
-  }, [documentReady]);
+  const documentReady = Boolean(document && readyDocumentId === document.id && initialFont !== null);
 
   // A WebView-side acknowledgment is posted only after setImages returns.
   useEffect(() => {
-    if (!documentReady || !imageBatch?.entries.length) return;
+    if (!documentReady || !document || !imageBatch?.entries.length) return;
     const { id, entries } = imageBatch;
     const paths = entries.map(({ path }) => path);
     const payload = JSON.stringify(entries);
@@ -161,7 +218,18 @@ export function ReaderHtml({
   }, [documentReady, imageBatch]);
 
   useEffect(() => {
-    if (!documentReady) return;
+    if (!documentReady || !document) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.start(' + JSON.stringify(navigationRevision) + '); true;',
+    );
+  }, [documentReady, document?.id]);
+
+  useEffect(() => {
+    if (!documentReady || !document) return;
+    if (flowAppliedTo.current !== document.id) {
+      flowAppliedTo.current = document.id;
+      if (JSON.stringify(document.flow) === JSON.stringify({ readingMode, pageDirection, pageTransition })) return;
+    }
     const flow = { readingMode, pageDirection, pageTransition };
     webRef.current?.injectJavaScript(
       'if (window.__reader) window.__reader.setFlow(' + JSON.stringify(flow) + ',' + JSON.stringify(navigationRevision) + '); true;',
@@ -169,6 +237,13 @@ export function ReaderHtml({
     // Navigation alone must not restart the flow or interrupt a gesture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentReady, readingMode, pageDirection, pageTransition]);
+
+  useEffect(() => {
+    if (!documentReady) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.syncNavigation(' + JSON.stringify(navigationRevision) + '); true;',
+    );
+  }, [documentReady, navigationRevision]);
 
   // React Native chooses the page; the document only renders that page. Keep
   // this after setFlow so returning to paginated mode reapplies the page only
@@ -213,26 +288,40 @@ export function ReaderHtml({
   }, [documentReady, theme, preferences.tintImages]);
 
   useEffect(() => {
-    if (documentReady) {
-      send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }));
+    if (!documentReady || !document) return;
+    if (layoutAppliedTo.current !== document.id) {
+      layoutAppliedTo.current = document.id;
+      const current = textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate });
+      if (JSON.stringify(document.layout) === JSON.stringify(current)) return;
+      send('setLayout', current);
+      return;
     }
-  }, [documentReady, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate]);
+    send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }));
+  }, [documentReady, document?.id, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate]);
 
   useEffect(() => {
-    if (!documentReady) return;
-    let cancelled = false;
-
+    if (!documentReady || !document || !initialFont) return;
+    if (fontDocumentId.current !== document.id) {
+      fontDocumentId.current = document.id;
+      appliedFont.current = document.fontId ?? initialFont.id;
+    }
+    if (appliedFont.current === font) return;
+    let active = true;
     webFont(font).then((face) => {
-      if (!cancelled) send('setFont', face);
+      if (!active) return;
+      currentFont.current = { id: font, value: face };
+      send('setFont', face);
+      appliedFont.current = font;
     }).catch((error) => {
-      if (!cancelled) {
-        console.warn('Could not load reader font:', error);
-        send('setFont', { faces: '', stack: 'serif' });
-      }
+      if (!active) return;
+      console.warn('Could not load reader font:', error);
+      const fallback = { faces: '', stack: 'serif' };
+      currentFont.current = { id: font, value: fallback };
+      send('setFont', fallback);
+      appliedFont.current = font;
     });
-
-    return () => { cancelled = true; };
-  }, [documentReady, font]);
+    return () => { active = false; };
+  }, [documentReady, document?.id, font, initialFont]);
 
   function send(method: 'setAppearance' | 'setLayout' | 'setFont', payload: object) {
     webRef.current?.injectJavaScript(
@@ -243,7 +332,7 @@ export function ReaderHtml({
   return (
     <TypedWebView
       ref={webRef}
-      source={document.source}
+      source={document?.source ?? { html: '<!doctype html><html></html>' }}
       originWhitelist={['*']}
       javaScriptEnabled
       scrollEnabled={readingMode === 'continuous'}
@@ -258,7 +347,7 @@ export function ReaderHtml({
         } catch {
           return;
         }
-        if (!message || message.documentId !== document.id) return;
+        if (!message || !document || message.documentId !== document.id) return;
         if (message.type === 'ready') {
           setReadyDocumentId(document.id);
           onMessage({ type: 'ready', documentId: document.id });

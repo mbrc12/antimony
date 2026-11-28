@@ -127,11 +127,11 @@ export default function Reader() {
         <SvgRasterizer ref={rasterRef} onReady={() => setRasterReady(true)} />
       </View>
       {phase.status === 'loading' && (
-        <LoadingScreen progress={phase.progress} detail={phase.detail} cover={phase.cover} pageTheme={pageTheme} />
+        <LoadingScreen progress={Math.min(phase.progress, 0.95)} detail={phase.detail} cover={phase.cover} pageTheme={pageTheme} />
       )}
       {phase.status === 'ready' && (saved === undefined || !preferencesLoaded) && (
         <LoadingScreen
-          progress={1}
+          progress={0.95}
           detail={!preferencesLoaded ? 'Loading your settings' : 'Restoring your place'}
           cover={phase.cover}
           pageTheme={pageTheme}
@@ -206,7 +206,7 @@ function ReaderScreen({
   files,
   book,
   readImage,
-  cover: _cover,
+  cover,
 }: {
   bookId?: string;
   savedPosition: ReadingPosition | null;
@@ -230,6 +230,7 @@ function ReaderScreen({
   const navigationRevision = useReader((state) => state.navigationRevision);
   const turnDirection = useReader((state) => state.turnDirection);
   const fontReady = useReader((state) => state.fontReady);
+  const initialPositionApplied = useReader((state) => state.initialPositionApplied);
   const scrollCommand = useReader((state) => state.scrollCommand);
   const resolveRevision = useReader((state) => state.resolveRevision);
   const anchor = useReader((state) => state.anchor);
@@ -251,6 +252,7 @@ function ReaderScreen({
   const scrollApplied = useReader((state) => state.scrollApplied);
   const layout = useReader((state) => state.layout);
   const documentStarted = useReader((state) => state.documentStarted);
+  const initialPositionAppliedNow = useReader((state) => state.initialPositionAppliedNow);
   const fontReadyNow = useReader((state) => state.fontReadyNow);
   const setPreferences = useReader((state) => state.setPreferences);
   const setScrollCommand = useReader((state) => state.setScrollCommand);
@@ -348,6 +350,10 @@ function ReaderScreen({
   };
 
   const onMessage = (message: ReaderHtmlMessage): void => {
+    if (message.type === 'documentStarting') {
+      documentStarted();
+      return;
+    }
     if (message.type === 'ready') {
       imageDelivery.onDocumentReady(message.documentId);
       documentStarted();
@@ -399,11 +405,23 @@ function ReaderScreen({
     }
     if (message.type === 'scrollApplied') {
       scrollApplied(message.commandRevision, message.navigationRevision);
+      const current = useReader.getState();
+      if (current.preferences.readingMode === 'continuous' && current.paging.targetResolved
+        && current.scrollCommand?.revision === message.commandRevision
+        && message.navigationRevision === current.navigationRevision) initialPositionAppliedNow();
       return;
     }
     if (message.type === 'offsetScroll' || message.type === 'anchorScroll') {
       const expected = message.type === 'offsetScroll' ? 'offset' : 'anchor';
       settleScroll(expected, message.top, message.navigationRevision);
+    }
+    if (message.type === 'pageApplied') {
+      const current = useReader.getState();
+      if (current.preferences.readingMode === 'paginated' && current.paging.targetResolved
+        && current.paging.pages !== null && message.page === current.paging.page
+        && message.pages === current.paging.pages
+        && message.navigationRevision === current.navigationRevision) initialPositionAppliedNow();
+      return;
     }
     if (message.type === 'pageSettled') {
       // The document reports the absolute result because multiple gestures can
@@ -549,6 +567,10 @@ function ReaderScreen({
         }}
       />
 
+      {!initialPositionApplied && <View style={StyleSheet.absoluteFill}>
+        <LoadingScreen progress={0.95} detail="Preparing your place" cover={cover} pageTheme={pageTheme} />
+      </View>}
+
       <ReaderSettingsSheet
         ref={settingsRef}
         value={preferences}
@@ -558,6 +580,7 @@ function ReaderScreen({
             showError({ title: 'Could not save reader settings', message: `The previous settings will remain active.\n\n${errorDetail(error)}` });
             return;
           }
+          if (patch.font !== undefined && patch.font !== preferences.font) documentStarted();
         }}
       />
 

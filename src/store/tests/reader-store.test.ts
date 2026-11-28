@@ -34,6 +34,18 @@ function resetReader(): void {
   useReader.getState().begin({ chapterIndex: 0, preferences: testPreferences, saved: null });
 }
 
+test('startup position readiness resets per session and is acknowledged in the store', () => {
+  resetReader();
+  assert.equal(useReader.getState().initialPositionApplied, false);
+  useReader.getState().initialPositionAppliedNow();
+  assert.equal(useReader.getState().initialPositionApplied, true);
+  useReader.getState().documentStarted();
+  assert.equal(useReader.getState().initialPositionApplied, false);
+  useReader.getState().initialPositionAppliedNow();
+  resetReader();
+  assert.equal(useReader.getState().initialPositionApplied, false, 'a new book cannot inherit the prior session acknowledgment');
+});
+
 test('a direct page jump survives later page-map remeasurement', () => {
   resetReader();
   useReader.getState().layout(map);

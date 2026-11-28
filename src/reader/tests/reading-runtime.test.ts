@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { readingRuntime } from '../reading-runtime';
 import { initialPagingState, reducePagingState } from '../paging-state';
 
-type Message = { type: string; href?: string; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; progress?: { mode: string; fraction?: number } };
+type Message = { type: string; href?: string; navigationRevision?: number; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; progress?: { mode: string; fraction?: number } };
 
 /** A minimal DOM for testing the document's stateless measurement and commands. */
 function documentRuntime(
@@ -12,6 +12,8 @@ function documentRuntime(
   transition: 'instant' | 'fade' | 'slide' = 'slide',
   direction: 'horizontal' | 'vertical' = 'horizontal',
   deferTimers = false,
+  fontReady?: (callback: () => void) => void,
+  autoStart = true,
 ) {
   let width = 377.28125;
   let scrollWidth = 10941;
@@ -41,7 +43,7 @@ function documentRuntime(
     matchMedia: () => ({ matches: false }),
     getSelection: () => null,
     ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
-  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void; showScroll: (top: number) => void; setFlow: (value: object, revision?: number) => void; measure: () => void; resolveAnchor: (anchor: string, chapter: number) => boolean; resolveOffset: (offset: number, chapter: number) => boolean } };
+  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void; showScroll: (top: number) => void; setFlow: (value: object, revision?: number) => void; start: (revision: number) => void; syncNavigation: (revision: number) => void; setFont: (font: { faces: string; stack: string }) => void; measure: () => void; resolveAnchor: (anchor: string, chapter: number) => boolean; resolveOffset: (offset: number, chapter: number) => boolean } };
   // Text positions are modeled per character so tests can cover a node that
   // spans pages, as browser Range geometry does in the actual reader.
   let characterPage = (index: number) => Math.floor(index / 40);
@@ -125,10 +127,12 @@ function documentRuntime(
     contains: () => true,
     getBoundingClientRect: () => ({ width: 377.28125, left: 0, top: 0, bottom: 700 }),
   };
+  const fontSheet = { textContent: '' };
   const document = Object.assign(new EventTarget(), {
+    fonts: { ready: { then(callback: () => void) { (fontReady ?? ((ready) => ready()))(callback); } } },
     documentElement: root,
     scrollingElement: scroller,
-    getElementById: (id: string) => id === 'reader-scroll' ? viewport : id === 'reader-content' ? content : id === 'duplicate' ? anchor : null,
+    getElementById: (id: string) => id === 'reader-scroll' ? viewport : id === 'reader-content' ? content : id === 'reader-font' ? fontSheet : id === 'duplicate' ? anchor : null,
     getElementsByName: () => [],
     caretRangeFromPoint: () => caretNode ? { startContainer: caretNode, startOffset: caretOffset } : null,
     createRange: () => {
@@ -181,6 +185,12 @@ function documentRuntime(
     requestAnimationFrame: (callback: (time: number) => void) => { const id = ++nextFrame; frames.set(id, callback); return id; },
     cancelAnimationFrame: (id: number) => { frames.delete(id); },
   });
+  if (autoStart) {
+    window.__reader.start(0);
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const callback of pending) callback(0);
+  }
   return {
     window, document, messages, viewport, scroller, vars, opacityChanges, contentStyle, image,
     resize(nextWidth: number, nextScrollWidth: number) {
@@ -214,6 +224,27 @@ function documentRuntime(
     get rangeQueries() { return rangeQueries; },
   };
 }
+
+test('startup waits for web fonts before announcing ready or measuring pages', () => {
+  let releaseFonts!: () => void;
+  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => { releaseFonts = callback; }, false);
+  assert.equal(doc.messages.some((message) => message.type === 'ready' || message.type === 'pages'), false);
+  releaseFonts();
+  assert.equal(doc.messages.some((message) => message.type === 'ready'), true);
+  assert.equal(doc.messages.some((message) => message.type === 'pages'), false);
+  doc.window.__reader.start(9);
+  doc.frame(0);
+  assert.equal(doc.messages.find((message) => message.type === 'pages')?.navigationRevision, 9);
+  assert.equal(doc.messages.some((message) => message.type === 'fontReady'), true);
+});
+
+test('live font changes update the existing runtime and request fresh geometry', () => {
+  const doc = documentRuntime('paginated');
+  const before = doc.messages.filter((message) => message.type === 'pages').length;
+  doc.window.__reader.setFont({ faces: '@font-face {}', stack: 'Reader-Other, serif' });
+  assert.ok(doc.messages.filter((message) => message.type === 'pages').length > before);
+  assert.equal(doc.vars.get('--font-family'), 'Reader-Other, serif');
+});
 
 test('the document measures fractional-width columns without choosing a page', () => {
   const doc = documentRuntime('paginated');
@@ -381,6 +412,11 @@ test('only explicit page commands move the paginated viewport', () => {
   const doc = documentRuntime('paginated');
   doc.window.__reader.showPage(28);
   assert.ok(Math.abs(doc.viewport.scrollLeft - 27 * 377.28125) < 1);
+  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 28);
+  doc.window.__reader.showPage(100);
+  const applied = doc.messages.filter((message) => message.type === 'pageApplied').at(-1);
+  assert.equal(applied?.page, 29, 'the acknowledgment reports the page actually clamped into view');
+  assert.equal(applied?.pages, 29);
   const position = doc.viewport.scrollLeft;
   doc.resize(377.28125, 10941);
   assert.equal(doc.viewport.scrollLeft, position, 'remeasure does not pick or change a page');
@@ -791,6 +827,26 @@ test('native page fades remain owned through fade-in despite matching acknowledg
   assert.equal(doc.contentStyle.transition, '');
 });
 
+test('a TOC target at an active snap origin stays instant after revision sync', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  const jobs: Array<{ callback: () => void; skipped: number }> = [];
+  Object.assign(doc.document, {
+    startViewTransition(callback: () => void) {
+      const job = { callback, skipped: 0 };
+      jobs.push(job);
+      return { ready: Promise.resolve(), finished: new Promise<void>(() => {}), skipTransition() { job.skipped++; } };
+    },
+  });
+  doc.window.__reader.showPage(1, 0, 1, 0);
+  doc.window.__reader.showPage(2, 1, 1, 1);
+  assert.equal(jobs.length, 1, 'the first navigation has an in-flight snap');
+  doc.window.__reader.syncNavigation(2);
+  doc.window.__reader.showPage(1, 1, 1, 2);
+  assert.equal(jobs[0].skipped, 1, 'the newer TOC target cancels the old snap');
+  assert.equal(doc.viewport.scrollLeft, 0, 'the origin target is applied immediately');
+  assert.equal(jobs.length, 1, 'unchanged animation key keeps TOC navigation instant');
+});
+
 test('stale asynchronous snapshot callbacks cannot overwrite a newer navigation', async () => {
   const doc = documentRuntime('paginated', 'slide');
   const jobs: Array<{ callback: () => void; resolve: () => void; skipped: number }> = [];
@@ -900,7 +956,7 @@ test('a pending location report does not report an uncommitted drag preview', ()
   assert.equal(doc.messages.filter((message) => message.type === 'location').length, 1);
 });
 
-test('a fresh navigation animates even when the animation key does not change', () => {
+test('a fresh navigation stays instant unless the animation key changes', () => {
   const doc = documentRuntime('paginated', 'slide');
   let transitions = 0;
   Object.assign(doc.document, {
@@ -912,9 +968,9 @@ test('a fresh navigation animates even when the animation key does not change', 
   });
   doc.window.__reader.showPage(1, 0, 1, 4);
   assert.equal(transitions, 0, 'the first command after load is not animated');
-  // A tap can deliver a new revision with an unchanged key.
   doc.window.__reader.showPage(3, 0, 1, 5);
-  assert.equal(transitions, 1, 'the fresh revision still animates the turn');
-  doc.window.__reader.showPage(3, 0, 1, 5);
-  assert.equal(transitions, 1, 'a repeated command for the same page is not re-animated');
+  assert.equal(transitions, 0, 'a TOC jump with an unchanged animation key is instant');
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 3);
+  doc.window.__reader.showPage(4, 1, 1, 6);
+  assert.equal(transitions, 1, 'an explicit animated turn still transitions');
 });

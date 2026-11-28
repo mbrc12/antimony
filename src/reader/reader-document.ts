@@ -9,6 +9,7 @@ export function buildReaderDocument(
   language?: string,
   hyphenate?: boolean,
   documentId = '',
+  initialFont?: { stack: string; faces: string },
 ): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
   return `<!DOCTYPE html>
@@ -48,7 +49,7 @@ html[data-page-transition="fade"]::view-transition-group(reader-page) {
 }
 html[data-page-transition="slide"]::view-transition-group(reader-page) {
   animation-duration: ${config.pagination.slideMs}ms;
-  animation-timing-function: cubic-bezier(0.33, 0.06, 0.22, 1);
+  animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 ::view-transition-old(reader-page),
 ::view-transition-new(reader-page) {
@@ -65,9 +66,7 @@ html[data-page-transition="slide"]::view-transition-group(reader-page) {
 }
 html[data-page-transition="slide"]::view-transition-old(reader-page) {
   z-index: 2;
-  /* A gentle start and a long, soft landing: the page neither jerks away nor
-     stops dead against the screen edge. */
-  animation: page-slide-forward ${config.pagination.slideMs}ms cubic-bezier(0.33, 0.06, 0.22, 1);
+  animation: page-slide-forward ${config.pagination.slideMs}ms cubic-bezier(0.22, 0.61, 0.36, 1);
   box-shadow: 0 0 12px rgb(0 0 0 / 0.18);
 }
 html[data-page-transition="slide"][data-turn-direction="backward"]::view-transition-old(reader-page) {
@@ -89,7 +88,8 @@ html[data-page-transition="fade"]::view-transition-new(reader-page) {
   animation: page-fade-in ${config.pagination.crossfadeMs}ms cubic-bezier(0.8, 0, 0.2, 1) both;
 }
 </style>
-<style id="reader-font"></style>
+<style id="reader-font">${initialFont?.faces ?? ''}</style>
+<style>:root { --font-family: ${initialFont?.stack ?? 'serif'}; }</style>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
