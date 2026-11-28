@@ -7,6 +7,7 @@ import { parseEpub } from '../epub';
 import type { BookMeta } from '../epub/types';
 import { READING_PROGRESS_SCHEMA, UPSERT_READING_PROGRESS, type ReadingPosition } from './reading-progress';
 import { serializeWrite } from './write-queue';
+import { archiveHash, rasterCacheKey } from '@/images/raster';
 
 /** A book imported into the app's durable document storage. */
 export interface LibraryBook {
@@ -203,8 +204,11 @@ export function deleteImportedBook(id: string): Promise<void> {
     if (!row) throw new Error('The book is no longer in the library.');
     const bookFile = new File(row.uri);
     const coverFile = new File(booksDirectory, `${id}.cover.json`);
+    // The durable illustration cache belongs to this book alone.
+    const illustrations = new Directory(Paths.document, 'illustrations', rasterCacheKey(archiveHash(row.uri)));
     if (bookFile.exists) bookFile.delete();
     if (coverFile.exists) coverFile.delete();
+    if (illustrations.exists) illustrations.delete();
     await db.withTransactionAsync(async () => {
       await db.runAsync('DELETE FROM reading_progress WHERE book_id = ?', id);
       await db.runAsync('DELETE FROM book_percent WHERE book_id = ?', id);

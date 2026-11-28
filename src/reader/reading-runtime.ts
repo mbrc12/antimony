@@ -276,8 +276,6 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       try { motion.transition.skipTransition(); } catch (error) { /* A finished transition is already inert. */ }
     }
     activeMotion = null;
-    settlingPage = null;
-    settlingOriginPage = null;
     content.style.opacity = '1';
     content.style.transition = '';
     delete root.dataset.turnDirection;
@@ -304,17 +302,18 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
     const explicitNavigation = revision != null ? Number(revision) > navigationRevision : lastAnimKey !== -1 && key > lastAnimKey;
     if (!acceptNavigation(revision)) return;
-    const animatedNavigation = lastAnimKey !== -1 && key > lastAnimKey;
-    const ownedTarget = drag
-      ? drag.startPage
-      : activeMotion?.target ?? settlingPage;
-    const ownedOrigin = drag
-      ? drag.originPage
-      : activeMotion?.originPage ?? settlingOriginPage;
-    if ((drag || activeMotion || settlingPage !== null)
+    // A fresh navigation that actually moves the page animates. Taps, swipes
+    // and keyboard turns all land here, so none of them depends on a key
+    // having arrived before the page did.
+    const animatedNavigation = explicitNavigation
+      ? page !== pageAtLeft(viewport.scrollLeft)
+      : lastAnimKey !== -1 && key > lastAnimKey;
+    const ownedTarget = drag ? drag.startPage : activeMotion?.target;
+    const ownedOrigin = drag ? drag.originPage : activeMotion?.originPage;
+    if ((drag || activeMotion)
       && !explicitNavigation
       && (page === ownedTarget || page === ownedOrigin)) return;
-    if (drag || activeMotion || settlingPage !== null) {
+    if (drag || activeMotion) {
       const cancelledGesture = Boolean(drag || activeMotion?.kind === 'gesture');
       drag = null;
       invalidateMotion();
@@ -323,7 +322,6 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
 
     const left = (page - 1) * pageWidth();
     const animate = animatedNavigation;
-    if (lastAnimKey === -1) lastAnimKey = key;
     lastAnimKey = key;
     content.style.opacity = '1';
     content.style.transition = '';
@@ -334,7 +332,8 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       postLocation();
     };
     const transition = root.dataset.pageTransition;
-    if (!animate || reduceMotion.matches) {
+    // The first command positions the book; there is no page to slide from.
+    if (!animate || reduceMotion.matches || root.dataset.pending != null) {
       place();
       return;
     }
@@ -354,27 +353,44 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       });
       return;
     }
+    if (transition === 'fade' && document.startViewTransition) {
+      // A crossfade snapshot: old and new pages dissolve into each other, so
+      // the page never flashes the bare paper colour.
+      const running = document.startViewTransition(() => {
+        if (activeMotion === motion && operationToken === motion.token) place();
+      });
+      motion.transition = running;
+      running.ready.catch(() => {});
+      running.finished.catch(() => {}).finally(() => {
+        if (activeMotion !== motion) return;
+        activeMotion = null;
+      });
+      return;
+    }
     if (transition !== 'fade') {
       activeMotion = null;
       place();
       return;
     }
-    content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-out';
-    content.style.opacity = '0';
+    // Without view transitions there is no second layer to cross-dissolve, so
+    // dip only slightly: enough to signal the turn, not enough to flash.
+    const half = ${Math.round(config.pagination.crossfadeMs / 2)};
+    content.style.transition = 'opacity ' + half + 'ms ease-in-out';
+    content.style.opacity = '0.75';
     fadeTimer = setTimeout(() => {
       if (activeMotion !== motion || operationToken !== motion.token) return;
       place();
       requestAnimationFrame(() => {
         if (activeMotion !== motion || operationToken !== motion.token) return;
-        content.style.transition = 'opacity ${Math.round(config.pagination.crossfadeMs / 2)}ms ease-in';
+        content.style.transition = 'opacity ' + half + 'ms ease-in-out';
         content.style.opacity = '1';
         fadeTimer = setTimeout(() => {
           if (activeMotion !== motion || operationToken !== motion.token) return;
           content.style.transition = '';
           activeMotion = null;
-        }, ${Math.round(config.pagination.crossfadeMs / 2)});
+        }, half);
       });
-    }, ${Math.round(config.pagination.crossfadeMs / 2)});
+    }, half);
   }
 
   function setVars(vars) {
@@ -746,26 +762,20 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   // page, settles back, or asks React Native to change chapter at an edge.
   let drag = null;
   let snapFrame;
-  let settlingPage = null;
-  let settlingOriginPage = null;
   const SNAP_MS = ${config.pagination.slideMs};
 
-  function settleTo(page, done, direction, originPage) {
+  function settleTo(page, done, originPage) {
     cancelAnimationFrame(snapFrame);
     const left = (page - 1) * pageWidth();
     const from = viewport.scrollLeft;
     const distance = left - from;
     const motion = { token: ++operationToken, target: page, originPage, kind: 'gesture' };
     activeMotion = motion;
-    settlingPage = page;
-    settlingOriginPage = originPage;
     const finish = () => {
       if (activeMotion !== motion || operationToken !== motion.token) return;
       viewport.scrollLeft = left;
       postPagePreview(page);
       activeMotion = null;
-      settlingPage = null;
-      settlingOriginPage = null;
       content.style.opacity = '1';
       content.style.transition = '';
       done();
@@ -796,8 +806,10 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const started = performance.now();
     const step = (now) => {
       if (activeMotion !== motion || operationToken !== motion.token) return;
-      const progress = Math.min(1, (now - started) / SNAP_MS);
-      const eased = 1 - Math.pow(1 - progress, 3);
+      const progress = Math.max(0, Math.min(1, (now - started) / SNAP_MS));
+      // Smoothstep: zero velocity at both ends, so the snap eases out of the
+      // finger and settles instead of stopping abruptly.
+      const eased = progress * progress * (3 - 2 * progress);
       viewport.scrollLeft = from + distance * eased;
       postPagePreview(pageAtLeft(viewport.scrollLeft));
       if (progress < 1) snapFrame = requestAnimationFrame(step);
@@ -839,11 +851,10 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     }
     if (drag) cancelGestureToOrigin();
     suppressedClick = null;
-    // Finish an interrupted turn at its intended destination before using it
-    // as the next gesture's origin. This also prevents a touch from discarding
-    // a native fade command halfway through its timer.
-    const startPage = activeMotion?.target ?? settlingPage ?? pageAtLeft(viewport.scrollLeft);
-    const originPage = activeMotion?.originPage ?? settlingOriginPage ?? startPage;
+    // A new gesture starts from the interrupted snap's destination, never its
+    // transient scroll position. Invalidation fences its pending frame/timer.
+    const startPage = activeMotion?.target ?? pageAtLeft(viewport.scrollLeft);
+    const originPage = activeMotion?.originPage ?? startPage;
     if (activeMotion) invalidateMotion(true);
     drag = {
       navigationRevision,
@@ -909,7 +920,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       settleTo(from, () => {
         post({ type: 'pageSettled', page: from, navigationRevision: gesture.navigationRevision });
         postLocation();
-      }, 0, from);
+      }, from);
       return;
     }
     // A turn accepted by either distance or recent momentum also generates a
@@ -925,13 +936,13 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     if (target < 1 || target > (pageChapter.length || 1)) {
       // Beyond the book: show the edge page and stop there.
       const edgePage = clamp(target, 1, pageChapter.length || 1);
-      settleTo(edgePage, () => post({ type: 'pageSettled', page: edgePage, navigationRevision: gesture.navigationRevision }), forward ? 1 : -1, from);
+      settleTo(edgePage, () => post({ type: 'pageSettled', page: edgePage, navigationRevision: gesture.navigationRevision }), from);
       return;
     }
     settleTo(target, () => {
       post({ type: 'pageSettled', page: target, navigationRevision: gesture.navigationRevision });
       postLocation();
-    }, forward ? 1 : -1, from);
+    }, from);
   }
 
   document.addEventListener('touchend', (event) => endDrag(false, event.changedTouches?.[0]));

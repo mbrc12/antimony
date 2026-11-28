@@ -28,7 +28,6 @@ import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
 import { loadReadingPosition, saveReadingPosition } from '@/library';
 import { calculateBookProgress, normalizeReadingPosition, type ReadingPosition } from '@/library/reading-progress';
-import { aiBookId } from '@/ai/types';
 import { useAi } from '@/store/ai-store';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
@@ -36,6 +35,9 @@ import type { WholeBook } from '@/reader/book-html';
 import { imageWindow } from '@/reader/image-batch';
 import { useImageDelivery } from '@/reader/use-image-delivery';
 import { resolvePath } from '@/epub/parse';
+import { SvgRasterizer, type RasterHandle } from '@/images/rasterizer';
+import { bytesToBase64 } from '@/images/base64';
+import type { RasterJob } from '@/images/raster';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import type { ReadingProgress } from '@/reader/reading-runtime';
 import type { BookMeta } from '@/epub/types';
@@ -71,7 +73,24 @@ function FadeContents({
 export default function Reader() {
   const showError = useErrorDialog();
   const { uri, id } = useLocalSearchParams<{ uri?: string; id?: string }>();
-  const { phase } = useSampleBook(uri);
+  const rasterRef = useRef<RasterHandle>(null);
+  const [rasterReady, setRasterReady] = useState(false);
+  // Illustrations are rendered to PNG before the book opens, so the reader
+  // WebView never has to draw large vectors.
+  const renderSvg = useCallback((job: RasterJob, size: { width: number; height: number }) => {
+    const handle = rasterRef.current;
+    if (!handle?.ready()) return Promise.reject(new Error('The illustration renderer is not ready.'));
+    const dataUrl = `data:image/svg+xml;base64,${bytesToBase64(job.bytes)}`;
+    return handle.rasterize({ dataUrl, width: size.width, height: size.height });
+  }, []);
+  const { phase } = useSampleBook(uri, rasterReady ? renderSvg : undefined, rasterReady);
+  // If the hidden renderer never reports ready, open the book with vector
+  // illustrations rather than waiting forever.
+  useEffect(() => {
+    if (rasterReady) return;
+    const timer = setTimeout(() => setRasterReady(true), 8000);
+    return () => clearTimeout(timer);
+  }, [rasterReady]);
   const [saved, setSaved] = useState<ReadingPosition | null | undefined>(undefined);
   const preferencesLoaded = useReader((state) => state.preferencesLoaded);
   const loadPreferences = useReader((state) => state.loadPreferences);
@@ -104,11 +123,19 @@ export default function Reader() {
       {/* The reader owns every horizontal touch (page turns). The native
           swipe-to-pop gesture must not steal them. */}
       <Stack.Screen options={{ gestureEnabled: false }} />
+      <View style={styles.hiddenRenderer}>
+        <SvgRasterizer ref={rasterRef} onReady={() => setRasterReady(true)} />
+      </View>
       {phase.status === 'loading' && (
-        <LoadingScreen progress={phase.progress} cover={phase.cover} pageTheme={pageTheme} />
+        <LoadingScreen progress={phase.progress} detail={phase.detail} cover={phase.cover} pageTheme={pageTheme} />
       )}
       {phase.status === 'ready' && (saved === undefined || !preferencesLoaded) && (
-        <LoadingScreen progress={1} cover={phase.cover} pageTheme={pageTheme} />
+        <LoadingScreen
+          progress={1}
+          detail={!preferencesLoaded ? 'Loading your settings' : 'Restoring your place'}
+          cover={phase.cover}
+          pageTheme={pageTheme}
+        />
       )}
       {phase.status === 'ready' && saved !== undefined && preferencesLoaded && (
         <ReaderScreen
@@ -129,10 +156,13 @@ export default function Reader() {
 
 function LoadingScreen({
   progress,
+  detail,
   cover,
   pageTheme,
 }: {
   progress: number;
+  /** What the loader is doing right now, under the bar. */
+  detail?: string;
   cover: Parameters<typeof BookCover>[0]['cover'];
   pageTheme: PageTheme;
 }) {
@@ -160,6 +190,9 @@ function LoadingScreen({
       >
         <Animated.View style={[styles.barFill, { backgroundColor: pageTheme.ink }, barFillStyle]} />
       </View>
+      <Text numberOfLines={1} style={[styles.loadingDetail, { color: pageTheme.inkDimmed }]}>
+        {detail ?? ' '}
+      </Text>
     </View>
   );
 }
@@ -216,7 +249,6 @@ function ReaderScreen({
   const reflowTarget = useReader((state) => state.reflowTarget);
   const settleScroll = useReader((state) => state.settleScroll);
   const scrollApplied = useReader((state) => state.scrollApplied);
-  const turnPageInStore = useReader((state) => state.turnPage);
   const layout = useReader((state) => state.layout);
   const documentStarted = useReader((state) => state.documentStarted);
   const fontReadyNow = useReader((state) => state.fontReadyNow);
@@ -380,13 +412,8 @@ function ReaderScreen({
       return;
     }
     if (message.type === 'tap') {
-      const currentPreferences = useReader.getState().preferences;
-      if (currentPreferences.readingMode === 'paginated') {
-        const position = currentPreferences.pageDirection === 'vertical' ? message.y : message.x;
-        if (position < 0.3) { turnPageInStore(-1); return; }
-        if (position > 0.7) { turnPageInStore(1); return; }
-      }
-      // A tap that changes nothing must not cancel "enter at the end".
+      // Taps toggle the controls only: pages turn by swiping, so a tap can
+      // never be mistaken for a turn.
       toggleChrome();
     }
     if (message.type === 'link') followLink(message.href, message.chapter);
@@ -660,7 +687,9 @@ function ToolbarPill({ pageTheme, style, contentStyle, children }: {
 }
 
 const styles = StyleSheet.create({
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 28 },
+  hiddenRenderer: { position: 'absolute', width: 1, height: 1, opacity: 0, top: 0, left: 0 },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 20 },
+  loadingDetail: { fontSize: 12, minHeight: 16 },
   barTrack: { height: controls.loadingBarHeight, borderRadius: controls.loadingBarHeight, overflow: 'hidden' },
   barFill: { height: '100%', borderRadius: controls.loadingBarHeight },
 });

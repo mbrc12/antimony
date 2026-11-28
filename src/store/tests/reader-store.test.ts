@@ -466,3 +466,16 @@ test('store actions update committed page progress and replace transient preview
   useReader.getState().settlePage(4, revision);
   assert.deepEqual(useReader.getState().progress, { mode: 'paginated', page: 4, pages: 8 });
 });
+
+test('a page turn requests an animation while a direct jump does not', () => {
+  resetReader();
+  useReader.getState().layout(map);
+  const start = useReader.getState().turnKey;
+  useReader.getState().turnPage(1);
+  assert.equal(useReader.getState().paging.page, 2);
+  assert.equal(useReader.getState().turnKey, start + 1, 'a tap or swipe animates the turn');
+  useReader.getState().goToPage(6, false);
+  assert.equal(useReader.getState().turnKey, start + 1, 'a contents jump stays instant');
+  useReader.getState().goToPage(7);
+  assert.equal(useReader.getState().turnKey, start + 2);
+});

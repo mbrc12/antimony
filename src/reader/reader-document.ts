@@ -40,9 +40,19 @@ html.theme-wipe #reader-scroll { view-transition-name: theme-page; }
   from { clip-path: inset(0 0 100% 0); }
   to { clip-path: inset(0 0 0 0); }
 }
-::view-transition-group(reader-page) {
+/* Each transition matches its own child animations. A shorter group than the
+   child would remove the snapshot halfway and flash the live page. */
+html[data-page-transition="fade"]::view-transition-group(reader-page) {
   animation-duration: ${config.pagination.crossfadeMs}ms;
   animation-timing-function: ease-in-out;
+}
+html[data-page-transition="slide"]::view-transition-group(reader-page) {
+  animation-duration: ${config.pagination.slideMs}ms;
+  animation-timing-function: cubic-bezier(0.33, 0.06, 0.22, 1);
+}
+::view-transition-old(reader-page),
+::view-transition-new(reader-page) {
+  background: var(--page-bg);
 }
 /* Slide: the old page travels out over the new one, which stays put. */
 @keyframes page-slide-forward {
@@ -55,7 +65,9 @@ html.theme-wipe #reader-scroll { view-transition-name: theme-page; }
 }
 html[data-page-transition="slide"]::view-transition-old(reader-page) {
   z-index: 2;
-  animation: page-slide-forward ${config.pagination.slideMs}ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* A gentle start and a long, soft landing: the page neither jerks away nor
+     stops dead against the screen edge. */
+  animation: page-slide-forward ${config.pagination.slideMs}ms cubic-bezier(0.33, 0.06, 0.22, 1);
   box-shadow: 0 0 12px rgb(0 0 0 / 0.18);
 }
 html[data-page-transition="slide"][data-turn-direction="backward"]::view-transition-old(reader-page) {
@@ -63,6 +75,18 @@ html[data-page-transition="slide"][data-turn-direction="backward"]::view-transit
 }
 html[data-page-transition="slide"]::view-transition-new(reader-page) {
   animation: none;
+}
+/* Fast fade: the old page stays opaque underneath while the new one dissolves
+   in above it. Fading both at once shows the paper through the middle. */
+html[data-page-transition="fade"]::view-transition-old(reader-page) {
+  animation: none;
+}
+@keyframes page-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+html[data-page-transition="fade"]::view-transition-new(reader-page) {
+  animation: page-fade-in ${config.pagination.crossfadeMs}ms ease-in-out both;
 }
 </style>
 <style id="reader-font"></style>

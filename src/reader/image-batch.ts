@@ -8,6 +8,7 @@
 import { fromByteArray } from 'base64-js';
 import type { BookMeta } from '@/epub/types';
 import type { ReadEntry } from './content';
+import { isPng } from '@/images/raster';
 
 export interface ImageBatchEntry {
   path: string;
@@ -29,6 +30,16 @@ export function mediaTypeOf(meta: BookMeta, path: string): string | undefined {
   if (manifest?.mediaType.startsWith('image/')) return manifest.mediaType;
   const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
   return MEDIA_BY_EXTENSION[extension];
+}
+
+/**
+ * Bytes as they should be delivered: pre-rendered PNGs replace their SVG
+ * source, so the MIME type must follow the bytes, not the original path.
+ */
+export function deliveredImage(meta: BookMeta, path: string, bytes: Uint8Array): { mediaType: string; bytes: Uint8Array } | undefined {
+  if (isPng(bytes)) return { mediaType: 'image/png', bytes };
+  const mediaType = mediaTypeOf(meta, path);
+  return mediaType ? { mediaType, bytes } : undefined;
 }
 
 /**
@@ -58,13 +69,13 @@ export function chapterImageBatchResult(args: {
   for (const [path, owners] of imageChapters) {
     if (entries.length >= cap) break;
     if (excludedPaths?.has(path) || ![...owners].some((chapter) => wanted.has(chapter))) continue;
-    const mediaType = mediaTypeOf(meta, path);
-    const bytes = mediaType ? readImage(path) : undefined;
-    if (!mediaType || !bytes) {
+    const source = readImage(path);
+    const delivered = source ? deliveredImage(meta, path, source) : undefined;
+    if (!delivered) {
       unavailablePaths.push(path);
       continue;
     }
-    entries.push({ path, dataUrl: `data:${mediaType};base64,${fromByteArray(bytes)}` });
+    entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
   }
   return { entries, unavailablePaths };
 }

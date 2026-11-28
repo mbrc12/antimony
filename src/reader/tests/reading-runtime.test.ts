@@ -41,7 +41,7 @@ function documentRuntime(
     matchMedia: () => ({ matches: false }),
     getSelection: () => null,
     ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
-  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number) => void; showScroll: (top: number) => void; setFlow: (value: object) => void; measure: () => void; resolveAnchor: (anchor: string, chapter: number) => boolean; resolveOffset: (offset: number, chapter: number) => boolean } };
+  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void; showScroll: (top: number) => void; setFlow: (value: object, revision?: number) => void; measure: () => void; resolveAnchor: (anchor: string, chapter: number) => boolean; resolveOffset: (offset: number, chapter: number) => boolean } };
   // Text positions are modeled per character so tests can cover a node that
   // spans pages, as browser Range geometry does in the actual reader.
   let characterPage = (index: number) => Math.floor(index / 40);
@@ -560,8 +560,8 @@ test('fast-fade gesture release fades around a direct page commit', () => {
   assert.equal(doc.viewport.scrollLeft, 0, 'fade mode does not move the page strip under the finger');
   doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
-  assert.ok(doc.opacityChanges.includes('0') && doc.opacityChanges.includes('1'),
-    'fade mode hides and restores content rather than animating the page strip');
+  assert.ok(doc.opacityChanges.some((value) => Number(value) < 0.9) && doc.opacityChanges.includes('1'),
+    'the no-snapshot fallback dims slightly and restores content');
   assert.equal(doc.messages.filter((message) => message.type === 'pagePreview').at(-1)?.page, 2);
 });
 
@@ -597,6 +597,69 @@ test('cancelling a follow-up drag restores its interrupted snap target, not the 
   doc.frame(1000);
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
   assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, 2);
+});
+
+test('a rapid follow-up slide starts from the completed snap in either direction', () => {
+  for (const scenario of [
+    { start: 1, firstEnd: 80, secondEnd: 520, expected: 1 },
+    { start: 5, firstEnd: 520, secondEnd: 80, expected: 5 },
+  ]) {
+    const doc = documentRuntime('paginated', 'slide');
+    const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+    doc.window.__reader.showPage(scenario.start, 0);
+    const swipe = (from: number, to: number) => {
+      doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(from)] }));
+      doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(to)] }));
+      doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(to)] }));
+    };
+    swipe(300, scenario.firstEnd);
+    const firstTarget = scenario.start === 1 ? 2 : 4;
+    doc.frame(40);
+    assert.ok(doc.viewport.scrollLeft !== (firstTarget - 1) * 377.28125,
+      'first snap is still in flight before the follow-up gesture');
+    doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+    assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, firstTarget,
+      'the second touchstart immediately completes the first snap before movement');
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(scenario.secondEnd)] }));
+    doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(scenario.secondEnd)] }));
+    assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, scenario.expected,
+      'the second gesture starts from the first snap target and commits its own target');
+    doc.frame(1000);
+    assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, scenario.expected,
+      'the invalidated first animation cannot overwrite the second target');
+    assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, scenario.expected,
+      'native navigation receives settlement for the second target');
+  }
+});
+
+test('same-revision acknowledgment preserves a middle-page no-turn snap', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+  doc.window.__reader.setFlow({ readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, 7);
+  doc.window.__reader.showPage(5, -1, 1, 7);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(260)] }));
+  doc.frame(200); // let the short movement's velocity expire
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(260)] }));
+  doc.frame(40);
+  const inFlight = doc.viewport.scrollLeft;
+  assert.ok(inFlight > (5 - 1) * 377.28125, 'the no-turn snap is moving back toward page five');
+  doc.window.__reader.showPage(5, -1, 1, 7);
+  assert.equal(doc.viewport.scrollLeft, inFlight,
+    'an acknowledgment of the same page does not cancel its no-turn snap');
+  doc.frame(1000);
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 5);
+});
+
+test('flow and page commands accept the same revision and reject lower revisions', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  doc.window.__reader.setFlow({ readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'instant' }, 12);
+  doc.window.__reader.showPage(4, -1, 1, 12);
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 4,
+    'a page command at the flow revision remains valid');
+  doc.window.__reader.showPage(2, 99, -1, 11);
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 4,
+    'a stale lower-revision command cannot replace the current page');
 });
 
 test('cancelling a long drag from a middle page restores that same page', () => {
@@ -832,4 +895,23 @@ test('a pending location report does not report an uncommitted drag preview', ()
   doc.frame(1000);
   doc.runTimers();
   assert.equal(doc.messages.filter((message) => message.type === 'location').length, 1);
+});
+
+test('a fresh navigation animates even when the animation key does not change', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  let transitions = 0;
+  Object.assign(doc.document, {
+    startViewTransition(callback: () => void) {
+      transitions++;
+      callback();
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    },
+  });
+  doc.window.__reader.showPage(1, 0, 1, 4);
+  assert.equal(transitions, 0, 'the first command after load is not animated');
+  // A tap can deliver a new revision with an unchanged key.
+  doc.window.__reader.showPage(3, 0, 1, 5);
+  assert.equal(transitions, 1, 'the fresh revision still animates the turn');
+  doc.window.__reader.showPage(3, 0, 1, 5);
+  assert.equal(transitions, 1, 'a repeated command for the same page is not re-animated');
 });

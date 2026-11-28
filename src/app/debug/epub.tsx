@@ -23,7 +23,7 @@ function tocLines(nodes: TocNode[], depth: number): string[] {
 }
 
 export default function EpubDebug() {
-  const { phase } = useSampleBook();
+  const { phase } = useSampleBook(undefined, undefined);
 
   return (
     <ScrollView>

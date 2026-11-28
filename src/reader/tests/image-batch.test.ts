@@ -72,3 +72,32 @@ test('chapterImageBatch returns no entries for a non-positive cap', () => {
   const data = fixture(['images/a.png']);
   assert.deepEqual(chapterImageBatch({ ...data, chapters: [4], cap: 0 }), []);
 });
+
+test('pre-rendered PNG bytes are delivered with a PNG MIME type', () => {
+  const meta = {
+    manifest: { i0: { id: 'i0', href: 'a.svg', path: 'images/a.svg', mediaType: 'image/svg+xml', properties: [] } },
+  } as unknown as BookMeta;
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const entries = chapterImageBatch({
+    meta,
+    imageChapters: new Map([['images/a.svg', new Set([0])]]),
+    readImage: () => png,
+    chapters: [0],
+  });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].path, 'images/a.svg', 'the document key stays the original path');
+  assert.match(entries[0].dataUrl, /^data:image\/png;base64,/);
+});
+
+test('an SVG without a pre-rendered replacement keeps its SVG MIME type', () => {
+  const meta = {
+    manifest: { i0: { id: 'i0', href: 'a.svg', path: 'images/a.svg', mediaType: 'image/svg+xml', properties: [] } },
+  } as unknown as BookMeta;
+  const entries = chapterImageBatch({
+    meta,
+    imageChapters: new Map([['images/a.svg', new Set([0])]]),
+    readImage: () => new TextEncoder().encode('<svg/>'),
+    chapters: [0],
+  });
+  assert.match(entries[0].dataUrl, /^data:image\/svg\+xml;base64,/);
+});
