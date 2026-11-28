@@ -230,7 +230,7 @@
   },
   "pagination": {
     "swipeThreshold": 40,
-    "crossfadeMs": 140,
+    "crossfadeMs": 220,
     "slideMs": 240
   },
   "readerControls": {

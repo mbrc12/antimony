@@ -784,23 +784,13 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     postPagePreview(page);
     if (!distance || root.dataset.pageTransition === 'instant' || reduceMotion.matches) { finish(); return; }
     if (root.dataset.pageTransition === 'fade') {
-      const halfFade = ${Math.round(config.pagination.crossfadeMs / 2)};
-      content.style.transition = 'opacity ' + halfFade + 'ms ease-out';
-      content.style.opacity = '0';
-      fadeTimer = setTimeout(() => {
-        if (activeMotion !== motion || operationToken !== motion.token) return;
-        viewport.scrollLeft = left;
-        requestAnimationFrame(() => {
-          if (activeMotion !== motion || operationToken !== motion.token) return;
-          content.style.transition = 'opacity ' + halfFade + 'ms ease-in';
-          content.style.opacity = '1';
-          fadeTimer = setTimeout(() => {
-            if (activeMotion !== motion || operationToken !== motion.token) return;
-            content.style.transition = '';
-            finish();
-          }, halfFade);
-        });
-      }, halfFade);
+      if (!document.startViewTransition) { finish(); return; }
+      const running = document.startViewTransition(() => {
+        if (activeMotion === motion && operationToken === motion.token) viewport.scrollLeft = left;
+      });
+      motion.transition = running;
+      running.ready.catch(() => {});
+      running.finished.catch(() => {}).finally(finish);
       return;
     }
     const started = performance.now();

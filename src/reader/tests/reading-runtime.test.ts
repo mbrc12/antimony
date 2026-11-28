@@ -551,7 +551,7 @@ test('instant native navigation can supersede an active gesture with animKey -1'
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 5);
 });
 
-test('fast-fade gesture release fades around a direct page commit', () => {
+test('fast-fade gesture without snapshots turns instantly without dimming', () => {
   const doc = documentRuntime('paginated', 'fade');
   doc.window.__reader.showPage(1);
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
@@ -560,9 +560,34 @@ test('fast-fade gesture release fades around a direct page commit', () => {
   assert.equal(doc.viewport.scrollLeft, 0, 'fade mode does not move the page strip under the finger');
   doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
-  assert.ok(doc.opacityChanges.some((value) => Number(value) < 0.9) && doc.opacityChanges.includes('1'),
-    'the no-snapshot fallback dims slightly and restores content');
+  assert.ok(doc.opacityChanges.every((value) => Number(value) === 1), 'the fallback never blanks or dims the page');
   assert.equal(doc.messages.filter((message) => message.type === 'pagePreview').at(-1)?.page, 2);
+});
+
+test('fast-fade swipe uses a snapshot without blanking content', async () => {
+  const doc = documentRuntime('paginated', 'fade');
+  let callback!: () => void;
+  let resolve!: () => void;
+  Object.assign(doc.document, {
+    startViewTransition(update: () => void) {
+      callback = update;
+      return { ready: Promise.resolve(), finished: new Promise<void>((done) => { resolve = done; }) };
+    },
+  });
+  doc.window.__reader.showPage(1);
+  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
+  assert.equal(doc.viewport.scrollLeft, 0);
+  callback();
+  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
+  assert.ok(doc.opacityChanges.every((value) => Number(value) === 1));
+  doc.window.__reader.showPage(2);
+  assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false, 'acknowledgment preserves the active transition');
+  resolve();
+  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, 2);
 });
 
 test('fade and instant cancellation leave the page in place and restore origin progress', () => {
@@ -751,28 +776,6 @@ test('touch during a native fade preserves its destination and acknowledgments d
   doc.runTimers();
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 3,
     'the cancelled timer cannot overwrite the destination');
-});
-
-test('gesture fade settles only after both fade phases, and acknowledgments preserve fade-in', () => {
-  const doc = documentRuntime('paginated', 'fade', 'horizontal', true);
-  doc.window.__reader.showPage(1, 0);
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false);
-  doc.runNextTimer(); // fade-out completes and swaps page
-  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
-  doc.frame(16); // start fade-in
-  assert.match(doc.contentStyle.transition, /ease-in/);
-  assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false,
-    'settlement waits for the fade-in duration');
-  doc.window.__reader.showPage(2, 0); // native acknowledgment during fade-in
-  assert.match(doc.contentStyle.transition, /ease-in/,
-    'an acknowledgment must not clear the active fade-in');
-  doc.runNextTimer(); // fade-in completion
-  assert.equal(doc.contentStyle.transition, '');
-  assert.equal(doc.messages.filter((message) => message.type === 'pageSettled').at(-1)?.page, 2);
 });
 
 test('native page fades remain owned through fade-in despite matching acknowledgments', () => {

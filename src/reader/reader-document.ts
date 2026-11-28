@@ -86,7 +86,7 @@ html[data-page-transition="fade"]::view-transition-old(reader-page) {
   to { opacity: 1; }
 }
 html[data-page-transition="fade"]::view-transition-new(reader-page) {
-  animation: page-fade-in ${config.pagination.crossfadeMs}ms ease-in-out both;
+  animation: page-fade-in ${config.pagination.crossfadeMs}ms cubic-bezier(0.8, 0, 0.2, 1) both;
 }
 </style>
 <style id="reader-font"></style>
