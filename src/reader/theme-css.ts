@@ -134,15 +134,6 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   html[data-reading-mode="continuous"] #reader-content {
     column-width: auto;
   }
-  /* Continuous scroll renders a tall page; cull blocks far offscreen so the
-     compositor stops paying for them. contain-intrinsic-size: auto keeps
-     each block's last rendered height once it has been seen, so the scroll
-     position stays stable. Unsupported engines ignore both lines. */
-  html[data-reading-mode="continuous"] #reader-content section > * {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 300px;
-  }
-
   /* ── placeholder element styles — every value user-directed ── */
   #reader-content p:not(hgroup *, [epub\\:type~="z3998:poem"] *, [epub\\:type~="z3998:song"] *, [epub\\:type~="z3998:verse"] *) {
     margin-block: 0 ${config.reader.paragraphGapEm}em;
