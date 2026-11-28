@@ -5,7 +5,7 @@ import { unzipSync } from 'fflate';
 import { bookCover, type BookCover } from '@/reader/cover';
 import { parseEpub } from '../epub';
 import type { BookMeta } from '../epub/types';
-import { READING_PROGRESS_SCHEMA, UPSERT_READING_PROGRESS, type ReadingPosition } from './reading-progress';
+import { normalizeLogicalLocation, normalizeReadingPosition, READING_PROGRESS_MIGRATION_COLUMNS, READING_PROGRESS_SCHEMA, REBUILD_READING_PROGRESS_SQL, UPSERT_IMAGE_READING_LOCATION, UPSERT_READING_PROGRESS, type LogicalLocation, type ReadingPosition } from './reading-progress';
 import { serializeWrite } from './write-queue';
 import { archiveHash, rasterCacheKey } from '@/images/raster';
 
@@ -56,8 +56,21 @@ async function database(): Promise<SQLite.SQLiteDatabase> {
       ${READING_PROGRESS_SCHEMA}
       CREATE TABLE IF NOT EXISTS book_percent (book_id TEXT PRIMARY KEY NOT NULL, percent REAL);
     `);
+    await db.withTransactionAsync(async () => {
+      const columns = await db.getAllAsync<{ name: string; notnull: number }>('PRAGMA table_info(reading_progress)');
+      const names = new Set(columns.map((column) => column.name));
+      const legacyCharOffsetRequired = columns.find((column) => column.name === 'char_offset')?.notnull === 1;
+      for (const [index, sql] of READING_PROGRESS_MIGRATION_COLUMNS.entries()) {
+        const columnName = ['location_kind', 'image_identity_kind', 'image_identity', 'image_position'][index];
+        if (!names.has(columnName)) await db.execAsync(sql);
+      }
+      if (legacyCharOffsetRequired) await db.execAsync(REBUILD_READING_PROGRESS_SQL);
+    });
     return db;
-  })();
+  })().catch((error: unknown) => {
+    databasePromise = undefined;
+    throw error;
+  });
   return databasePromise;
 }
 
@@ -217,24 +230,74 @@ export function deleteImportedBook(id: string): Promise<void> {
   });
 }
 
-export async function loadReadingPosition(bookId: string): Promise<ReadingPosition | null> {
-  const db = await database();
-  return db.getFirstAsync<ReadingPosition>(
-    'SELECT chapter_index AS chapterIndex, char_offset AS charOffset FROM reading_progress WHERE book_id = ?', bookId,
-  );
-}
-
-export function saveReadingPosition(bookId: string, position: ReadingPosition, fraction: number | null): Promise<void> {
+/** Delete only saved positions and displayed progress percentages. */
+export function clearAllReadingData(): Promise<void> {
   return serializeWrite(async () => {
     const db = await database();
     await db.withTransactionAsync(async () => {
-      await db.runAsync(UPSERT_READING_PROGRESS, bookId, position.chapterIndex, position.charOffset);
+      await db.runAsync('DELETE FROM reading_progress');
+      await db.runAsync('DELETE FROM book_percent');
+    });
+  });
+}
+
+export async function loadReadingPosition(bookId: string): Promise<ReadingPosition | null> {
+  const db = await database();
+  const row = await db.getFirstAsync<ReadingPosition>(
+    "SELECT chapter_index AS chapterIndex, char_offset AS charOffset FROM reading_progress WHERE book_id = ? AND location_kind = 'text'", bookId,
+  );
+  return row ? normalizeReadingPosition(row, Number.MAX_SAFE_INTEGER) : null;
+}
+
+export async function loadLogicalLocation(bookId: string): Promise<LogicalLocation | null> {
+  const db = await database();
+  const row = await db.getFirstAsync<{
+    chapterIndex: number; kind: 'text' | 'image'; charOffset: number | null;
+    identityKind: 'id' | 'ordinal' | null; identity: string | null; imagePosition: number | null;
+  }>(`SELECT chapter_index AS chapterIndex, location_kind AS kind, char_offset AS charOffset,
+      image_identity_kind AS identityKind, image_identity AS identity, image_position AS imagePosition
+      FROM reading_progress WHERE book_id = ?`, bookId);
+  if (!row) return null;
+  let location: LogicalLocation;
+  if (row.kind === 'text') {
+    if (row.charOffset === null) return null;
+    location = { kind: 'text', chapterIndex: row.chapterIndex, charOffset: row.charOffset };
+  } else if (row.identityKind === 'id' && row.identity !== null && row.imagePosition !== null) {
+    location = { kind: 'image', chapterIndex: row.chapterIndex, image: { kind: 'id', id: row.identity }, imagePosition: row.imagePosition };
+  } else if (row.identityKind === 'ordinal' && row.identity !== null && row.imagePosition !== null) {
+    const ordinal = Number(row.identity);
+    if (!Number.isSafeInteger(ordinal) || ordinal < 0) return null;
+    location = { kind: 'image', chapterIndex: row.chapterIndex, image: { kind: 'ordinal', ordinal }, imagePosition: row.imagePosition };
+  } else return null;
+  return normalizeLogicalLocation(location, Number.MAX_SAFE_INTEGER);
+}
+
+export function saveLogicalLocation(bookId: string, location: LogicalLocation, fraction: number | null): Promise<void> {
+  const normalized = normalizeLogicalLocation(location, Number.MAX_SAFE_INTEGER);
+  if (!bookId.trim() || !normalized) return Promise.reject(new Error('Invalid reading location.'));
+  return serializeWrite(async () => {
+    const db = await database();
+    await db.withTransactionAsync(async () => {
+      if (normalized.kind === 'image') {
+        const identityKind = normalized.image.kind;
+        const identity = identityKind === 'id' ? normalized.image.id : String(normalized.image.ordinal);
+        await db.runAsync(
+          UPSERT_IMAGE_READING_LOCATION,
+          bookId, normalized.chapterIndex, identityKind, identity, normalized.imagePosition,
+        );
+      } else {
+        await db.runAsync(UPSERT_READING_PROGRESS, bookId, normalized.chapterIndex, normalized.charOffset);
+      }
       await db.runAsync(
         'INSERT INTO book_percent (book_id, percent) VALUES (?, ?) ON CONFLICT(book_id) DO UPDATE SET percent = excluded.percent',
         bookId, fraction === null ? null : fraction * 100,
       );
     });
   });
+}
+
+export function saveReadingPosition(bookId: string, position: ReadingPosition, fraction: number | null): Promise<void> {
+  return saveLogicalLocation(bookId, { kind: 'text', ...position }, fraction);
 }
 
 /** Read the durable EPUB bytes in the Uint8Array form accepted by parseEpub. */

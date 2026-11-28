@@ -13,6 +13,7 @@ export default function Home() {
   const refresh = useLibrary((state) => state.refresh);
   const add = useLibrary((state) => state.add);
   const remove = useLibrary((state) => state.remove);
+  const clearReadingData = useLibrary((state) => state.clearReadingData);
   const open = useLibrary((state) => state.open);
 
   const reload = useCallback(async () => {
@@ -30,6 +31,12 @@ export default function Home() {
   const deleteBooks = async (ids: string[]): Promise<boolean> => {
     const error = await remove(ids);
     if (error) showError({ title: 'Could not delete the book', message: `Try again.\n\n${errorDetail(error)}` });
+    return !error;
+  };
+
+  const clearData = async (): Promise<boolean> => {
+    const error = await clearReadingData();
+    if (error) showError({ title: 'Could not clear reading data', message: `Try again.\n\n${errorDetail(error)}` });
     return !error;
   };
 
@@ -53,6 +60,7 @@ export default function Home() {
       onAddBook={() => { void addBook(); }}
       onOpenBook={(book) => { void openBook(book); }}
       onDeleteBooks={deleteBooks}
+      onClearReadingData={clearData}
       loading={loading}
     />
   </>;

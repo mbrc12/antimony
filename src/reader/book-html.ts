@@ -132,8 +132,31 @@ function reserveImages(
       .replace(/\s+src\s*=\s*["'][^"']+["']/i, '')
       .replace(/\s+srcset\s*=\s*["'][^"']+["']/i, '')
       .replace(/\s+data-src\s*=\s*["'][^"']+["']/i, '');
-    const size = dims ? ` width="${dims.width}" height="${dims.height}"` : '';
-    return attrs.replace(/^<img\b/i, `<img data-src="${path}"${size}`);
+    const declaredWidth = /(?:^|\s)width\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+    const declaredHeight = /(?:^|\s)height\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+    const explicitWidth = declaredWidth && Number(declaredWidth) > 0 ? Number(declaredWidth) : undefined;
+    const explicitHeight = declaredHeight && Number(declaredHeight) > 0 ? Number(declaredHeight) : undefined;
+    // Use the publisher's pair only when both are valid numeric dimensions;
+    // otherwise reserve from the image's natural dimensions as a matched pair.
+    const ratioWidth = explicitWidth && explicitHeight ? explicitWidth : dims?.width;
+    const ratioHeight = explicitWidth && explicitHeight ? explicitHeight : dims?.height;
+    let reservedAttrs = attrs;
+    if (ratioWidth && ratioHeight && ratioWidth > 0 && ratioHeight > 0) {
+      const styleMatch = /\s+style\s*=\s*(["'])([\s\S]*?)\1/i.exec(reservedAttrs);
+      const styleText = styleMatch?.[2] ?? '';
+      if (!/(?:^|;)\s*aspect-ratio\s*:/i.test(styleText)) {
+        const ratio = `aspect-ratio: ${ratioWidth} / ${ratioHeight}`;
+        if (styleMatch) {
+          const existingStyle = styleText.trim().replace(/;?\s*$/, '');
+          reservedAttrs = reservedAttrs.replace(styleMatch[0], ` style=${styleMatch[1]}${existingStyle ? `${existingStyle}; ` : ''}${ratio}${styleMatch[1]}`);
+        } else {
+          reservedAttrs = reservedAttrs.replace(/\s*\/?\s*>$/, ` style="${ratio}"$&`);
+        }
+      }
+    }
+    const addWidth = declaredWidth === undefined && dims ? ` width="${dims.width}"` : '';
+    const addHeight = declaredHeight === undefined && dims ? ` height="${dims.height}"` : '';
+    return reservedAttrs.replace(/^<img\b/i, `<img data-src="${path}"${addWidth}${addHeight}`);
   });
 }
 

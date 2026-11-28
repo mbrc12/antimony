@@ -152,6 +152,16 @@ test('the store refuses to send when AI is disabled in app settings', async () =
   }
 });
 
+test('visible logical end replaces the midpoint cutoff and supports chapter changes', () => {
+  useAi.getState().setBook(book('Visible end'));
+  useAi.getState().setVisibleEnd(2, 900);
+  assert.deepEqual(useAi.getState().boundary(), { chapterIndex: 2, chapterLimit: 2, charOffset: 900 });
+  useAi.getState().setVisibleEnd(3, 120);
+  assert.deepEqual(useAi.getState().boundary(), { chapterIndex: 3, chapterLimit: 3, charOffset: 120 });
+  useAi.getState().setVisibleEnd(3, -1);
+  assert.deepEqual(useAi.getState().boundary(), { chapterIndex: 3, chapterLimit: 3, charOffset: 120 });
+});
+
 test('spoiler-free mode stays closed until a reading position is available', () => {
   useAi.getState().setBook(book('Unopened'));
   useAi.setState({ appearance: { ...useAi.getState().appearance, spoilerFree: true } });

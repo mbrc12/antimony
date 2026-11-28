@@ -21,6 +21,11 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   const pageCount = () => Math.max(1, Math.ceil((viewport.scrollWidth - 1) / pageWidth()));
   const scrolling = () => document.scrollingElement || root;
   const scrollLimit = () => Math.max(0, scrolling().scrollHeight - scrolling().clientHeight);
+  // The WebView's scroll container can be taller than its visible native frame.
+  // Use the same screen-clipped viewport convention as viewportOffset().
+  // In continuous flow #reader-scroll grows to the whole book and its rect
+  // moves as the document scrolls. The visible WebView frame does not.
+  const visibleViewportMidpoint = () => innerHeight / 2;
 
   function post(message) {
     window.ReactNativeWebView?.postMessage(JSON.stringify({ navigationRevision, ...message, documentId: ${JSON.stringify(documentId)} }));
@@ -53,21 +58,11 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     return null;
   }
 
-  function findChapterTarget(rootNode, anchor) {
-    if (!rootNode) return null;
-    const pending = [rootNode];
-    while (pending.length) {
-      const node = pending.shift();
-      if (node.nodeType === 1 && node.getAttribute
-        && (node.getAttribute('id') === anchor || node.getAttribute('name') === anchor)) return node;
-      for (const child of node.childNodes || []) pending.push(child);
-    }
-    return null;
-  }
 
   function buildPageMap() {
     root.style.setProperty('--page-width', pageWidth() + 'px');
     const pages = pageCount();
+    const textRanges = Array.from({ length: pages }, () => []);
     const chapters = new Array(pages).fill(-1);
     const offsets = new Array(pages).fill(0);
     const hasTextOffset = new Array(pages).fill(false);
@@ -118,15 +113,20 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
               return first >= 0xd800 && first <= 0xdbff && index + 1 < raw.length
                 && raw.charCodeAt(index + 1) >= 0xdc00 && raw.charCodeAt(index + 1) <= 0xdfff ? 2 : 1;
             };
+            const pageCache = new Map();
             const characterPage = (index) => {
+              if (pageCache.has(index)) return pageCache.get(index);
               const end = Math.min(raw.length, index + codePointLength(index));
               range.setStart(child, index);
               range.setEnd(child, end);
               for (const rect of range.getClientRects()) {
                 if (rect.width || rect.height) {
-                  return clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+                  const page = clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+                  pageCache.set(index, page);
+                  return page;
                 }
               }
+              pageCache.set(index, null);
               return null;
             };
             for (const page of touchedPages) {
@@ -145,6 +145,16 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
               }
               const first = nextTextIndex(low);
               if (first >= raw.length || characterPage(first) !== page) continue;
+              let endLow = first;
+              let endHigh = raw.length;
+              while (endLow < endHigh) {
+                const mid = Math.floor((endLow + endHigh) / 2);
+                const probe = nextTextIndex(mid);
+                if (probe >= raw.length || characterPage(probe) > page) endHigh = mid;
+                else endLow = probe + codePointLength(probe);
+              }
+              const after = Math.min(raw.length, endLow);
+              textRanges[page].push({ chapterIndex: chapter, startOffset: state.length + cleanText(raw.slice(0, first)).length, endOffset: state.length + cleanText(raw.slice(0, after)).length });
               if (chapters[page] < 0) chapters[page] = chapter;
               if (!hasTextOffset[page]) {
                 offsets[page] = state.length + cleanText(raw.slice(0, first)).length;
@@ -228,22 +238,113 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
 
     pageChapter = chapters;
     pageOffset = offsets;
+    const pageAtRect = (rect) => clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+    const images = [];
+    for (const section of content.querySelectorAll('[data-chapter]')) {
+      const chapterIndex = Number(section.dataset.chapter);
+      const chapterImages = section.querySelectorAll ? Array.from(section.querySelectorAll('img')) : [];
+      const idCounts = new Map();
+      for (const image of chapterImages) if (image.id) idCounts.set(image.id, (idCounts.get(image.id) || 0) + 1);
+      for (let ordinal = 0; ordinal < chapterImages.length; ordinal++) {
+        const image = chapterImages[ordinal];
+        const identity = image.id && idCounts.get(image.id) === 1
+          ? { kind: 'id', id: image.id }
+          : { kind: 'ordinal', ordinal };
+        const rects = Array.from(image.getClientRects()).filter((rect) => rect.width || rect.height);
+        const totalHeight = rects.reduce((sum, rect) => sum + rect.height, 0);
+        let consumedHeight = 0;
+        for (const rect of rects) {
+          const fragmentStart = totalHeight > 0 ? consumedHeight / totalHeight : 0;
+          consumedHeight += rect.height;
+          const fragmentEnd = totalHeight > 0 ? consumedHeight / totalHeight : 1;
+          const first = pageAtRect(rect);
+          const last = clamp(Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()), first, pages - 1);
+          // A horizontal overflow fragment repeats the same vertical interval;
+          // publish that interval once, on the first page, rather than counting
+          // it repeatedly as progress through the image.
+          images.push({ chapterIndex, identity, startFraction: clamp(fragmentStart, 0, 1), endFraction: clamp(fragmentEnd, 0, 1), page: first + 1 });
+          for (let page = first + 1; page <= last; page++) {
+            images.push({ chapterIndex, identity, startFraction: clamp(fragmentStart, 0, 1), endFraction: clamp(fragmentEnd, 0, 1), page: page + 1 });
+          }
+        }
+      }
+    }
+    const anchors = [];
+    for (const section of content.querySelectorAll('[data-chapter]')) {
+      const chapterIndex = Number(section.dataset.chapter);
+      const seen = new Set();
+      const elements = [
+        ...(section.matches?.('[id], [name]') ? [section] : []),
+        ...(section.querySelectorAll ? Array.from(section.querySelectorAll('[id], [name]')) : []),
+      ];
+      for (const element of elements) {
+        for (const value of [element.getAttribute('id'), element.getAttribute('name')]) {
+          if (!value || seen.has(value)) continue;
+          const rect = Array.from(element.getClientRects()).find((candidate) => candidate.width || candidate.height);
+          if (!rect) continue;
+          seen.add(value);
+          anchors.push({ chapterIndex, name: value, page: pageAtRect(rect) + 1 });
+        }
+      }
+    }
+    const measuredPages = textRanges.map((ranges, page) => ({
+      textRanges: ranges,
+      imageOccurrences: images.filter((image) => image.page === page + 1).map(({ page: _page, ...image }) => image),
+    }));
     post({
-      type: 'pages',
-      pages,
-      chapters,
-      offsets,
-      textPages: hasTextOffset,
-      chapterFirstPage,
-      chapterLengths,
+      type: 'pages', layoutRevision, pages, chapters, offsets,
+      measuredPages, anchors, textPages: hasTextOffset, chapterFirstPage, chapterLengths,
     });
   }
 
+  function measureContinuousLayout() {
+    const sections = Array.from(content.querySelectorAll('[data-chapter]'));
+    const chapterCount = sections.reduce((count, section) => Math.max(count, Number(section.dataset.chapter) + 1), 0);
+    const chapterStarts = new Array(chapterCount).fill(null);
+    const chapterLengths = new Array(chapterCount).fill(0);
+    const anchors = [];
+    const topPadding = parseFloat(getComputedStyle(document.body).paddingTop) || 0;
+    const scrollTop = scrolling().scrollTop;
+    for (const section of sections) {
+      const chapterIndex = Number(section.dataset.chapter);
+      const sectionRects = Array.from(section.getClientRects()).filter((rect) => rect.width || rect.height);
+      const sectionRect = sectionRects[0] || section.getBoundingClientRect();
+      if (sectionRect.width || sectionRect.height) {
+        chapterStarts[chapterIndex] = Math.max(0, scrollTop + sectionRect.top - topPadding);
+      }
+      const digest = digestState();
+      walkDigest(section, digest, (node, state) => state.add(cleanText(node.nodeValue || '')));
+      chapterLengths[chapterIndex] = digest.length;
+
+      const seen = new Set();
+      const elements = [
+        ...(section.matches?.('[id], [name]') ? [section] : []),
+        ...(section.querySelectorAll ? Array.from(section.querySelectorAll('[id], [name]')) : []),
+      ];
+      for (const element of elements) {
+        for (const name of [element.getAttribute('id'), element.getAttribute('name')]) {
+          if (!name || seen.has(name)) continue;
+          // Empty legacy named anchors can have zero dimensions but still
+          // expose a valid vertical coordinate in their client rect.
+          const rect = Array.from(element.getClientRects())[0];
+          if (!rect || !Number.isFinite(rect.top)) continue;
+          seen.add(name);
+          anchors.push({ chapterIndex, name, top: Math.max(0, scrollTop + rect.top - topPadding) });
+        }
+      }
+    }
+    post({ type: 'continuousLayout', layoutRevision, measurement: {
+      chapterStarts, chapterLengths, anchors, scrollTop, scrollLimit: scrollLimit(),
+    } });
+  }
+
+  let fontLayoutPending = false;
   function measure() {
+    if (fontLayoutPending) return;
     if (!paginated()) {
       const top = scrolling().scrollTop;
       const limit = scrollLimit();
-      post({ type: 'scrollMetrics', top, limit, layout: true });
+      measureContinuousLayout();
       post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
       return;
     }
@@ -251,13 +352,15 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   let fadeTimer;
-  let lastPreviewPage = null;
   let operationToken = 0;
+  let lastCommandedPage = 1;
+  let gestureAwaitingCommand = false;
   let activeMotion = null;
   // Animate only when React Native says this command is a fresh user turn.
   let lastAnimKey = -1;
   // Native navigation identity fences delayed gesture and target results.
   let navigationRevision = 0;
+  let layoutRevision = 0;
   let lastPageRevision = 0;
 
   function acceptNavigation(revision) {
@@ -272,7 +375,6 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const motion = activeMotion;
     operationToken++;
     clearTimeout(fadeTimer);
-    cancelAnimationFrame(snapFrame);
     if (motion?.transition?.skipTransition) {
       try { motion.transition.skipTransition(); } catch (error) { /* A finished transition is already inert. */ }
     }
@@ -280,25 +382,29 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     content.style.opacity = '1';
     content.style.transition = '';
     delete root.dataset.turnDirection;
-    if (commitTarget && motion) {
-      viewport.scrollLeft = (motion.target - 1) * pageWidth();
-      postPagePreview(motion.target);
-    }
+    if (commitTarget && motion) viewport.scrollLeft = (motion.target - 1) * pageWidth();
     return motion;
   }
 
-  function cancelForExplicitResolution() {
-    const page = drag?.startPage ?? activeMotion?.target ?? pageAtLeft(viewport.scrollLeft);
-    drag = null;
-    invalidateMotion();
-    if (paginated()) {
-      viewport.scrollLeft = (page - 1) * pageWidth();
-      postPagePreview(page);
-    }
+  function completeActiveMotion() {
+    const motion = activeMotion;
+    if (!motion) return;
+    invalidateMotion(true);
+    viewport.scrollLeft = (motion.target - 1) * pageWidth();
+    lastCommandedPage = motion.target;
+    reveal();
+    post({ type: 'pageApplied', page: pageAtLeft(viewport.scrollLeft), pages: pageChapter.length, layoutRevision });
+    if (!drag) postLocation();
     flushDeferredMeasure();
   }
 
-  function showPage(number, animKey, direction, revision) {
+  function cancelForExplicitResolution() {
+    drag = null;
+    invalidateMotion();
+    flushDeferredMeasure();
+  }
+
+  function showPage(number, animKey, direction, revision, activeGestureInputRevision, activeGesturePreviewOffset) {
     const page = Math.max(1, Number(number) || 1);
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
     const explicitNavigation = revision != null ? Number(revision) > lastPageRevision : lastAnimKey !== -1 && key > lastAnimKey;
@@ -307,29 +413,62 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     // Navigation revisions fence stale commands; only the animation key
     // requests a transition. TOC and location jumps leave the key unchanged.
     const animatedNavigation = lastAnimKey !== -1 && key > lastAnimKey;
+    const precedingGestureAck = Boolean(drag && activeGestureInputRevision === drag.navigationRevision
+      && revision === drag.navigationRevision + 1 && revision === navigationRevision);
+    if (gestureAwaitingCommand && gestureDecisions.length > 0) {
+      const decision = gestureDecisions.shift();
+      const turned = !decision.cancelled && page !== decision.originPage;
+      decision.resolved = true;
+      decision.turned = turned;
+      if (turned && !decision.pendingClick) {
+        suppressedClicks.push({ x: decision.x, y: decision.y, expires: decision.expires });
+      } else if (!turned && decision.pendingClick) {
+        forwardClick(decision.pendingClick);
+      }
+      gestureAwaitingCommand = gestureDecisions.length > 0;
+    }
     const ownedTarget = drag ? drag.startPage : activeMotion?.target;
-    const ownedOrigin = drag ? drag.originPage : activeMotion?.originPage;
+    const ownedOrigin = drag ? drag.startPage : activeMotion?.originPage;
     if ((drag || activeMotion)
+      && !gestureAwaitingCommand
       && !explicitNavigation
       && (page === ownedTarget || page === ownedOrigin)) return;
+    if (precedingGestureAck) {
+      // This command acknowledges the immediately preceding native turn. Keep
+      // the already-started follow-up gesture alive and reapply its commanded
+      // preview after acknowledging the committed page.
+      if (activeMotion) invalidateMotion(true);
+      const left = (page - 1) * pageWidth();
+      viewport.scrollLeft = left;
+      lastCommandedPage = page;
+      gestureAwaitingCommand = gestureDecisions.length > 0;
+      reveal();
+      post({ type: 'pageApplied', page: pageAtLeft(viewport.scrollLeft), pages: pageChapter.length, layoutRevision });
+      if (activeGesturePreviewOffset != null) viewport.scrollLeft = clamp(Number(activeGesturePreviewOffset) || 0, 0, Math.max(0, viewport.scrollWidth - pageWidth()));
+      flushDeferredMeasure();
+      return;
+    }
     if (drag || activeMotion) {
-      const cancelledGesture = Boolean(drag || activeMotion?.kind === 'gesture');
+      const cancelledGesture = Boolean(drag);
       drag = null;
       invalidateMotion();
       if (cancelledGesture) flushDeferredMeasure();
     }
 
     const left = (page - 1) * pageWidth();
+    const originPage = lastCommandedPage;
+    lastCommandedPage = page;
     const animate = animatedNavigation;
     lastAnimKey = key;
     content.style.opacity = '1';
     content.style.transition = '';
     const place = () => {
       viewport.scrollLeft = left;
-      lastPreviewPage = Math.max(1, Math.min(page, pageChapter.length || 1));
+      gestureAwaitingCommand = false;
       reveal();
-      post({ type: 'pageApplied', page: pageAtLeft(viewport.scrollLeft), pages: pageChapter.length });
+      post({ type: 'pageApplied', page: pageAtLeft(viewport.scrollLeft), pages: pageChapter.length, layoutRevision });
       postLocation();
+      flushDeferredMeasure();
     };
     const transition = root.dataset.pageTransition;
     // The first command positions the book; there is no page to slide from.
@@ -337,7 +476,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       place();
       return;
     }
-    const motion = { token: ++operationToken, target: page, originPage: pageAtLeft(viewport.scrollLeft), kind: 'native' };
+    const motion = { token: ++operationToken, target: page, originPage, kind: 'native' };
     activeMotion = motion;
     if (transition === 'slide' && document.startViewTransition) {
       root.dataset.turnDirection = direction < 0 ? 'backward' : 'forward';
@@ -365,6 +504,28 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
         if (activeMotion !== motion) return;
         activeMotion = null;
       });
+      return;
+    }
+    if (transition === 'slide') {
+      const from = viewport.scrollLeft;
+      const distance = left - from;
+      const startedAt = performance.now();
+      const duration = ${config.pagination.slideMs};
+      const motion = { token: ++operationToken, target: page, originPage: pageAtLeft(from), kind: 'native' };
+      activeMotion = motion;
+      const animateSlide = (time) => {
+        if (activeMotion !== motion || operationToken !== motion.token) return;
+        const progress = clamp((time - startedAt) / duration, 0, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        viewport.scrollLeft = from + distance * eased;
+        if (progress >= 1) {
+          activeMotion = null;
+          place();
+        } else {
+          snapFrame = requestAnimationFrame(animateSlide);
+        }
+      };
+      snapFrame = requestAnimationFrame(animateSlide);
       return;
     }
     if (transition !== 'fade') {
@@ -435,14 +596,14 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   let measureFrame = null;
   let measureDeferred = false;
   function scheduleMeasure() {
-    if (drag || activeMotion?.kind === 'gesture') {
+    if (drag || gestureAwaitingCommand) {
       measureDeferred = true;
       return;
     }
     if (measureFrame !== null) return;
     measureFrame = requestAnimationFrame(() => {
       measureFrame = null;
-      if (drag || activeMotion?.kind === 'gesture') {
+      if (drag || gestureAwaitingCommand) {
         measureDeferred = true;
         return;
       }
@@ -460,11 +621,15 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     delete root.dataset.pending;
   }
 
-  function setFont(font) {
+  function setFont(font, revision = font.layoutRevision ?? layoutRevision) {
+    if (revision < layoutRevision) return;
+    layoutRevision = revision;
     fontSheet.textContent = font.faces;
     setVars({ '--font-family': font.stack });
     content.getBoundingClientRect();
     document.fonts.ready.then(() => {
+      if (revision !== layoutRevision) return;
+      fontLayoutPending = false;
       measure();
       post({ type: 'fontReady' });
     });
@@ -480,21 +645,16 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     post({ type: 'fontReady' });
   }
 
-  function setFlow(next, revision) {
-    if (!acceptNavigation(revision)) return;
-    const page = drag?.startPage
-      ?? (activeMotion?.kind === 'gesture' ? activeMotion.originPage : activeMotion?.target)
-      ?? pageAtLeft(viewport.scrollLeft);
+  function setFlow(next, revision, measurementRevision = layoutRevision) {
+    if (!acceptNavigation(revision) || measurementRevision < layoutRevision) return;
+    layoutRevision = measurementRevision;
     drag = null;
     invalidateMotion();
     root.dataset.readingMode = next.readingMode;
     root.dataset.pageDirection = next.pageDirection;
     root.dataset.pageTransition = next.pageTransition;
-    if (next.readingMode === 'paginated') {
-      viewport.scrollLeft = (page - 1) * pageWidth();
-      postPagePreview(page);
-    }
     measureDeferred = false;
+    gestureAwaitingCommand = false;
     scheduleMeasure();
   }
 
@@ -587,17 +747,24 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     selectionTimer = setTimeout(reportSelection, 120);
   });
 
-  /** Digest offset of the first visible text near the viewport top. */
-  /** Digest offset of the first visible text, or of the last visible text. */
+  /** Digest offset at the viewport midpoint, or at the last visible text from the bottom edge. */
   function viewportOffset(fromBottom = false) {
     if (!document.caretRangeFromPoint) return null;
     const box = viewport.getBoundingClientRect();
-    const x = innerWidth / 2;
-    const top = Math.max(0, box.top);
-    const bottom = Math.min(innerHeight, box.bottom);
-    const end = fromBottom ? bottom : Math.min(bottom, top + 120);
-    const start = fromBottom ? Math.max(top, bottom - 120) + (bottom - Math.max(top, bottom - 120)) % 12 : top + 8;
-    for (let y = fromBottom ? end - 4 : start; fromBottom ? y > start : y < end; y += fromBottom ? -12 : 12) {
+    const left = Math.max(0, box.left);
+    const right = Math.min(innerWidth, box.right);
+    const x = (left + right) / 2;
+    // #reader-scroll is auto-height in continuous mode; its vertical rect is
+    // the book, not the visible native WebView frame.
+    const top = 0;
+    const bottom = innerHeight;
+    if (right <= left || bottom <= top) return null;
+    const middle = (top + bottom) / 2;
+    const start = fromBottom ? Math.max(top, bottom - 120) : Math.max(top, middle - 60);
+    const end = fromBottom ? bottom : Math.min(bottom, middle + 60);
+    for (let step = 0; step <= Math.ceil((end - start) / 12); step += 1) {
+      const y = fromBottom ? bottom - 4 - step * 12 : middle + (step === 0 ? 0 : (step % 2 ? -1 : 1) * Math.ceil(step / 2) * 12);
+      if (y < start || y >= end) continue;
       const range = document.caretRangeFromPoint(x, y);
       if (!range || range.startContainer.nodeType !== 3 || !content.contains(range.startContainer)) continue;
       const target = textTarget(range.startContainer, range.startOffset);
@@ -627,7 +794,9 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
   }
 
   /** Convert a digest offset into a page or continuous scroll coordinate. */
-  function resolveOffset(offset, chapter, revision) {
+  function resolveOffset(offset, chapter, revision, alignment = 'top') {
+    const alignmentOffset = alignment === 'center' ? visibleViewportMidpoint() : 0;
+    const topPadding = alignment === 'center' ? 0 : parseFloat(getComputedStyle(document.body).paddingTop);
     // Native state resolves paginated offsets and sends an absolute page.
     if (paginated()) return true;
     if (!acceptNavigation(revision)) return false;
@@ -639,7 +808,7 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
       // Offset zero names the section start, including any opening artwork
       // before its first text node.
       const sectionRect = section.getBoundingClientRect();
-      post({ type: 'offsetScroll', top: scrolling().scrollTop + sectionRect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: targetChapter });
+      post({ type: 'offsetScroll', top: scrolling().scrollTop + sectionRect.top - topPadding - alignmentOffset, chapter: targetChapter });
       return true;
     }
     const state = digestState();
@@ -674,45 +843,62 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
         } catch (error) { /* Fall back to the section. */ }
       }
       rect ||= section.getBoundingClientRect();
-      post({ type: 'offsetScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: targetChapter });
+      const targetY = alignment === 'center' && rect.height > 0 ? rect.top + rect.height / 2 : rect.top;
+      post({ type: 'offsetScroll', top: scrolling().scrollTop + targetY - topPadding - alignmentOffset, chapter: targetChapter });
     }
     // Paginated offsets are resolved by React Native from the page map.
     return Boolean(rect);
   }
 
-  function resolveAnchor(anchor, chapter, revision) {
-    if (!acceptNavigation(revision)) return false;
-    cancelForExplicitResolution();
-    const section = chapterRoot(chapter);
-    const target = findChapterTarget(section, anchor);
-    if (!target) {
-      if (section) {
-        const sectionRect = section.getBoundingClientRect();
-        if (paginated()) {
-          const left = sectionRect.left + viewport.scrollLeft - viewport.getBoundingClientRect().left;
-          post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1, chapter: Number(chapter) });
-        } else {
-          post({ type: 'anchorScroll', top: scrolling().scrollTop + sectionRect.top - parseFloat(getComputedStyle(document.body).paddingTop), chapter: Number(chapter) });
-        }
-      } else if (paginated()) post({ type: 'anchorPage', page: 1, chapter: Number(chapter) });
-      else post({ type: 'anchorScroll', top: 0, chapter: Number(chapter) });
+  function resolveImage(location, revision) {
+    if (!acceptNavigation(revision) || paginated()) return false;
+    const section = chapterRoot(location.chapterIndex);
+    if (!section) return false;
+    const images = Array.from(section.querySelectorAll('img'));
+    const image = location.image.kind === 'id'
+      ? images.find((candidate) => candidate.id === location.image.id)
+      : images[location.image.ordinal];
+    const postSectionStart = () => {
+      if (revision !== navigationRevision) return;
+      const rect = section.getBoundingClientRect();
+      post({ type: 'imageScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
+    };
+    if (!image) {
+      postSectionStart();
       return false;
     }
-    const rect = target.getBoundingClientRect();
-    if (paginated()) {
-      const left = rect.left + viewport.scrollLeft - viewport.getBoundingClientRect().left;
-      post({ type: 'anchorPage', page: Math.floor(left / pageWidth()) + 1, chapter: chapterOf(target) });
-    } else {
-      post({ type: 'anchorScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
+    const apply = () => {
+      if (revision !== navigationRevision) return;
+      const rect = image.getBoundingClientRect();
+      if (!(rect.height > 0)) {
+        postSectionStart();
+        return;
+      }
+      const rects = Array.from(image.getClientRects()).filter((fragment) => fragment.width || fragment.height);
+      const totalHeight = rects.reduce((sum, fragment) => sum + fragment.height, 0);
+      let targetY = clamp(location.imagePosition, 0, 1) * totalHeight;
+      let fragment = rects[rects.length - 1] || rect;
+      for (const candidate of rects) {
+        if (targetY <= candidate.height) { fragment = candidate; break; }
+        targetY -= candidate.height;
+      }
+      const top = scrolling().scrollTop + fragment.top + targetY - visibleViewportMidpoint();
+      post({ type: 'imageScroll', top });
+    };
+    const rect = image.getBoundingClientRect();
+    if (rect.height > 0) apply();
+    else if (image.addEventListener) {
+      image.addEventListener('load', apply, { once: true });
+      image.addEventListener('error', apply, { once: true });
     }
     return true;
   }
 
+
   let locationTimer;
   function visibleSectionLocation() {
-    const box = viewport.getBoundingClientRect();
-    const top = Math.max(0, box.top);
-    const bottom = Math.min(innerHeight, box.bottom);
+    const top = 0;
+    const bottom = innerHeight;
     if (bottom <= top) return null;
     const center = (top + bottom) / 2;
     let best = null;
@@ -731,16 +917,90 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     return best;
   }
 
+  function visibleImageLocation(atViewportEnd = false) {
+    const box = viewport.getBoundingClientRect();
+    const left = Math.max(0, box.left);
+    const right = Math.min(innerWidth, box.right);
+    const top = 0;
+    const bottom = innerHeight;
+    if (right <= left || bottom <= top) return null;
+    const midpointX = (left + right) / 2;
+    const midpointY = atViewportEnd ? Math.max(top, bottom - 1) : innerHeight / 2;
+    for (const image of content.querySelectorAll('img')) {
+      const chapterIndex = chapterOf(image);
+      if (chapterIndex < 0) continue;
+      const allRects = Array.from(image.getClientRects());
+      const rects = allRects.filter((rect) => rect.width > 0 && rect.height > 0
+        && rect.right > left && rect.left < right && rect.bottom > top && rect.top < bottom);
+      const rect = rects.find((candidate) => candidate.left <= midpointX && midpointX <= candidate.right
+        && candidate.top <= midpointY && midpointY <= candidate.bottom);
+      if (!rect) continue;
+      const chapterImages = Array.from(chapterRoot(chapterIndex)?.querySelectorAll('img') ?? []);
+      const ids = new Map();
+      for (const candidate of chapterImages) if (candidate.id) ids.set(candidate.id, (ids.get(candidate.id) || 0) + 1);
+      const ordinal = chapterImages.indexOf(image);
+      const identity = image.id && ids.get(image.id) === 1 ? { kind: 'id', id: image.id } : { kind: 'ordinal', ordinal };
+      let consumedHeight = 0;
+      let position = 0;
+      for (const fragment of allRects) {
+        if (!(fragment.width > 0 && fragment.height > 0)) continue;
+        if (fragment === rect) {
+          position = (consumedHeight + clamp(midpointY - fragment.top, 0, fragment.height))
+            / Math.max(1, allRects.reduce((sum, item) => sum + (item.width > 0 && item.height > 0 ? item.height : 0), 0));
+          break;
+        }
+        consumedHeight += fragment.height;
+      }
+      return { kind: 'image', chapterIndex, image: identity, imagePosition: clamp(position, 0, 1) };
+    }
+    return null;
+  }
+
+  /** Digest insertion point before an image, after the preceding chapter text. */
+  function digestOffsetBeforeImage(location) {
+    const section = chapterRoot(location.chapterIndex);
+    if (!section) return null;
+    const images = Array.from(section.querySelectorAll('img'));
+    const image = location.image.kind === 'id'
+      ? images.find((candidate) => candidate.id === location.image.id)
+      : images[location.image.ordinal];
+    if (!image) return null;
+    const state = digestState();
+    function visit(node) {
+      for (const child of node.childNodes || []) {
+        if (child === image) return true;
+        if (child.nodeType === 3) {
+          state.add(cleanText(child.nodeValue || ''));
+        } else if (child.nodeType === 1) {
+          const tag = (child.tagName || '').toLowerCase();
+          if (DIGEST_SKIP.has(tag)) continue;
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+          if (visit(child)) return true;
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+        }
+      }
+      return false;
+    }
+    visit(section);
+    return { chapter: location.chapterIndex, offset: state.length };
+  }
+
   function postLocation() {
     clearTimeout(locationTimer);
     const locationRevision = navigationRevision;
     locationTimer = setTimeout(() => {
+      // Gesture settlement remains provisional until the native page command arrives.
+      if (gestureAwaitingCommand) return;
       // A drag preview is not a committed native position. Settlement will
       // schedule a fresh report after the final page has been selected.
-      if (paginated() && (drag || activeMotion?.kind === 'gesture')) return;
+      if (paginated() && drag) return;
       const caretLocation = viewportOffset();
+      const imageLocation = visibleImageLocation();
+      const viewportImageEnd = visibleImageLocation(true);
+      const imageEnd = (viewportImageEnd ?? imageLocation) ? digestOffsetBeforeImage(viewportImageEnd ?? imageLocation) : null;
       let location;
       let visibleEnd;
+      let visibleEndChapter;
       if (paginated()) {
         const index = clamp(Math.round(viewport.scrollLeft / pageWidth()), 0, pageChapter.length - 1);
         const mapped = pageChapter.length ? { chapter: pageChapter[index], offset: pageOffset[index] || 0 } : null;
@@ -749,125 +1009,78 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
         location = caretLocation && (!mapped || caretLocation.chapter === mapped.chapter) ? caretLocation : mapped;
         if (!location) return;
         const endLocation = viewportOffset(true);
-        visibleEnd = caretLocation === location && endLocation && endLocation.chapter === location.chapter
-          ? endLocation.offset : location.offset;
+        visibleEndChapter = endLocation?.chapter ?? imageEnd?.chapter ?? location.chapter;
+        visibleEnd = endLocation && endLocation.chapter === location.chapter
+          ? Math.max(location.offset, endLocation.offset) : endLocation?.offset ?? imageEnd?.offset ?? location.offset;
       } else {
         const sectionLocation = visibleSectionLocation();
         location = caretLocation && (!sectionLocation || caretLocation.chapter === sectionLocation.chapter)
           ? caretLocation : sectionLocation;
         if (!location) return;
         const endLocation = viewportOffset(true);
-        visibleEnd = caretLocation === location && endLocation && endLocation.chapter === location.chapter
-          ? endLocation.offset : location.offset;
+        visibleEndChapter = endLocation?.chapter ?? imageEnd?.chapter ?? location.chapter;
+        visibleEnd = endLocation && endLocation.chapter === location.chapter
+          ? Math.max(location.offset, endLocation.offset) : endLocation?.offset ?? imageEnd?.offset ?? location.offset;
       }
       const fraction = paginated()
         ? clamp(viewport.scrollLeft / Math.max(1, viewport.scrollWidth - pageWidth()), 0, 1)
         : clamp(scrolling().scrollTop / Math.max(1, scrollLimit()), 0, 1);
-      post({ type: 'location', chapter: location.chapter, charOffset: location.offset, visibleEnd: Math.max(location.offset, visibleEnd), fraction, navigationRevision: locationRevision });
+      const logicalLocation = imageLocation ?? { kind: 'text', chapterIndex: location.chapter, charOffset: location.offset };
+      const viewportEnd = viewportImageEnd ?? { kind: 'text', chapterIndex: visibleEndChapter, charOffset: visibleEnd };
+      post({ type: 'location', chapter: location.chapter, charOffset: location.offset, visibleEnd, visibleEndChapter, fraction, location: logicalLocation, viewportEnd, navigationRevision: locationRevision });
     }, 250);
   }
 
-  // ── interactive page drag ──────────────────────────────────────────
-  // Paginated pages follow the finger; releasing either settles on the next
-  // page, settles back, or asks React Native to change chapter at an edge.
+  // ── transient paginated gesture input ───────────────────────────────
+  // React Native owns page decisions. This runtime reports input and renders
+  // only the bridge-commanded preview or committed page.
   let drag = null;
-  let snapFrame;
-  const SNAP_MS = ${config.pagination.slideMs};
-
-  function settleTo(page, done, originPage) {
-    cancelAnimationFrame(snapFrame);
-    const left = (page - 1) * pageWidth();
-    const from = viewport.scrollLeft;
-    const distance = left - from;
-    const motion = { token: ++operationToken, target: page, originPage, kind: 'gesture' };
-    activeMotion = motion;
-    const finish = () => {
-      if (activeMotion !== motion || operationToken !== motion.token) return;
-      viewport.scrollLeft = left;
-      postPagePreview(page);
-      activeMotion = null;
-      content.style.opacity = '1';
-      content.style.transition = '';
-      done();
-      flushDeferredMeasure();
-    };
-    postPagePreview(page);
-    if (!distance || root.dataset.pageTransition === 'instant' || reduceMotion.matches) { finish(); return; }
-    if (root.dataset.pageTransition === 'fade') {
-      if (!document.startViewTransition) { finish(); return; }
-      const running = document.startViewTransition(() => {
-        if (activeMotion === motion && operationToken === motion.token) viewport.scrollLeft = left;
-      });
-      motion.transition = running;
-      running.ready.catch(() => {});
-      running.finished.catch(() => {}).finally(finish);
-      return;
-    }
-    const started = performance.now();
-    const step = (now) => {
-      if (activeMotion !== motion || operationToken !== motion.token) return;
-      const progress = Math.max(0, Math.min(1, (now - started) / SNAP_MS));
-      const eased = 1 - Math.pow(1 - progress, 3);
-      viewport.scrollLeft = from + distance * eased;
-      postPagePreview(pageAtLeft(viewport.scrollLeft));
-      if (progress < 1) snapFrame = requestAnimationFrame(step);
-      else finish();
-    };
-    snapFrame = requestAnimationFrame(step);
-  }
 
   function pageAtLeft(left) {
     return clamp(Math.round(left / pageWidth()) + 1, 1, pageChapter.length || 1);
   }
 
-  function postPagePreview(page) {
-    const pages = pageChapter.length || 1;
-    const normalized = clamp(page, 1, pages);
-    if (lastPreviewPage === normalized) return;
-    lastPreviewPage = normalized;
-    post({ type: 'pagePreview', page: normalized, pages, navigationRevision });
-  }
-
   function cancelGestureToOrigin() {
-    const page = drag?.startPage ?? activeMotion?.originPage ?? pageAtLeft(viewport.scrollLeft);
-    const hadGesture = Boolean(drag || activeMotion?.kind === 'gesture');
+    const gesture = drag;
     drag = null;
     invalidateMotion();
     if (paginated()) {
-      viewport.scrollLeft = (page - 1) * pageWidth();
-      postPagePreview(page);
-      if (hadGesture) post({ type: 'pageSettled', page, navigationRevision });
+      if (gesture) post({ type: 'pageGestureEnd', width: gesture.width, displacement: gesture.moved,
+        crossDisplacement: gesture.crossMoved, velocity: gesture.velocity, velocityAgeMs: 0, cancelled: true,
+        navigationRevision: gesture.navigationRevision });
+      if (gesture) gestureAwaitingCommand = true;
       flushDeferredMeasure();
     }
   }
 
   document.addEventListener('touchstart', (event) => {
-    if (!paginated() || event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) {
+    if (!paginated() || pageChapter.length === 0 || event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) {
       if (drag) cancelGestureToOrigin();
-      else if (activeMotion?.kind === 'gesture') cancelGestureToOrigin();
+      else if (activeMotion) completeActiveMotion();
       return;
     }
     if (drag) cancelGestureToOrigin();
-    suppressedClick = null;
-    // A new gesture starts from the interrupted snap's destination, never its
-    // transient scroll position. Invalidation fences its pending frame/timer.
-    const startPage = activeMotion?.target ?? pageAtLeft(viewport.scrollLeft);
-    const originPage = activeMotion?.originPage ?? startPage;
-    if (activeMotion) invalidateMotion(true);
+    // Keep suppression records until their matching synthetic click arrives;
+    // a new touch must not expose a delayed click from the previous turn.
+    // Native state owns the committed page. This is only the visual starting
+    // offset for the transient finger-follow preview.
+    if (activeMotion) completeActiveMotion();
+    const primary = root.dataset.pageDirection === 'vertical' ? event.touches[0].clientY : event.touches[0].clientX;
     drag = {
       navigationRevision,
       x: event.touches[0].clientX,
       y: event.touches[0].clientY,
-      start: viewport.scrollLeft,
-      startPage,
-      originPage,
+      startPage: lastCommandedPage,
       moved: 0,
-      lastPrimary: root.dataset.pageDirection === 'vertical' ? event.touches[0].clientY : event.touches[0].clientX,
+      crossMoved: 0,
+      lastPrimary: primary,
       lastX: event.touches[0].clientX,
       lastY: event.touches[0].clientY,
       lastAt: performance.now(),
       velocity: 0,
+      width: pageWidth(),
     };
+    post({ type: 'pageGestureStart', width: drag.width, navigationRevision });
   }, { passive: true });
 
   document.addEventListener('touchmove', (event) => {
@@ -879,11 +1092,8 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     const vertical = root.dataset.pageDirection === 'vertical';
     const primary = vertical ? dy : dx;
     const cross = vertical ? dx : dy;
-    if (Math.abs(cross) > Math.abs(primary) && Math.abs(cross) > 12) {
-      cancelGestureToOrigin();
-      return;
-    }
     drag.moved = primary;
+    drag.crossMoved = cross;
     const primaryPosition = vertical ? touch.clientY : touch.clientX;
     const now = performance.now();
     drag.velocity = (primaryPosition - drag.lastPrimary) / Math.max(1, now - drag.lastAt);
@@ -891,74 +1101,33 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     drag.lastX = touch.clientX;
     drag.lastY = touch.clientY;
     drag.lastAt = now;
-    if (root.dataset.pageTransition === 'slide') {
-      viewport.scrollLeft = drag.start - primary;
-      postPagePreview(pageAtLeft(viewport.scrollLeft));
-    }
-    if (event.cancelable) event.preventDefault();
+    post({ type: 'pageGestureMove', width: drag.width, displacement: drag.moved,
+      crossDisplacement: drag.crossMoved, velocity: drag.velocity, navigationRevision: drag.navigationRevision });
+    const crossAxis = Math.abs(cross) > Math.abs(primary) && Math.abs(cross) > 12;
+    if (!crossAxis && event.cancelable) event.preventDefault();
   }, { passive: false });
 
-  let suppressedClick = null;
-  function endDrag(cancelled, releaseTouch) {
+  const gestureDecisions = [];
+  const suppressedClicks = [];
+  function endDrag(cancelled) {
     const gesture = drag;
     drag = null;
     if (!gesture) return;
-    const width = pageWidth();
-    const distance = cancelled ? 0 : -gesture.moved;
-    // Finger velocity becomes a scroll delta, capped so one fast flick cannot
-    // skip more than a page.
-    const velocityAge = Math.max(0, performance.now() - gesture.lastAt);
-    const recentVelocity = velocityAge < 100
-      ? gesture.velocity * (1 - velocityAge / 100)
-      : 0;
-    const momentum = cancelled ? 0 : clamp(-recentVelocity * width * 0.35, -width * 0.6, width * 0.6);
-    const travel = distance + momentum;
-    const from = gesture.startPage;
-    if (cancelled || (Math.abs(travel) < width * 0.2 && Math.abs(gesture.moved) < width * 0.25)) {
-      settleTo(from, () => {
-        post({ type: 'pageSettled', page: from, navigationRevision: gesture.navigationRevision });
-        postLocation();
-      }, from);
-      return;
-    }
-    // A turn accepted by either distance or recent momentum also generates a
-    // synthetic click on some WebKit versions, even for a short finger travel.
-    suppressedClick = {
-      x: releaseTouch?.clientX ?? gesture.lastX,
-      y: releaseTouch?.clientY ?? gesture.lastY,
-      expires: performance.now() + 450,
-    };
-    // travel is a scroll delta: positive means the strip moved forward.
-    const forward = travel > 0;
-    const target = forward ? from + 1 : from - 1;
-    if (target < 1 || target > (pageChapter.length || 1)) {
-      // Beyond the book: show the edge page and stop there.
-      const edgePage = clamp(target, 1, pageChapter.length || 1);
-      settleTo(edgePage, () => post({ type: 'pageSettled', page: edgePage, navigationRevision: gesture.navigationRevision }), from);
-      return;
-    }
-    settleTo(target, () => {
-      post({ type: 'pageSettled', page: target, navigationRevision: gesture.navigationRevision });
-      postLocation();
-    }, from);
+    gestureAwaitingCommand = true;
+    post({ type: 'pageGestureEnd', width: gesture.width, displacement: cancelled ? 0 : gesture.moved,
+      crossDisplacement: cancelled ? 0 : gesture.crossMoved, velocity: cancelled ? 0 : gesture.velocity,
+      velocityAgeMs: cancelled ? 0 : Math.max(0, performance.now() - gesture.lastAt),
+      cancelled, navigationRevision: gesture.navigationRevision });
+    gestureDecisions.push({
+      originPage: gesture.startPage, x: gesture.lastX, y: gesture.lastY,
+      expires: performance.now() + 450, cancelled, resolved: false, turned: false, pendingClick: null,
+    });
   }
 
-  document.addEventListener('touchend', (event) => endDrag(false, event.changedTouches?.[0]));
-  document.addEventListener('touchcancel', (event) => endDrag(true, event.changedTouches?.[0]));
+  document.addEventListener('touchend', () => endDrag(false));
+  document.addEventListener('touchcancel', () => endDrag(true));
 
-  // Report document events without interpreting them as navigation.
-  document.addEventListener('click', (event) => {
-    if (suppressedClick) {
-      const suppression = suppressedClick;
-      suppressedClick = null;
-      const closeToRelease = Math.abs(event.clientX - suppression.x) < 36
-        && Math.abs(event.clientY - suppression.y) < 36;
-      if (performance.now() <= suppression.expires && closeToRelease) {
-        event.preventDefault();
-        event.stopImmediatePropagation?.();
-        return;
-      }
-    }
+  function forwardClick(event) {
     const link = event.target.closest?.('a');
     if (link) {
       event.preventDefault();
@@ -967,13 +1136,34 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     } else if (window.getSelection()?.isCollapsed !== false) {
       post({ type: 'tap', x: event.clientX / innerWidth, y: event.clientY / innerHeight });
     }
+  }
+
+  // Hold the synthetic click until Zustand's commanded page reveals whether it
+  // accepted a turn. The runtime does not duplicate native snap/velocity rules.
+  document.addEventListener('click', (event) => {
+    const nearRelease = (entry) => Math.abs(event.clientX - entry.x) < 36
+      && Math.abs(event.clientY - entry.y) < 36 && performance.now() <= entry.expires;
+    const suppressionIndex = suppressedClicks.findIndex(nearRelease);
+    if (suppressionIndex >= 0) {
+      suppressedClicks.splice(suppressionIndex, 1);
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      return;
+    }
+    const pending = [...gestureDecisions].reverse().find((entry) => !entry.resolved && !entry.cancelled && nearRelease(entry));
+    if (pending) {
+      pending.pendingClick = event;
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      return;
+    }
+    forwardClick(event);
   });
 
   window.addEventListener('scroll', () => {
     if (!paginated()) {
       const top = scrolling().scrollTop;
       const limit = scrollLimit();
-      post({ type: 'scrollMetrics', top, limit });
       post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
       postLocation();
     }
@@ -992,6 +1182,10 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
     setFont,
     measure,
     showPage,
+    showPreview(left, revision) {
+      if (!paginated() || !acceptNavigation(revision) || !drag) return;
+      viewport.scrollLeft = clamp(Number(left) || 0, 0, Math.max(0, viewport.scrollWidth - pageWidth()));
+    },
     setImages(entries) {
       for (const entry of entries) {
         for (const image of content.querySelectorAll('img[data-src="' + entry.path.replace(/"/g, '') + '"]')) {
@@ -999,20 +1193,23 @@ export function readingRuntime(_initialFlow: ReadingFlow, documentId = ''): stri
         }
       }
     },
-    resolveAnchor,
-    resolveOffset(target, chapter, revision) {
-      return resolveOffset(Math.max(0, Number(target) || 0), chapter, revision);
+    resolveImage,
+    resolveOffset(target, chapter, revision, alignment) {
+      return resolveOffset(Math.max(0, Number(target) || 0), chapter, revision, alignment);
     },
     showScroll(top, revision, commandRevision) {
       if (paginated() || !acceptNavigation(revision)) return;
       scrolling().scrollTop = Math.max(0, Number(top) || 0);
       reveal();
-      if (commandRevision != null) post({ type: 'scrollApplied', commandRevision });
+      if (commandRevision != null) post({ type: 'scrollApplied', commandRevision, layoutRevision });
       postLocation();
     },
-    setLayout(vars) {
+    setLayout({ vars, layoutRevision: revision, waitForFont = false }) {
+      if (!Number.isSafeInteger(revision) || revision < layoutRevision) return;
+      layoutRevision = revision;
+      fontLayoutPending = waitForFont;
       setVars(vars);
-      scheduleMeasure();
+      if (!waitForFont) scheduleMeasure();
     },
     digestLength() {
       const state = digestState();

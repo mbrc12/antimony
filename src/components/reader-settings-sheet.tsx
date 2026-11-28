@@ -10,7 +10,7 @@ import {
 } from '@gorhom/bottom-sheet';
 import { Check, ChevronDown, Minus, Plus } from 'lucide-react-native';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -96,6 +96,7 @@ function SettingsControls({ value, onChange }: SettingsProps) {
         <ToggleRow label="Tint images" value={value.tintImages} theme={theme}
           onChange={(tintImages) => onChange({ tintImages })} />
       </SettingsGroup>
+      <Separator style={{ backgroundColor: theme.border }} />
       <SettingsGroup title="Reading mode" theme={theme}>
         <SettingsDropdown
           label="Reading mode"
@@ -133,6 +134,7 @@ function SettingsControls({ value, onChange }: SettingsProps) {
           </>
         )}
       </SettingsGroup>
+      <Separator style={{ backgroundColor: theme.border }} />
       <SettingsGroup title="Text layout" theme={theme}>
         <SteppedSlider
           label="Line spacing"
@@ -149,6 +151,7 @@ function SettingsControls({ value, onChange }: SettingsProps) {
         <ToggleRow label="Hyphenation" value={value.hyphenate} theme={theme}
           onChange={(hyphenate) => onChange({ hyphenate })} />
       </SettingsGroup>
+      <Separator style={{ backgroundColor: theme.border }} />
       <SettingsGroup title="Margins" theme={theme}>
         <SteppedSlider
           label="Side margins"
@@ -179,10 +182,10 @@ function SettingsGroup({ title, theme, children }: {
   children: React.ReactNode;
 }) {
   return (
-    <Card className="py-0 gap-0" style={[styles.group, { backgroundColor: theme.pressed, borderColor: theme.border }]}>
+    <View style={styles.group}>
       <Text accessibilityRole="header" style={[styles.sectionTitle, { color: theme.ink }]}>{title}</Text>
       {children}
-    </Card>
+    </View>
   );
 }
 
@@ -207,7 +210,7 @@ function SettingsDropdown<T extends string>({
       <DropdownMenu style={styles.fontPicker}>
         <DropdownMenuTrigger
           accessibilityLabel={`${label}: ${selected?.label ?? value}`}
-          style={[styles.fontRow, { backgroundColor: theme.pressed }]}
+          style={({ pressed, hovered }) => [styles.fontRow, { backgroundColor: pressed || hovered ? theme.pressed : 'transparent' }]}
         >
           <Text numberOfLines={1} style={[styles.fontName, { color: theme.ink }]}>
             {selected?.label ?? value}
@@ -279,7 +282,7 @@ function FontDropdown({ value, theme, onChange, fontsReady, fontError }: Setting
       <DropdownMenu style={styles.fontPicker}>
         <DropdownMenuTrigger
           accessibilityLabel={`Font: ${activeFont?.label ?? value.font}`}
-          style={[styles.fontRow, { backgroundColor: theme.pressed }]}
+          style={({ pressed, hovered }) => [styles.fontRow, { backgroundColor: pressed || hovered ? theme.pressed : 'transparent' }]}
         >
           <Text
             numberOfLines={1}
@@ -365,14 +368,7 @@ const styles = StyleSheet.create({
   },
   content: { paddingHorizontal: 16, gap: 16 },
   title: { fontSize: 18, fontWeight: '600' },
-  group: {
-    paddingTop: controls.settingsGroupPadding,
-    paddingBottom: controls.settingsGroupPadding,
-    paddingLeft: controls.settingsGroupPadding,
-    paddingRight: controls.settingsGroupPadding,
-    borderRadius: controls.settingsGroupRadius,
-    gap: controls.settingsGroupGap,
-  },
+  group: { gap: controls.settingsGroupGap },
   sectionTitle: {
     fontSize: controls.settingsGroupHeadingSize,
     fontWeight: '600',

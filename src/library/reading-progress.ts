@@ -6,11 +6,45 @@
  * this module deliberately does not open a database or depend on Expo.
  */
 
-export interface ReadingPosition {
+export interface TextLocation {
+  kind: 'text';
   /** Zero-based index into the book's spine. */
   chapterIndex: number;
   /** Digest character offset within that chapter. */
   charOffset: number;
+}
+
+export interface ImageLocation {
+  kind: 'image';
+  /** Zero-based index into the book's spine. */
+  chapterIndex: number;
+  /** Image element identity within the chapter; never an asset path. */
+  image: { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number };
+  /** Position within the image, normalized to [0, 1]. */
+  imagePosition: number;
+}
+
+/** Shared logical position contract for continuous and paged reading. */
+export type LogicalLocation = TextLocation | ImageLocation;
+
+/** Legacy text-only position shape retained for existing callers and rows. */
+export interface ReadingPosition {
+  chapterIndex: number;
+  charOffset: number;
+}
+
+export function normalizeLogicalLocation(location: LogicalLocation, spineLength: number): LogicalLocation | null {
+  if (!Number.isSafeInteger(spineLength) || spineLength <= 0
+    || !Number.isSafeInteger(location.chapterIndex) || location.chapterIndex < 0 || location.chapterIndex >= spineLength) return null;
+  if (location.kind === 'text') {
+    if (!Number.isSafeInteger(location.charOffset) || location.charOffset < 0) return null;
+    return { ...location };
+  }
+  const imageValid = location.image.kind === 'id'
+    ? location.image.id.trim().length > 0
+    : Number.isSafeInteger(location.image.ordinal) && location.image.ordinal >= 0;
+  if (!imageValid || !Number.isFinite(location.imagePosition) || location.imagePosition < 0 || location.imagePosition > 1) return null;
+  return { ...location };
 }
 
 export interface ReadingProgressRow extends ReadingPosition {
@@ -27,16 +61,54 @@ export const READING_PROGRESS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS reading_progress (
   book_id TEXT PRIMARY KEY NOT NULL,
   chapter_index INTEGER NOT NULL,
-  char_offset INTEGER NOT NULL
+  char_offset INTEGER,
+  location_kind TEXT NOT NULL DEFAULT 'text' CHECK (location_kind IN ('text', 'image')),
+  image_identity_kind TEXT,
+  image_identity TEXT,
+  image_position REAL
 );
 `;
 
 export const UPSERT_READING_PROGRESS = `
-INSERT INTO reading_progress (book_id, chapter_index, char_offset)
-VALUES (?, ?, ?)
+INSERT INTO reading_progress (book_id, chapter_index, char_offset, location_kind)
+VALUES (?, ?, ?, 'text')
 ON CONFLICT(book_id) DO UPDATE SET
   chapter_index = excluded.chapter_index,
-  char_offset = excluded.char_offset;
+  char_offset = excluded.char_offset,
+  location_kind = 'text', image_identity_kind = NULL, image_identity = NULL, image_position = NULL;
+`;
+
+/** SQL used to migrate the old two-column text position table in place. */
+export const UPSERT_IMAGE_READING_LOCATION = `
+INSERT INTO reading_progress (book_id, chapter_index, char_offset, location_kind, image_identity_kind, image_identity, image_position)
+VALUES (?, ?, NULL, 'image', ?, ?, ?)
+ON CONFLICT(book_id) DO UPDATE SET chapter_index = excluded.chapter_index, char_offset = NULL,
+  location_kind = 'image', image_identity_kind = excluded.image_identity_kind,
+  image_identity = excluded.image_identity, image_position = excluded.image_position;
+`;
+
+export const READING_PROGRESS_MIGRATION_COLUMNS = [
+  `ALTER TABLE reading_progress ADD COLUMN location_kind TEXT NOT NULL DEFAULT 'text' CHECK (location_kind IN ('text', 'image'))`,
+  'ALTER TABLE reading_progress ADD COLUMN image_identity_kind TEXT',
+  'ALTER TABLE reading_progress ADD COLUMN image_identity TEXT',
+  'ALTER TABLE reading_progress ADD COLUMN image_position REAL',
+] as const;
+
+/** Rebuild legacy tables so image locations can set char_offset to NULL. */
+export const REBUILD_READING_PROGRESS_SQL = `
+CREATE TABLE reading_progress_v2 (
+  book_id TEXT PRIMARY KEY NOT NULL,
+  chapter_index INTEGER NOT NULL,
+  char_offset INTEGER,
+  location_kind TEXT NOT NULL DEFAULT 'text' CHECK (location_kind IN ('text', 'image')),
+  image_identity_kind TEXT,
+  image_identity TEXT,
+  image_position REAL
+);
+INSERT INTO reading_progress_v2 (book_id, chapter_index, char_offset, location_kind, image_identity_kind, image_identity, image_position)
+SELECT book_id, chapter_index, char_offset, location_kind, image_identity_kind, image_identity, image_position FROM reading_progress;
+DROP TABLE reading_progress;
+ALTER TABLE reading_progress_v2 RENAME TO reading_progress;
 `;
 
 /** Return a valid, spine-bounded position, or null for invalid input. */

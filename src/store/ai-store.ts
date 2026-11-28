@@ -34,6 +34,8 @@ interface AiState {
   setPendingJump: (jump: PendingJump) => void;
   takePendingJump: () => PendingJump | null;
   setProgressMark: (mark: ReadingProgressMark) => void;
+  /** Set spoiler cutoff to the logical end of the visible viewport, not its saved midpoint. */
+  setVisibleEnd: (chapterIndex: number, charOffset: number) => void;
   open: (readerFont: string) => unknown | null;
   setInput: (input: string) => void;
   setInspect: (inspect: AiState['inspect']) => void;
@@ -90,6 +92,11 @@ export const useAi = create<AiState>((set, get) => ({
   },
   setProgressMark(mark) {
     set({ progressMark: { chapterIndex: mark.chapterIndex, chapterLimit: mark.chapterIndex, charOffset: mark.charOffset } });
+  },
+  setVisibleEnd(chapterIndex, charOffset) {
+    if (!Number.isSafeInteger(chapterIndex) || chapterIndex < 0
+      || !Number.isSafeInteger(charOffset) || charOffset < 0) return;
+    set({ progressMark: { chapterIndex, chapterLimit: chapterIndex, charOffset } });
   },
 
   open(readerFont) {

@@ -6,6 +6,7 @@
  */
 import { create } from 'zustand';
 import {
+  clearAllReadingData,
   deleteImportedBook,
   listImportedBooks,
   markBookOpened,
@@ -22,6 +23,8 @@ interface LibraryState {
   add: () => Promise<unknown | null>;
   /** Deletes the given IDs. Returns an error instead of throwing. */
   remove: (ids: string[]) => Promise<unknown | null>;
+  /** Clears only saved positions and progress percentages, then refreshes displayed books. */
+  clearReadingData: () => Promise<unknown | null>;
   /** Marks a book as most recently opened. */
   open: (id: string) => Promise<{ book?: LibraryBook; error?: unknown }>;
 }
@@ -59,6 +62,15 @@ export const useLibrary = create<LibraryState>((set, get) => ({
       return await get().refresh();
     } catch (error) {
       await get().refresh();
+      return error;
+    }
+  },
+
+  async clearReadingData() {
+    try {
+      await clearAllReadingData();
+      return await get().refresh();
+    } catch (error) {
       return error;
     }
   },

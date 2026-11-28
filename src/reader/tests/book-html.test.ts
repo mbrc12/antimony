@@ -19,6 +19,49 @@ test('the book strip and chapter list include the same linear HTML spine items',
   assert.deepEqual(indices, spineChapters(meta, files).map((chapter) => chapter.index));
 });
 
+test('image dimensions reserve aspect ratio without duplicating inline styles', () => {
+  const spine: SpineItem[] = [
+    { index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true },
+  ];
+  const meta = { spine, languages: [], toc: [], manifest: {} } as unknown as BookMeta;
+  const html = '<html><body><img src="image.jpg" width="300" height="200" style="width: 100%; height: auto"></body></html>';
+  const book = buildWholeBook({ meta, files: { 'a.xhtml': new TextEncoder().encode(html) } });
+
+  assert.match(book.body, /width="300" height="200"/);
+  assert.match(book.body, /style="width: 100%; height: auto; aspect-ratio: 300 \/ 200"/);
+  assert.equal((book.body.match(/\sstyle=/g) ?? []).length, 1);
+});
+
+test('image reservation preserves publisher aspect ratio and multiline styles', () => {
+  const meta = { spine: [{ index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true }], languages: [], toc: [], manifest: {} } as unknown as BookMeta;
+  const html = '<html><body><img src="image.png" width="300" height="200" style="width: 100%;\n aspect-ratio: 3 / 2;\n height: auto"></body></html>';
+  const png = new Uint8Array(24);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10], 0);
+  new DataView(png.buffer).setUint32(16, 1050);
+  new DataView(png.buffer).setUint32(20, 530);
+  const book = buildWholeBook({ meta, files: { 'a.xhtml': new TextEncoder().encode(html), 'image.png': png } });
+  assert.match(book.body, /aspect-ratio: 3 \/ 2/);
+  assert.doesNotMatch(book.body, /aspect-ratio: 300 \/ 200/);
+  assert.equal((book.body.match(/\sstyle=/g) ?? []).length, 1);
+});
+
+test('width-only declarations use natural ratio and preserve percentage dimensions', () => {
+  const meta = { spine: [{ index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true }], languages: [], toc: [], manifest: {} } as unknown as BookMeta;
+  const png = new Uint8Array(24);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10], 0);
+  new DataView(png.buffer).setUint32(16, 1050);
+  new DataView(png.buffer).setUint32(20, 530);
+  const html = '<html><body><img src="image.png" width="300"><img src="image.png" width="100%" height="auto"></body></html>';
+  const book = buildWholeBook({ meta, files: { 'a.xhtml': new TextEncoder().encode(html), 'image.png': png } });
+  assert.match(book.body, /width="300"/);
+  assert.match(book.body, /height="530"/);
+  assert.match(book.body, /style="aspect-ratio: 1050 \/ 530"/);
+  assert.match(book.body, /width="100%" height="auto" style="aspect-ratio: 1050 \/ 530"/);
+  assert.equal((book.body.match(/\swidth=/g) ?? []).length, 2);
+  assert.equal((book.body.match(/\sheight=/g) ?? []).length, 2);
+  assert.equal((book.body.match(/\sstyle=/g) ?? []).length, 2);
+});
+
 test('async builder matches synchronous output and reports per-chapter progress', async () => {
   const spine: SpineItem[] = [
     { index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true },

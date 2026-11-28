@@ -7,6 +7,7 @@ import { imageTintMatrix } from './image-tint';
 import type { ReaderPreferences } from './preferences';
 import { buildReaderDocument } from './reader-document';
 import type { ReadingProgress } from './reading-runtime';
+import type { ContinuousLayoutMeasurement, LayoutMeasurement } from './page-map';
 import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
 export type ReaderHtmlMessage = (
@@ -16,18 +17,17 @@ export type ReaderHtmlMessage = (
   | { type: 'imagesApplied'; batchId: string; paths: string[] }
   | { type: 'imagesFailed'; batchId: string; paths: string[]; error: string }
   | { type: 'tap'; x: number; y: number }
-  /** Ephemeral progress display; native paging state is unchanged. */
-  | { type: 'pagePreview'; page: number; pages: number }
-  /** Absolute page reached by a completed drag; React Native records it. */
-  | { type: 'pageSettled'; page: number }
-  | { type: 'pageApplied'; page: number; pages: number }
+  /** Raw gesture input; Zustand computes preview and committed pages. */
+  | { type: 'pageGestureStart'; width: number }
+  | { type: 'pageGestureMove'; width: number; displacement: number; crossDisplacement: number; velocity: number }
+  | { type: 'pageGestureEnd'; width: number; displacement: number; crossDisplacement: number; velocity: number; velocityAgeMs: number; cancelled: boolean }
+  | { type: 'pageApplied'; page: number; pages: number; layoutRevision?: number }
   | { type: 'progress'; progress: ReadingProgress }
-  | { type: 'pages'; pages: number; chapters: number[]; offsets: number[]; textPages: boolean[]; chapterFirstPage: number[]; chapterLengths: number[] }
-  | { type: 'anchorPage'; page: number }
-  | { type: 'scrollApplied'; commandRevision: number }
+  | (LayoutMeasurement & { type: 'pages'; layoutRevision?: number })
+  | { type: 'continuousLayout'; measurement: ContinuousLayoutMeasurement; layoutRevision?: number }
+  | { type: 'imageScroll'; top: number }
+  | { type: 'scrollApplied'; commandRevision: number; layoutRevision?: number }
   | { type: 'offsetScroll'; top: number }
-  | { type: 'anchorScroll'; top: number }
-  | { type: 'scrollMetrics'; top: number; limit: number; layout?: boolean }
   /** page turn or outward swipe at a chapter edge */
   | { type: 'chapter'; direction: 1 | -1 }
   /** a tapped link and its originating spine chapter */
@@ -35,7 +35,7 @@ export type ReaderHtmlMessage = (
   /** the reader selected text (empty text = selection cleared) */
   | { type: 'selection'; text: string; chapter?: number; charStart: number; charEnd: number; rect: { left: number; top: number; width: number; height: number } | null }
   /** debounced report of the current reading position in chapter-local digest coordinates */
-  | { type: 'location'; chapter: number; charOffset: number; visibleEnd: number; fraction: number }
+  | { type: 'location'; chapter: number; charOffset: number; visibleEnd: number; visibleEndChapter?: number; fraction: number; location?: import('@/library/reading-progress').LogicalLocation; viewportEnd?: import('@/library/reading-progress').LogicalLocation }
 ) & { navigationRevision?: number };
 
 let nextDocumentId = 0;
@@ -53,6 +53,10 @@ interface ReaderHtmlProps {
   pageRevision?: number;
   /** Changes once per user turn; the document animates a page change once. */
   pageAnimKey?: number;
+  /** Active gesture input revision, used to identify its preceding turn acknowledgment. */
+  activeGestureInputRevision?: number | null;
+  /** Bridge-commanded transient position for a native-owned Slide preview. */
+  gesturePreviewOffset?: number | null;
   /** Identity of the latest native navigation. */
   navigationRevision: number;
   /** Direction of the latest turn, for directional transitions. */
@@ -61,19 +65,21 @@ interface ReaderHtmlProps {
   scrollCommand?: { top: number; revision: number };
   /** Re-resolve an entry target after the document reflows. */
   resolveRevision?: number;
-  /** Element id to scroll to in this chapter. */
-  anchor?: string;
-  /** Spine chapter containing `anchor`; IDs are not unique across chapters. */
-  anchorChapter?: number;
-  /** Bump to jump to `anchor` in the document already loaded. */
-  anchorJump?: number;
   /** Digest character offset to jump to once the document is loaded. */
   charOffset?: number;
   /** Spine chapter containing `charOffset`. */
   offsetChapter?: number;
   /** Bump to apply `charOffset` in the document already loaded. */
   offsetJump?: number;
+  offsetAlignment?: 'top' | 'center';
+  /** Resolve a chapter-start jump from the accepted continuous layout snapshot. */
+  offsetFromSnapshot?: boolean;
+  imageJump: { location: Extract<import('@/library/reading-progress').LogicalLocation, { kind: 'image' }>; bump: number } | null;
   preferences: ReaderPreferences;
+  /** Keep navigation suspended until the store accepts new layout metrics. */
+  layoutPending: boolean;
+  layoutMeasured: boolean;
+  layoutRevision: number;
   onMessage(message: ReaderHtmlMessage): void;
 }
 
@@ -85,17 +91,22 @@ export function ReaderHtml({
   imageBatch,
   pageRevision,
   pageAnimKey = 0,
+  activeGestureInputRevision = null,
+  gesturePreviewOffset = null,
   navigationRevision,
   turnDirection = 1,
   scrollCommand,
   resolveRevision,
-  anchor,
-  anchorChapter,
-  anchorJump,
   charOffset,
   offsetChapter,
   offsetJump,
+  offsetAlignment = 'top',
+  offsetFromSnapshot = false,
+  imageJump,
   preferences,
+  layoutPending,
+  layoutMeasured,
+  layoutRevision,
   onMessage,
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
@@ -186,6 +197,7 @@ export function ReaderHtml({
   }, [contentKey, font, initialFont?.id, document?.contentKey]);
 
   const documentReady = Boolean(document && readyDocumentId === document.id && initialFont !== null);
+  const lastImageJump = useRef(0);
 
   // A WebView-side acknowledgment is posted only after setImages returns.
   useEffect(() => {
@@ -225,6 +237,15 @@ export function ReaderHtml({
   }, [documentReady, document?.id]);
 
   useEffect(() => {
+    if (!documentReady || readingMode !== 'continuous' || (layoutPending && !layoutMeasured)
+      || !imageJump || imageJump.bump <= lastImageJump.current) return;
+    lastImageJump.current = imageJump.bump;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.resolveImage(' + JSON.stringify(imageJump.location) + ',' + JSON.stringify(navigationRevision) + '); true;',
+    );
+  }, [documentReady, imageJump, navigationRevision, readingMode, layoutPending, layoutMeasured]);
+
+  useEffect(() => {
     if (!documentReady || !document) return;
     if (flowAppliedTo.current !== document.id) {
       flowAppliedTo.current = document.id;
@@ -232,7 +253,7 @@ export function ReaderHtml({
     }
     const flow = { readingMode, pageDirection, pageTransition };
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.setFlow(' + JSON.stringify(flow) + ',' + JSON.stringify(navigationRevision) + '); true;',
+      'if (window.__reader) window.__reader.setFlow(' + JSON.stringify(flow) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(layoutRevision) + '); true;',
     );
     // Navigation alone must not restart the flow or interrupt a gesture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -249,34 +270,33 @@ export function ReaderHtml({
   // this after setFlow so returning to paginated mode reapplies the page only
   // after the runtime has switched its layout back to paginated flow.
   useEffect(() => {
-    if (!documentReady || page === undefined) return;
+    if (!documentReady || gesturePreviewOffset === null) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + ',' + JSON.stringify(navigationRevision) + '); true;',
+      'if (window.__reader) window.__reader.showPreview(' + JSON.stringify(gesturePreviewOffset) + ',' + JSON.stringify(navigationRevision) + '); true;',
     );
-  }, [documentReady, page, pageRevision, pageAnimKey, turnDirection, readingMode, navigationRevision]);
+  }, [documentReady, gesturePreviewOffset, navigationRevision]);
 
   useEffect(() => {
-    if (!documentReady || !scrollCommand) return;
+    if (!documentReady || page === undefined) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(activeGestureInputRevision) + ',' + JSON.stringify(gesturePreviewOffset) + '); true;',
+    );
+  }, [documentReady, page, pageRevision, pageAnimKey, turnDirection, readingMode, navigationRevision, activeGestureInputRevision, gesturePreviewOffset]);
+
+  useEffect(() => {
+    if (!documentReady || (layoutPending && !layoutMeasured) || !scrollCommand) return;
     webRef.current?.injectJavaScript(
       'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(scrollCommand.revision) + '); true;',
     );
-  }, [documentReady, scrollCommand, navigationRevision]);
-
-  // Jump inside the loaded chapter (contents entry or same-chapter link).
-  useEffect(() => {
-    if (!documentReady || !anchor || anchorChapter === undefined) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.resolveAnchor(' + JSON.stringify(anchor ?? '') + ',' + JSON.stringify(anchorChapter) + ',' + JSON.stringify(navigationRevision) + '); true;',
-    );
-  }, [documentReady, anchorJump, anchor, anchorChapter, resolveRevision, navigationRevision]);
+  }, [documentReady, layoutPending, layoutMeasured, scrollCommand, navigationRevision]);
 
   // Jump to a digest offset (an AI position link).
   useEffect(() => {
-    if (!documentReady || readingMode !== 'continuous' || !offsetJump || offsetChapter === undefined) return;
+    if (!documentReady || (layoutPending && !layoutMeasured) || readingMode !== 'continuous' || !offsetJump || offsetChapter === undefined || offsetFromSnapshot) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.resolveOffset(' + JSON.stringify(charOffset ?? 0) + ',' + JSON.stringify(offsetChapter) + ',' + JSON.stringify(navigationRevision) + '); true;',
+      'if (window.__reader) window.__reader.resolveOffset(' + JSON.stringify(charOffset ?? 0) + ',' + JSON.stringify(offsetChapter) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(offsetAlignment) + '); true;',
     );
-  }, [documentReady, readingMode, offsetJump, charOffset, offsetChapter, resolveRevision, navigationRevision]);
+  }, [documentReady, readingMode, layoutPending, layoutMeasured, offsetJump, offsetAlignment, charOffset, offsetChapter, offsetFromSnapshot, resolveRevision, navigationRevision]);
 
   useEffect(() => {
     if (!documentReady) return;
@@ -292,12 +312,12 @@ export function ReaderHtml({
     if (layoutAppliedTo.current !== document.id) {
       layoutAppliedTo.current = document.id;
       const current = textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate });
-      if (JSON.stringify(document.layout) === JSON.stringify(current)) return;
-      send('setLayout', current);
+      if (JSON.stringify(document.layout) === JSON.stringify(current) && !layoutPending) return;
+      send('setLayout', { vars: current, layoutRevision, waitForFont: appliedFont.current !== font });
       return;
     }
-    send('setLayout', textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }));
-  }, [documentReady, document?.id, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate]);
+    send('setLayout', { vars: textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }), layoutRevision, waitForFont: appliedFont.current !== font });
+  }, [documentReady, document?.id, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate, layoutPending, layoutRevision]);
 
   useEffect(() => {
     if (!documentReady || !document || !initialFont) return;
@@ -307,21 +327,24 @@ export function ReaderHtml({
     }
     if (appliedFont.current === font) return;
     let active = true;
-    webFont(font).then((face) => {
+    const fontPromise = currentFont.current?.id === font
+      ? Promise.resolve(currentFont.current.value)
+      : webFont(font);
+    fontPromise.then((face) => {
       if (!active) return;
       currentFont.current = { id: font, value: face };
-      send('setFont', face);
+      send('setFont', { ...face, layoutRevision });
       appliedFont.current = font;
     }).catch((error) => {
       if (!active) return;
       console.warn('Could not load reader font:', error);
       const fallback = { faces: '', stack: 'serif' };
       currentFont.current = { id: font, value: fallback };
-      send('setFont', fallback);
+      send('setFont', { ...fallback, layoutRevision });
       appliedFont.current = font;
     });
     return () => { active = false; };
-  }, [documentReady, document?.id, font, initialFont]);
+  }, [documentReady, document?.id, font, initialFont, layoutPending, layoutRevision]);
 
   function send(method: 'setAppearance' | 'setLayout' | 'setFont', payload: object) {
     webRef.current?.injectJavaScript(

@@ -13,7 +13,7 @@
  *   ReaderToolbar()  — floating controls and progress
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -26,8 +26,8 @@ import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
-import { loadReadingPosition, saveReadingPosition } from '@/library';
-import { calculateBookProgress, normalizeReadingPosition, type ReadingPosition } from '@/library/reading-progress';
+import { loadLogicalLocation, saveLogicalLocation } from '@/library';
+import { calculateBookProgress, normalizeLogicalLocation, normalizeReadingPosition, type LogicalLocation } from '@/library/reading-progress';
 import { useAi } from '@/store/ai-store';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
@@ -91,7 +91,7 @@ export default function Reader() {
     const timer = setTimeout(() => setRasterReady(true), 8000);
     return () => clearTimeout(timer);
   }, [rasterReady]);
-  const [saved, setSaved] = useState<ReadingPosition | null | undefined>(undefined);
+  const [saved, setSaved] = useState<LogicalLocation | null | undefined>(undefined);
   const preferencesLoaded = useReader((state) => state.preferencesLoaded);
   const loadPreferences = useReader((state) => state.loadPreferences);
   const readerPreferences = useReader((state) => state.preferences);
@@ -102,7 +102,7 @@ export default function Reader() {
   useEffect(() => {
     let active = true;
     if (!id) { setSaved(null); return; }
-    loadReadingPosition(id).then((position) => { if (active) setSaved(position); })
+    loadLogicalLocation(id).then((position) => { if (active) setSaved(position); })
       .catch((error: unknown) => {
         if (active) {
           setSaved(null);
@@ -209,7 +209,7 @@ function ReaderScreen({
   cover,
 }: {
   bookId?: string;
-  savedPosition: ReadingPosition | null;
+  savedPosition: LogicalLocation | null;
   meta: BookMeta;
   files: Record<string, Uint8Array>;
   /** the whole book as one document */
@@ -226,46 +226,55 @@ function ReaderScreen({
   const chapterIndex = useReader((state) => state.currentChapter());
   const location = useReader((state) => state.location);
   const pageRevision = useReader((state) => state.pageRevision);
+  const gesturePreviewOffset = useReader((state) => state.gesturePreviewOffset);
+  const activeGestureInputRevision = useReader((state) => state.pageGesture?.inputRevision ?? null);
   const turnKey = useReader((state) => state.turnKey);
   const navigationRevision = useReader((state) => state.navigationRevision);
   const turnDirection = useReader((state) => state.turnDirection);
   const fontReady = useReader((state) => state.fontReady);
   const initialPositionApplied = useReader((state) => state.initialPositionApplied);
+  const layoutPending = useReader((state) => state.layoutPending);
+  const layoutMeasured = useReader((state) => state.layoutMeasured);
+  const layoutRevision = useReader((state) => state.layoutRevision);
   const scrollCommand = useReader((state) => state.scrollCommand);
   const resolveRevision = useReader((state) => state.resolveRevision);
-  const anchor = useReader((state) => state.anchor);
   const anchorChapter = useReader((state) => state.anchorChapter);
-  const anchorJump = useReader((state) => state.anchorJump);
   const offsetJump = useReader((state) => state.offsetJump);
+  const imageJump = useReader((state) => state.imageJump);
   const chromeVisible = useReader((state) => state.chromeVisible);
   const progress = useReader((state) => state.progress);
   const aiSelection = useReader((state) => state.aiSelection);
   const gotoOffset = useReader((state) => state.gotoOffset);
   const gotoChapter = useReader((state) => state.gotoChapter);
-  const previewPage = useReader((state) => state.previewPage);
-  const settlePage = useReader((state) => state.settlePage);
+  const pageGestureStart = useReader((state) => state.pageGestureStart);
+  const pageGestureMove = useReader((state) => state.pageGestureMove);
+  const pageGestureEnd = useReader((state) => state.pageGestureEnd);
   const acceptProgress = useReader((state) => state.acceptProgress);
   const reportLocation = useReader((state) => state.reportLocation);
-  const resolveAnchorPage = useReader((state) => state.resolveAnchorPage);
   const reflowTarget = useReader((state) => state.reflowTarget);
+  const layoutApplied = useReader((state) => state.layoutApplied);
   const settleScroll = useReader((state) => state.settleScroll);
   const scrollApplied = useReader((state) => state.scrollApplied);
   const layout = useReader((state) => state.layout);
+  const continuousLayout = useReader((state) => state.continuousLayout);
   const documentStarted = useReader((state) => state.documentStarted);
   const initialPositionAppliedNow = useReader((state) => state.initialPositionAppliedNow);
   const fontReadyNow = useReader((state) => state.fontReadyNow);
   const setPreferences = useReader((state) => state.setPreferences);
-  const setScrollCommand = useReader((state) => state.setScrollCommand);
   const toggleChrome = useReader((state) => state.toggleChrome);
   const setAiSelection = useReader((state) => state.setAiSelection);
   const begin = useReader((state) => state.begin);
   const selectionChapterRef = useRef<number | null>(null);
   const webViewFrame = useRef({ x: 0, y: 0 });
-  const scrollMetrics = useRef({ top: 0, limit: 0 });
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
   const insets = useSafeAreaInsets();
+  useEffect(() => {
+    if (!layoutPending) return;
+    settingsRef.current?.dismiss();
+    contentsRef.current?.dismiss();
+  }, [layoutPending]);
   const { width: screenWidth } = useWindowDimensions();
 
   // Start the session from the saved position, once per opened book.
@@ -287,7 +296,7 @@ function ReaderScreen({
     const ai = useAi.getState();
     ai.setBook({ meta, files, readImage });
     const position = useReader.getState().location;
-    ai.setProgressMark({ chapterIndex: position.chapterIndex, chapterLimit: position.chapterIndex, charOffset: position.charOffset });
+    ai.setProgressMark({ chapterIndex: position.chapterIndex, chapterLimit: position.chapterIndex, charOffset: position.kind === 'text' ? position.charOffset : 0 });
   }, [meta, files, readImage]);
 
   // A position link tapped in the AI chat jumps back into the book.
@@ -365,68 +374,61 @@ function ReaderScreen({
     }
     if (message.type === 'fontReady') {
       fontReadyNow();
-      const current = useReader.getState();
-      if (current.preferences.readingMode === 'continuous' && current.paging.entryTarget === 'start') {
-        // Resolve chapter zero-offset through the bridge. This is important
-        // when the requested chapter starts with images and has no text node.
-        gotoOffset(current.chapterIndex, 0);
-      } else if (current.preferences.readingMode === 'continuous'
-        && current.paging.entryTarget !== 'offset' && current.paging.entryTarget !== 'anchor') {
-        setScrollCommand(current.paging.entryTarget === 'end'
-          ? scrollMetrics.current.limit
-          : scrollMetrics.current.top);
-      }
       return;
     }
     if (message.type === 'pages') {
-      layout(message);
+      layout(message, message.layoutRevision);
+      return;
+    }
+    if (message.type === 'continuousLayout') {
+      if (useReader.getState().preferences.readingMode !== 'continuous'
+        || message.navigationRevision !== useReader.getState().navigationRevision) return;
+      continuousLayout(message.measurement, message.layoutRevision);
+      reflowTarget(message.layoutRevision);
       return;
     }
     if (message.type === 'location') {
-      if (!reportLocation({ chapterIndex: message.chapter, charOffset: message.charOffset, fraction: message.fraction }, message.navigationRevision)) return;
+      if (!reportLocation(message.location ?? { kind: 'text', chapterIndex: message.chapter, charOffset: message.charOffset }, message.fraction, message.navigationRevision, message.viewportEnd ?? { kind: 'text', chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd }, { chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd })) return;
+      const end = useReader.getState().visibleEndText;
+      if (end) useAi.getState().setVisibleEnd(end.chapterIndex, end.charOffset);
     }
-    if (message.type === 'anchorPage') {
-      resolveAnchorPage(message.page, message.navigationRevision);
+    if (message.type === 'imageScroll') {
+      settleScroll('offset', message.top, message.navigationRevision);
       return;
     }
     if (message.type === 'progress') acceptProgress(message.progress, message.navigationRevision);
-    if (message.type === 'pagePreview') {
-      previewPage(message.page, message.pages, message.navigationRevision);
+    if (message.type === 'pageGestureStart') {
+      pageGestureStart(message.width, message.navigationRevision);
       return;
     }
-    if (message.type === 'scrollMetrics') {
-      if (useReader.getState().preferences.readingMode !== 'continuous'
-        || message.navigationRevision !== useReader.getState().navigationRevision) return;
-      scrollMetrics.current = { top: message.top, limit: message.limit };
-      if (useReader.getState().paging.entryTarget === 'end' && Math.abs(message.limit - message.top) > 1) {
-        setScrollCommand(message.limit);
-      }
-      if (message.layout) reflowTarget();
+    if (message.type === 'pageGestureMove') {
+      pageGestureMove(message, message.navigationRevision);
+      return;
+    }
+    if (message.type === 'pageGestureEnd') {
+      pageGestureEnd(message, message.navigationRevision);
+      return;
     }
     if (message.type === 'scrollApplied') {
-      scrollApplied(message.commandRevision, message.navigationRevision);
+      scrollApplied(message.commandRevision, message.navigationRevision, message.layoutRevision);
       const current = useReader.getState();
       if (current.preferences.readingMode === 'continuous' && current.paging.targetResolved
         && current.scrollCommand?.revision === message.commandRevision
         && message.navigationRevision === current.navigationRevision) initialPositionAppliedNow();
       return;
     }
-    if (message.type === 'offsetScroll' || message.type === 'anchorScroll') {
-      const expected = message.type === 'offsetScroll' ? 'offset' : 'anchor';
-      settleScroll(expected, message.top, message.navigationRevision);
+    if (message.type === 'offsetScroll') {
+      settleScroll('offset', message.top, message.navigationRevision);
     }
     if (message.type === 'pageApplied') {
       const current = useReader.getState();
       if (current.preferences.readingMode === 'paginated' && current.paging.targetResolved
         && current.paging.pages !== null && message.page === current.paging.page
         && message.pages === current.paging.pages
-        && message.navigationRevision === current.navigationRevision) initialPositionAppliedNow();
-      return;
-    }
-    if (message.type === 'pageSettled') {
-      // The document reports the absolute result because multiple gestures can
-      // interrupt one another before native state has rendered an update.
-      settlePage(message.page, message.navigationRevision);
+        && message.navigationRevision === current.navigationRevision) {
+        initialPositionAppliedNow();
+        layoutApplied(message.layoutRevision);
+      }
       return;
     }
     if (message.type === 'tap') {
@@ -445,11 +447,14 @@ function ReaderScreen({
       );
     }
     if (message.type === 'location') {
-      const locationChapter = message.chapter;
-      const lengths = useReader.getState().pageMap.chapterLengths;
-      const position = normalizeReadingPosition({ chapterIndex: locationChapter, charOffset: message.charOffset }, meta.spine.length, lengths[locationChapter] || undefined);
+      const locationChapter = message.location?.chapterIndex ?? message.chapter;
+      const lengths = useReader.getState().layoutSnapshot?.chapterLengths ?? [];
+      const rawLocation = message.location ?? { kind: 'text' as const, chapterIndex: locationChapter, charOffset: message.charOffset };
+      const position = normalizeLogicalLocation(rawLocation, meta.spine.length);
       if (bookId && position) {
-        void saveReadingPosition(bookId, position, calculateBookProgress(position, lengths))
+        const progressChapter = message.visibleEndChapter ?? locationChapter;
+        const progressPosition = normalizeReadingPosition({ chapterIndex: progressChapter, charOffset: message.visibleEnd ?? message.charOffset }, meta.spine.length, lengths[progressChapter] || undefined);
+        void saveLogicalLocation(bookId, position, progressPosition ? calculateBookProgress(progressPosition, lengths) : null)
           .then(() => { saveErrorShown.current = false; })
           .catch((error: unknown) => {
             if (!saveErrorShown.current) {
@@ -459,12 +464,12 @@ function ReaderScreen({
           });
       }
       // Spoiler-free mode follows the current visible edge.
-      useAi.getState().setProgressMark({
-        chapterIndex: locationChapter,
-        chapterLimit: locationChapter,
-        // The spoiler edge is the last character the reader can see.
-        charOffset: message.visibleEnd ?? message.charOffset,
-      });
+      if (message.visibleEnd !== undefined) {
+        useAi.getState().setVisibleEnd(
+          message.visibleEndChapter ?? locationChapter,
+          message.visibleEnd,
+        );
+      }
     }
   };
 
@@ -491,21 +496,26 @@ function ReaderScreen({
               bodyHtml={documentHtml}
               imageBatch={imageDelivery.imageBatch}
               documentKey="book"
-              page={preferences.readingMode === 'paginated' && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
+              page={preferences.readingMode === 'paginated' && (!layoutPending || layoutMeasured) && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
               pageRevision={pageRevision}
+              gesturePreviewOffset={gesturePreviewOffset}
+              activeGestureInputRevision={activeGestureInputRevision}
               pageAnimKey={turnKey}
               navigationRevision={navigationRevision}
               turnDirection={turnDirection}
               scrollCommand={preferences.readingMode === 'continuous' && fontReady && paging.targetResolved ? scrollCommand : undefined}
               resolveRevision={resolveRevision}
               language={meta.languages[0]}
-              anchor={anchor}
-              anchorChapter={anchorChapter}
-              anchorJump={anchorJump}
               charOffset={offsetJump?.offset}
               offsetChapter={offsetJump?.chapterIndex}
               offsetJump={offsetJump?.bump}
+              offsetAlignment={offsetJump?.alignment}
+              offsetFromSnapshot={offsetJump?.snapshotTop}
+              imageJump={imageJump}
               preferences={preferences}
+              layoutPending={layoutPending}
+              layoutMeasured={layoutMeasured}
+              layoutRevision={layoutRevision}
               onMessage={onMessage}
             />
           </Animated.View>
@@ -560,8 +570,8 @@ function ReaderScreen({
           useAi.getState().setPendingContext({
             source: 'viewport',
             chapterIndex: location.chapterIndex,
-            charOffset: location.charOffset,
-            fraction: location.fraction,
+            charOffset: location.kind === 'text' ? location.charOffset : 0,
+            fraction: useReader.getState().locationFraction,
           });
           router.push('/ai');
         }}
@@ -580,7 +590,6 @@ function ReaderScreen({
             showError({ title: 'Could not save reader settings', message: `The previous settings will remain active.\n\n${errorDetail(error)}` });
             return;
           }
-          if (patch.font !== undefined && patch.font !== preferences.font) documentStarted();
         }}
       />
 
@@ -591,6 +600,13 @@ function ReaderScreen({
         theme={pageTheme}
         onSelect={openChapter}
       />
+
+      {layoutPending && <View
+        accessibilityRole="progressbar"
+        style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', backgroundColor: pageTheme.background }]}
+      >
+        <ActivityIndicator size="large" color={pageTheme.inkDimmed} />
+      </View>}
     </View>
   );
 }

@@ -38,6 +38,7 @@ export type LibraryHomeProps = {
   onAddBook: () => void;
   onOpenBook: (book: LibraryHomeBook) => void;
   onDeleteBooks: (ids: string[]) => Promise<boolean>;
+  onClearReadingData: () => Promise<boolean>;
   appMode?: AppMode;
   onAppModeChange?: (mode: AppMode) => void;
   disableAI?: boolean;
@@ -56,6 +57,7 @@ export function LibraryHome({
   onAddBook,
   onOpenBook,
   onDeleteBooks,
+  onClearReadingData,
   appMode = 'system',
   onAppModeChange,
   disableAI = false,
@@ -69,6 +71,8 @@ export function LibraryHome({
   const [selectedBooks, setSelectedBooks] = useState<Set<string>>(() => new Set());
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmClearReadingData, setConfirmClearReadingData] = useState(false);
+  const [clearingReadingData, setClearingReadingData] = useState(false);
   const { theme: appTheme } = useUniwind();
   const coverWidth = Math.max(
     1,
@@ -136,9 +140,12 @@ export function LibraryHome({
         </View>
       </View>
 
-      {tab === 'library' ? (
-        <ScrollView
+      <ScrollView
           className="flex-1"
+          style={tab === 'library' ? undefined : styles.hiddenTab}
+          pointerEvents={tab === 'library' ? 'auto' : 'none'}
+          accessibilityElementsHidden={tab !== 'library'}
+          importantForAccessibility={tab === 'library' ? 'auto' : 'no-hide-descendants'}
           contentContainerStyle={[styles.libraryContent, { paddingBottom: insets.bottom + 24 }]}
           showsVerticalScrollIndicator={false}
         >
@@ -202,13 +209,13 @@ export function LibraryHome({
             </View>
           )}
         </ScrollView>
-      ) : tab === 'statistics' ? (
+      {tab === 'statistics' ? (
         <View style={styles.unavailable}>
           <Text className="text-muted-foreground text-center text-sm">
             Reading statistics are not available yet.
           </Text>
         </View>
-      ) : (
+      ) : tab === 'settings' ? (
         <ScrollView
           className="flex-1"
           contentContainerStyle={[styles.settingsContent, { paddingBottom: insets.bottom + 24 }]}
@@ -239,8 +246,28 @@ export function LibraryHome({
                 palette={{ on: settingsTheme.ink, off: settingsTheme.switchOff, thumb: settingsTheme.switchThumb }}
                 metrics={config.readerControls.switch} />
           </View>
+          <Button variant="destructive" disabled={clearingReadingData} onPress={() => setConfirmClearReadingData(true)}>
+            <Text>Clear reading data</Text>
+          </Button>
         </ScrollView>
-      )}
+      ) : null}
+
+      <Dialog open={confirmClearReadingData} onOpenChange={(open) => { if (!clearingReadingData) setConfirmClearReadingData(open); }}>
+        <DialogContent>
+          <DialogTitle>Clear reading data?</DialogTitle>
+          <DialogDescription>
+            Delete saved reading positions and progress percentages for all books? Imported books, settings, and AI data will not be changed.
+          </DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" disabled={clearingReadingData} onPress={() => setConfirmClearReadingData(false)}><Text>Cancel</Text></Button>
+            <Button variant="destructive" disabled={clearingReadingData} onPress={() => {
+              setConfirmClearReadingData(false);
+              setClearingReadingData(true);
+              void onClearReadingData().finally(() => setClearingReadingData(false));
+            }}><Text>Clear data</Text></Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <DialogContent>
@@ -300,6 +327,7 @@ function TabButton({
 }
 
 const styles = StyleSheet.create({
+  hiddenTab: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, opacity: 0 },
   header: {
     paddingHorizontal: horizontalPadding,
     paddingBottom: 12,
