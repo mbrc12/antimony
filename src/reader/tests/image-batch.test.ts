@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BookMeta } from '@/epub/types';
-import { ImageBatchDelivery, chapterImageBatch } from '../image-batch';
+import { ImageBatchDelivery, chapterImageBatch, imageWindow } from '../image-batch';
 
 function fixture(paths: string[]) {
   const meta = {
@@ -26,12 +26,15 @@ test('delivers more than one capped batch of chapter images without skipping pat
   const first = delivery.batch({ ...data, chapters: [4, 4] });
 
   assert.equal(first.length, 12);
+  assert.equal(delivery.isChapterComplete(data.imageChapters, 4), false);
   assert.deepEqual(first.map(({ path }) => path), paths.slice(0, 12));
   delivery.markDelivered(first);
 
   const second = delivery.batch({ ...data, chapters: [4] });
   assert.deepEqual(second.map(({ path }) => path), [paths[12]]);
   delivery.markDelivered(second);
+  assert.equal(delivery.isChapterComplete(data.imageChapters, 4), true);
+  assert.equal(delivery.isChapterComplete(data.imageChapters, 5), false);
 
   const laterChapter = delivery.batch({ ...data, chapters: [5] });
   assert.deepEqual(laterChapter.map(({ path }) => path), paths.slice(13));
@@ -66,6 +69,16 @@ test('a rebuilt document starts with no paths delivered', () => {
   assert.deepEqual(delivery.batch({ ...data, chapters: [4] }), []);
   delivery.resetForDocument();
   assert.deepEqual(delivery.batch({ ...data, chapters: [4] }).map(({ path }) => path), paths);
+});
+
+test('prioritizes the current chapter before its neighbours even when they appear earlier in the archive', () => {
+  const paths = ['images/previous.png', 'images/current.png', 'images/next.png'];
+  const data = fixture(paths);
+  data.imageChapters.set(paths[0], new Set([3]));
+  data.imageChapters.set(paths[1], new Set([4]));
+  data.imageChapters.set(paths[2], new Set([5]));
+  assert.deepEqual(imageWindow(4, 1), [4, 5, 3]);
+  assert.deepEqual(chapterImageBatch({ ...data, chapters: imageWindow(4, 1), cap: 1 }).map(({ path }) => path), [paths[1]]);
 });
 
 test('chapterImageBatch returns no entries for a non-positive cap', () => {

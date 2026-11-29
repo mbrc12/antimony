@@ -66,12 +66,11 @@ export type SampleBookPhase =
 export function useSampleBook(
   uri: string | undefined,
   renderSvg: SvgRenderer | undefined,
-  enabled = true,
+  waitForRenderer?: () => Promise<boolean>,
 ): { phase: SampleBookPhase } {
   const [phase, setPhase] = useState<SampleBookPhase>({ status: 'loading', progress: 0 });
 
   useEffect(() => {
-    if (!enabled) return;
     let cancelled = false;
     const startedAt = Date.now();
     let activeCover: BookCover | undefined;
@@ -132,7 +131,7 @@ export function useSampleBook(
         if (cancelled) return;
 
         const rerendered = await prerenderIllustrations({
-          meta, zipBytes, bookUri, renderSvg, step, paint, isCancelled: () => cancelled,
+          meta, zipBytes, bookUri, renderSvg, waitForRenderer, step, paint, isCancelled: () => cancelled,
         });
         if (cancelled) return;
 
@@ -172,7 +171,7 @@ export function useSampleBook(
     return () => {
       cancelled = true;
     };
-  }, [uri, renderSvg, enabled]);
+  }, [uri, renderSvg, waitForRenderer]);
 
   return { phase };
 }
@@ -187,6 +186,7 @@ async function prerenderIllustrations(input: {
   zipBytes: Uint8Array;
   bookUri: string;
   renderSvg: SvgRenderer | undefined;
+  waitForRenderer?: () => Promise<boolean>;
   step: (progress: number, detail?: string, cover?: BookCover) => void;
   paint: () => Promise<unknown>;
   isCancelled: () => boolean;
@@ -202,6 +202,7 @@ async function prerenderIllustrations(input: {
   directory.create({ intermediates: true, idempotent: true });
   // A broken renderer would otherwise cost one timeout per illustration.
   let failures = 0;
+  let rendererChecked = false;
 
   for (let index = 0; index < paths.length; index++) {
     if (isCancelled()) return rendered;
@@ -216,6 +217,10 @@ async function prerenderIllustrations(input: {
       continue;
     }
 
+    if (!rendererChecked && input.waitForRenderer) {
+      if (!await input.waitForRenderer() || isCancelled()) return rendered;
+      rendererChecked = true;
+    }
     let state = 'converted';
     try {
       // Inflate only what is actually converted: cached illustrations cost

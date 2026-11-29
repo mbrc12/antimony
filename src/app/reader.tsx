@@ -74,7 +74,22 @@ export default function Reader() {
   const showError = useErrorDialog();
   const { uri, id } = useLocalSearchParams<{ uri?: string; id?: string }>();
   const rasterRef = useRef<RasterHandle>(null);
-  const [rasterReady, setRasterReady] = useState(false);
+  const rasterWaiters = useRef(new Set<() => void>());
+  const waitForRaster = useCallback(() => {
+    if (rasterRef.current?.ready()) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const ready = () => {
+        clearTimeout(timer);
+        rasterWaiters.current.delete(ready);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        rasterWaiters.current.delete(ready);
+        resolve(false);
+      }, 8000);
+      rasterWaiters.current.add(ready);
+    });
+  }, []);
   // Illustrations are rendered to PNG before the book opens, so the reader
   // WebView never has to draw large vectors.
   const renderSvg = useCallback((job: RasterJob, size: { width: number; height: number }) => {
@@ -83,14 +98,7 @@ export default function Reader() {
     const dataUrl = `data:image/svg+xml;base64,${bytesToBase64(job.bytes)}`;
     return handle.rasterize({ dataUrl, width: size.width, height: size.height });
   }, []);
-  const { phase } = useSampleBook(uri, rasterReady ? renderSvg : undefined, rasterReady);
-  // If the hidden renderer never reports ready, open the book with vector
-  // illustrations rather than waiting forever.
-  useEffect(() => {
-    if (rasterReady) return;
-    const timer = setTimeout(() => setRasterReady(true), 8000);
-    return () => clearTimeout(timer);
-  }, [rasterReady]);
+  const { phase } = useSampleBook(uri, renderSvg, waitForRaster);
   const [saved, setSaved] = useState<LogicalLocation | null | undefined>(undefined);
   const preferencesLoaded = useReader((state) => state.preferencesLoaded);
   const loadPreferences = useReader((state) => state.loadPreferences);
@@ -124,7 +132,7 @@ export default function Reader() {
           swipe-to-pop gesture must not steal them. */}
       <Stack.Screen options={{ gestureEnabled: false }} />
       <View style={styles.hiddenRenderer}>
-        <SvgRasterizer ref={rasterRef} onReady={() => setRasterReady(true)} />
+        <SvgRasterizer ref={rasterRef} onReady={() => rasterWaiters.current.forEach((ready) => ready())} />
       </View>
       {phase.status === 'loading' && (
         <LoadingScreen progress={Math.min(phase.progress, 0.95)} detail={phase.detail} cover={phase.cover} pageTheme={pageTheme} />
@@ -226,8 +234,6 @@ function ReaderScreen({
   const chapterIndex = useReader((state) => state.currentChapter());
   const location = useReader((state) => state.location);
   const pageRevision = useReader((state) => state.pageRevision);
-  const gesturePreviewOffset = useReader((state) => state.gesturePreviewOffset);
-  const activeGestureInputRevision = useReader((state) => state.pageGesture?.inputRevision ?? null);
   const turnKey = useReader((state) => state.turnKey);
   const navigationRevision = useReader((state) => state.navigationRevision);
   const turnDirection = useReader((state) => state.turnDirection);
@@ -246,9 +252,7 @@ function ReaderScreen({
   const aiSelection = useReader((state) => state.aiSelection);
   const gotoOffset = useReader((state) => state.gotoOffset);
   const gotoChapter = useReader((state) => state.gotoChapter);
-  const pageGestureStart = useReader((state) => state.pageGestureStart);
-  const pageGestureMove = useReader((state) => state.pageGestureMove);
-  const pageGestureEnd = useReader((state) => state.pageGestureEnd);
+  const acceptPageTurn = useReader((state) => state.acceptPageTurn);
   const acceptProgress = useReader((state) => state.acceptProgress);
   const reportLocation = useReader((state) => state.reportLocation);
   const reflowTarget = useReader((state) => state.reflowTarget);
@@ -316,11 +320,19 @@ function ReaderScreen({
   const pendingImageChapter = paging.entryTarget === 'anchor'
     ? anchorChapter
     : paging.entryTarget === 'offset' ? offsetJump?.chapterIndex : undefined;
-  const imageChapter = preferences.readingMode === 'continuous'
-    ? pendingImageChapter ?? chapterIndex
-    : chapterIndex;
+  const imageChapter = pendingImageChapter ?? chapterIndex;
   const imageChapters = useMemo(() => imageWindow(imageChapter, 1), [imageChapter]);
   const imageDelivery = useImageDelivery({ meta, imageChapters: book.imageChapters, readImage, chapters: imageChapters });
+  const [initialImagesSettled, setInitialImagesSettled] = useState(false);
+  useEffect(() => {
+    if (!initialPositionApplied || initialImagesSettled) return;
+    if (imageDelivery.currentChapterReady) {
+      setInitialImagesSettled(true);
+      return;
+    }
+    const timer = setTimeout(() => setInitialImagesSettled(true), 1200);
+    return () => clearTimeout(timer);
+  }, [initialPositionApplied, initialImagesSettled, imageDelivery.currentChapterReady]);
 
   const openChapter = (entry: ContentsEntry): void => {
     contentsRef.current?.dismiss();
@@ -397,16 +409,8 @@ function ReaderScreen({
       return;
     }
     if (message.type === 'progress') acceptProgress(message.progress, message.navigationRevision);
-    if (message.type === 'pageGestureStart') {
-      pageGestureStart(message.width, message.navigationRevision);
-      return;
-    }
-    if (message.type === 'pageGestureMove') {
-      pageGestureMove(message, message.navigationRevision);
-      return;
-    }
-    if (message.type === 'pageGestureEnd') {
-      pageGestureEnd(message, message.navigationRevision);
+    if (message.type === 'pageTurn') {
+      acceptPageTurn(message, message.navigationRevision);
       return;
     }
     if (message.type === 'scrollApplied') {
@@ -498,8 +502,6 @@ function ReaderScreen({
               documentKey="book"
               page={preferences.readingMode === 'paginated' && (!layoutPending || layoutMeasured) && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
               pageRevision={pageRevision}
-              gesturePreviewOffset={gesturePreviewOffset}
-              activeGestureInputRevision={activeGestureInputRevision}
               pageAnimKey={turnKey}
               navigationRevision={navigationRevision}
               turnDirection={turnDirection}
@@ -577,7 +579,7 @@ function ReaderScreen({
         }}
       />
 
-      {!initialPositionApplied && <View style={StyleSheet.absoluteFill}>
+      {(!initialPositionApplied || !initialImagesSettled) && <View style={StyleSheet.absoluteFill}>
         <LoadingScreen progress={0.95} detail="Preparing your place" cover={cover} pageTheme={pageTheme} />
       </View>}
 

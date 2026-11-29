@@ -1,268 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
-import { readingRuntime } from '../reading-runtime';
+import { documentRuntime } from './document-runtime-fixture';
 import { initialPagingState, reducePagingState } from '../paging-state';
-
-type Message = { type: string; cancelled?: boolean; displacement?: number; crossDisplacement?: number; width?: number; velocity?: number; velocityAgeMs?: number; href?: string; navigationRevision?: number; layoutRevision?: number; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; measuredPages?: { textRanges: { chapterIndex: number; startOffset: number; endOffset: number }[]; imageOccurrences: { chapterIndex: number; identity: { kind: string; id?: string; ordinal?: number }; startFraction: number; endFraction: number }[] }[]; anchors?: { chapterIndex: number; name: string; page: number }[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; visibleEndChapter?: number; location?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; viewportEnd?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; progress?: { mode: string; fraction?: number }; measurement?: { chapterStarts: (number | null)[]; chapterLengths: number[]; anchors: { chapterIndex: number; name: string; top: number }[]; scrollTop: number; scrollLimit: number } };
-
-/** A minimal DOM for testing the document's stateless measurement and commands. */
-function documentRuntime(
-  mode: 'paginated' | 'continuous',
-  transition: 'instant' | 'fade' | 'slide' = 'slide',
-  direction: 'horizontal' | 'vertical' = 'horizontal',
-  deferTimers = false,
-  fontReady?: (callback: () => void) => void,
-  autoStart = true,
-) {
-  let width = 377.28125;
-  let scrollWidth = 10941;
-  let visibleHeight = 700;
-  let screenHeight = 700;
-  let viewportTop = 0;
-  let paddingTop = 0;
-  let textRectTop = 850;
-  let textRectHeight = 20;
-  let position = 0;
-  let caretNode: unknown = null;
-  let caretOffset = 0;
-  let endCaretNode: unknown = null;
-  let endCaretOffset = 0;
-  const caretPoints: { x: number; y: number }[] = [];
-  const viewport = {
-    get scrollWidth() { return scrollWidth; },
-    get clientHeight() { return visibleHeight; },
-    getBoundingClientRect: () => ({ width, left: 0, right: width, top: viewportTop, bottom: viewportTop + visibleHeight }),
-    get scrollLeft() { return position; },
-    set scrollLeft(value: number) { position = Math.max(0, Math.min(value, scrollWidth - width)); },
-  };
-  const scroller = { scrollTop: 0, scrollHeight: 1900, clientHeight: 700 };
-  const vars = new Map<string, string>();
-  const messages: Message[] = [];
-  let rangeQueries = 0;
-  let now = 0;
-  let nextFrame = 0;
-  let nextTimer = 0;
-  const timers = new Map<number, { callback: () => void; delay: number }>();
-  const frames = new Map<number, (time: number) => void>();
-  const root = {
-    dataset: { readingMode: mode, pageDirection: direction, pageTransition: transition, startAt: 'end' },
-    style: { setProperty: (key: string, value: string) => vars.set(key, value) },
-  };
-  const window = Object.assign(new EventTarget(), {
-    matchMedia: () => ({ matches: false }),
-    getSelection: () => null,
-    ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
-  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number, activeGestureInputRevision?: number | null, activeGesturePreviewOffset?: number | null) => void; showPreview: (left: number, revision?: number) => void; showScroll: (top: number) => void; setFlow: (value: object, revision?: number, layoutRevision?: number) => void; start: (revision: number) => void; syncNavigation: (revision: number) => void; setFont: (font: { faces: string; stack: string; layoutRevision?: number }) => void; setLayout: (layout: { vars: Record<string, string>; layoutRevision: number; waitForFont?: boolean }) => void; measure: () => void; resolveOffset: (offset: number, chapter: number, revision?: number, alignment?: 'top' | 'center') => boolean; resolveImage: (location: { kind: 'image'; chapterIndex: number; image: { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number }; imagePosition: number }, revision?: number) => boolean } };
-  // Text positions are modeled per character so tests can cover a node that
-  // spans pages, as browser Range geometry does in the actual reader.
-  let characterPage = (index: number) => Math.floor(index / 40);
-  let laterChapterPage = 2;
-  let imageChapterPage = 3;
-  const chapterImages: unknown[][] = [[], [], []];
-  const chapterAnchors: unknown[][] = [[], [], []];
-  let chapterRects = [{ left: 0, right: 754, width: 754, top: 0, bottom: 700, height: 700 }];
-  const text = {
-    nodeType: 3,
-    nodeValue: 'x'.repeat(39) + '\u00AD' + 'x'.repeat(40),
-    parentNode: null as unknown,
-  };
-  const paragraph = { nodeType: 1, tagName: 'P', childNodes: [text], parentNode: null as unknown };
-  const text2 = { nodeType: 3, nodeValue: 'y'.repeat(40), parentNode: null as unknown };
-  const paragraph2 = { nodeType: 1, tagName: 'P', childNodes: [text2], parentNode: null as unknown };
-  const sectionBounds = [
-    { left: 0, right: 754, width: 754, top: 0, bottom: 700, height: 700 },
-    { left: 754, right: 1131, width: 377, top: 800, bottom: 900, height: 100 },
-    { left: 1131, right: 1508, width: 377, top: 1100, bottom: 1500, height: 400 },
-  ];
-  const section = {
-    nodeType: 1,
-    tagName: 'SECTION',
-    dataset: { chapter: '0' },
-    childNodes: [paragraph] as unknown[],
-    getClientRects: () => root.dataset.readingMode === 'continuous' ? [sectionBounds[0]] : chapterRects,
-    querySelectorAll: (selector: string) => selector === 'img' ? chapterImages[0] : chapterAnchors[0],
-    getBoundingClientRect: () => sectionBounds[0],
-    parentNode: null as unknown,
-  };
-  const section2 = {
-    nodeType: 1,
-    tagName: 'SECTION',
-    dataset: { chapter: '1' },
-    childNodes: [paragraph2] as unknown[],
-    getClientRects: () => root.dataset.readingMode === 'continuous' ? [sectionBounds[1]] : [{ left: laterChapterPage * width, right: (laterChapterPage + 1) * width, width, top: 0, bottom: 700, height: 700 }],
-    querySelectorAll: (selector: string) => selector === 'img' ? chapterImages[1] : chapterAnchors[1],
-    getBoundingClientRect: () => sectionBounds[1],
-    parentNode: null as unknown,
-  };
-  const imageSection = {
-    nodeType: 1,
-    tagName: 'SECTION',
-    dataset: { chapter: '2' },
-    childNodes: [],
-    getClientRects: () => root.dataset.readingMode === 'continuous' ? [sectionBounds[2]] : [{ left: imageChapterPage * width, right: (imageChapterPage + 1) * width, width, top: 0, bottom: 700, height: 700 }],
-    querySelectorAll: (selector: string) => selector === 'img' ? chapterImages[2] : chapterAnchors[2],
-    getBoundingClientRect: () => sectionBounds[2],
-    parentNode: null as unknown,
-  };
-  paragraph.parentNode = section;
-  text.parentNode = paragraph;
-  paragraph2.parentNode = section2;
-  text2.parentNode = paragraph2;
-  const anchor = {
-    nodeType: 1,
-    dataset: {},
-    childNodes: [],
-    parentNode: section,
-    getAttribute: (name: string) => name === 'id' ? 'duplicate' : name === 'href' ? '../next.xhtml#part' : null,
-    closest: (selector: string) => selector === 'a' ? anchor : null,
-    getBoundingClientRect: () => ({ left: 10, right: 20, width: 10, top: 0, bottom: 20, height: 20 }),
-    getClientRects: () => [{ left: 10, right: 20, width: 10, top: 0, bottom: 20, height: 20 }],
-  };
-  const duplicateAnchor = {
-    ...anchor,
-    parentNode: section2,
-    getBoundingClientRect: () => ({ left: 800, right: 820, width: 20, top: 0, bottom: 20, height: 20 }),
-  };
-  section.childNodes.push(anchor);
-  section2.childNodes.push(duplicateAnchor);
-  const opacityChanges: string[] = [];
-  const contentStyle = {
-    _opacity: '1',
-    transition: '',
-    get opacity() { return this._opacity; },
-    set opacity(value: string) { this._opacity = value; opacityChanges.push(value); },
-  };
-  const image = new EventTarget();
-  const content = {
-    style: contentStyle,
-    nodeType: 1,
-    tagName: 'DIV',
-    childNodes: [section, section2, imageSection],
-    querySelectorAll: (selector: string) => selector === 'img'
-      ? [...chapterImages[0], ...chapterImages[1], ...chapterImages[2]]
-      : [section, section2, imageSection],
-    contains: () => true,
-    getBoundingClientRect: () => ({ width: 377.28125, left: 0, top: 0, bottom: 700 }),
-  };
-  const fontSheet = { textContent: '' };
-  const document = Object.assign(new EventTarget(), {
-    fonts: { ready: { then(callback: () => void) { (fontReady ?? ((ready) => ready()))(callback); } } },
-    documentElement: root,
-    scrollingElement: scroller,
-    getElementById: (id: string) => id === 'reader-scroll' ? viewport : id === 'reader-content' ? content : id === 'reader-font' ? fontSheet : id === 'duplicate' ? anchor : null,
-    getElementsByName: () => [],
-    caretRangeFromPoint: (x: number, y: number) => {
-      caretPoints.push({ x, y });
-      const useEnd = y >= 600 && endCaretNode;
-      const node = useEnd ? endCaretNode : caretNode;
-      return node ? { startContainer: node, startOffset: useEnd ? endCaretOffset : caretOffset } : null;
-    },
-    createRange: () => {
-      let start = 0;
-      let end = 0;
-      let startNode: unknown;
-      let allNode: typeof text | typeof text2 | null = null;
-      return {
-        selectNodeContents(node: typeof text | typeof text2) { allNode = node; startNode = node; },
-        setStart(node: unknown, offset: number) { allNode = null; startNode = node; start = offset; },
-        setEnd(_node: unknown, offset: number) { end = offset; },
-        collapse() {},
-        getClientRects: () => {
-          rangeQueries++;
-          const base = startNode === text2 ? laterChapterPage : 0;
-          if (allNode) {
-            const node = allNode;
-            allNode = null;
-            const seen = new Set<number>();
-            const rects = [];
-            for (let index = 0; index < node.nodeValue.length; index++) {
-              const page = base + characterPage(index);
-              if (seen.has(page)) continue;
-              seen.add(page);
-              const left = page * width;
-              rects.push({ left, right: left + width, top: 0, bottom: 20, width, height: 20 });
-            }
-            return rects;
-          }
-          const index = base + characterPage(start);
-          const left = index * width + (start % 40);
-          return [{ left, right: left + 1, top: 0, bottom: 20, width: 1, height: 20 }];
-        },
-        getBoundingClientRect: () => ({ left: 0, top: startNode === text2 ? textRectTop : 20, right: 100, bottom: (startNode === text2 ? textRectTop : 20) + textRectHeight, width: 100, height: textRectHeight }),
-      };
-    },
-    images: [image],
-  });
-  runInNewContext(readingRuntime({ readingMode: mode, pageDirection: direction, pageTransition: transition }), {
-    document, window, performance: { now: () => now },
-    setTimeout: (callback: () => void, delay = 0) => {
-      const id = ++nextTimer;
-      if (deferTimers) timers.set(id, { callback, delay });
-      else callback();
-      return id;
-    },
-    clearTimeout: (id: number) => { timers.delete(id); },
-    innerWidth: 377, get innerHeight() { return screenHeight; },
-    getComputedStyle: () => ({ paddingTop: paddingTop + 'px' }),
-    requestAnimationFrame: (callback: (time: number) => void) => { const id = ++nextFrame; frames.set(id, callback); return id; },
-    cancelAnimationFrame: (id: number) => { frames.delete(id); },
-  });
-  if (autoStart) {
-    window.__reader.start(0);
-    const pending = [...frames.values()];
-    frames.clear();
-    for (const callback of pending) callback(0);
-  }
-  return {
-    window, document, messages, viewport, scroller, vars, opacityChanges, contentStyle, image, caretPoints,
-    resize(nextWidth: number, nextScrollWidth: number) {
-      width = nextWidth;
-      scrollWidth = nextScrollWidth;
-      window.dispatchEvent(new Event('resize'));
-    },
-    setGeometry(nextPage: (index: number) => number, rects = chapterRects) {
-      characterPage = nextPage;
-      chapterRects = rects;
-    },
-    setLaterPages(chapter: number, image: number) { laterChapterPage = chapter; imageChapterPage = image; },
-    clickLink(x = 1, y = 1) {
-      const event = new Event('click');
-      Object.defineProperties(event, { target: { value: anchor }, clientX: { value: x }, clientY: { value: y } });
-      document.dispatchEvent(event);
-    },
-    setScrollLeft(value: number) { position = value; },
-    setVisibleHeight(value: number) { visibleHeight = value; },
-    setVisibleDimensions(viewportHeight: number, screen: number, top = 0) { visibleHeight = viewportHeight; screenHeight = screen; viewportTop = top; },
-    setPaddingTop(value: number) { paddingTop = value; },
-    setTextRect(top: number, height = 20) { textRectTop = top; textRectHeight = height; },
-    frame(time: number) { now = time; const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(time); },
-    runTimers() { const pending = [...timers.values()]; timers.clear(); for (const timer of pending) timer.callback(); },
-    runNextTimer() {
-      const next = [...timers.entries()].sort((a, b) => a[1].delay - b[1].delay)[0];
-      if (!next) return false;
-      timers.delete(next[0]);
-      next[1].callback();
-      return true;
-    },
-    setCaret(node: unknown, offset = 0) { caretNode = node; caretOffset = offset; },
-    setEndCaret(node: unknown, offset = 0) { endCaretNode = node; endCaretOffset = offset; },
-    textNodes: { first: text, second: text2 },
-    setSectionBounds(chapter: number, bounds: typeof sectionBounds[number]) { sectionBounds[chapter] = bounds; },
-    appendImageToChapter(chapter: number, image: unknown) {
-      const parent = [section, section2, imageSection][chapter];
-      parent.childNodes.push(image);
-      (image as { parentNode?: unknown }).parentNode = parent;
-    },
-    setMeasuredElements(chapter: number, images: unknown[], anchors: unknown[] = []) {
-      chapterImages[chapter] = images;
-      const parent = [section, section2, imageSection][chapter];
-      for (const item of images) (item as { parentNode?: unknown }).parentNode = parent;
-      chapterAnchors[chapter] = anchors;
-    },
-    get rangeQueries() { return rangeQueries; },
-  };
-}
 
 test('startup waits for web fonts before announcing ready or measuring pages', () => {
   let releaseFonts!: () => void;
@@ -414,6 +153,7 @@ test('measurement requests in one frame coalesce into one page-map rebuild', () 
 
 test('image load bursts are deferred throughout a gesture and coalesced afterward', () => {
   const doc = documentRuntime('paginated', 'slide');
+  doc.window.__reader.showPage(1, 0);
   const initialMaps = doc.messages.filter((message) => message.type === 'pages').length;
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.image.dispatchEvent(new Event('load')); // queues a measure immediately before the gesture
@@ -430,8 +170,7 @@ test('image load bursts are deferred throughout a gesture and coalesced afterwar
   doc.image.dispatchEvent(new Event('load'));
   doc.frame(1000);
   assert.equal(doc.messages.filter((message) => message.type === 'pages').length, initialMaps,
-    'measurement remains deferred until the native store command resolves the gesture');
-  doc.window.__reader.showPage(2, 1, 1);
+    'measurement remains deferred until the local animation settles');
   doc.frame(1016);
   assert.equal(doc.messages.filter((message) => message.type === 'pages').length, initialMaps + 1,
     'all image loads during one gesture cause one post-command measurement');
@@ -551,6 +290,17 @@ test('zero offset in an image-only chapter resolves to its section start', () =>
   const message = doc.messages.find((item) => item.type === 'offsetScroll');
   assert.equal(message?.top, 1100);
   assert.equal(message?.chapter, 2);
+});
+
+test('continuous anchor scroll centers its measured target and clamps to scroll bounds', () => {
+  const doc = documentRuntime('continuous');
+  doc.setVisibleDimensions(4000, 300);
+  doc.window.__reader.showScroll(800, 0, 1, 'center');
+  assert.equal(doc.scroller.scrollTop, 650, 'the target is centered in the 300px viewport');
+  doc.window.__reader.showScroll(20, 0, 2, 'center');
+  assert.equal(doc.scroller.scrollTop, 0, 'centering near the start respects the lower bound');
+  doc.window.__reader.showScroll(1800, 0, 3, 'center');
+  assert.equal(doc.scroller.scrollTop, 1200, 'centering near the end respects the upper bound');
 });
 
 test('continuous offsets beyond chapter text still resolve', () => {
@@ -744,7 +494,7 @@ test('continuous image-only section does not borrow a caret from another chapter
   assert.equal(location?.charOffset, 0);
 });
 
-test('only explicit page commands move the paginated viewport', () => {
+test('explicit page commands clamp to the visible page and measuring does not select a page', () => {
   const doc = documentRuntime('paginated');
   doc.window.__reader.showPage(28);
   assert.ok(Math.abs(doc.viewport.scrollLeft - 27 * 377.28125) < 1);
@@ -756,70 +506,7 @@ test('only explicit page commands move the paginated viewport', () => {
   const position = doc.viewport.scrollLeft;
   doc.resize(377.28125, 10941);
   assert.equal(doc.viewport.scrollLeft, position, 'remeasure does not pick or change a page');
-  const start = { identifier: 1, clientX: 100, clientY: 200 };
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [start] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [{ ...start, clientX: 220 }] }));
-  assert.equal(doc.viewport.scrollLeft, position, 'document touch listeners do not turn pages');
-  assert.equal(doc.messages.some((message) => message.type === 'chapter'), false);
-  assert.equal(doc.messages.some((message) => message.type === 'turnIntent'), false, 'a tap-sized touch is not a turn');
-});
-
-test('the WebView transports gesture input but commits only native page commands', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  assert.equal(doc.viewport.scrollLeft, 0, 'the WebView does not apply an uncommanded finger-follow position');
-  doc.window.__reader.showPreview(220, 0);
-  assert.equal(doc.viewport.scrollLeft, 220, 'only an explicit native preview command moves the strip');
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  assert.equal(doc.viewport.scrollLeft, 220, 'release emits input without choosing or settling a page');
-  assert.deepEqual(doc.messages.filter((message) => message.type.startsWith('pageGesture')).map((message) => message.type),
-    ['pageGestureStart', 'pageGestureMove', 'pageGestureEnd']);
-  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 1,
-    'the displayed page is still the prior native command');
-  doc.window.__reader.showPage(2, 1, 1);
-  doc.frame(1000);
-  assert.equal(doc.viewport.scrollLeft, 377.28125);
-  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 2);
-});
-
-test('non-slide gesture modes transport input without independently committing a page', () => {
-  for (const transition of ['instant', 'fade'] as const) {
-    const doc = documentRuntime('paginated', transition);
-    const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-    doc.window.__reader.showPage(1, 0);
-    doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-    doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-    doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-    assert.equal(doc.viewport.scrollLeft, 0, transition + ' mode does not move the strip');
-    assert.equal(doc.messages.filter((message) => message.type === 'pageGestureEnd').length, 1);
-    assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false);
-  }
-});
-
-test('cancelled gestures report cancellation and restore the last commanded page', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(5, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchcancel'), { touches: [], changedTouches: [point(80)] }));
-  assert.equal(doc.viewport.scrollLeft, 4 * 377.28125);
-  assert.equal(doc.messages.filter((message) => message.type === 'pageGestureEnd').at(-1)?.cancelled, true);
-  assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false);
-});
-
-test('explicit native navigation supersedes a transient gesture preview', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.window.__reader.showPage(4, 1, 1, 1);
-  doc.frame(1000);
-  assert.equal(doc.viewport.scrollLeft, 3 * 377.28125);
+  assert.equal(doc.messages.some((message) => message.type === 'pageTurn'), false);
 });
 
 test('flow and page commands accept the same revision and reject lower revisions', () => {
@@ -831,32 +518,6 @@ test('flow and page commands accept the same revision and reject lower revisions
   doc.window.__reader.showPage(2, 99, -1, 11);
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 4,
     'a stale lower-revision command cannot replace the current page');
-});
-
-test('flow changes do not turn a gesture preview into a page decision', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(5, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  const preview = doc.viewport.scrollLeft;
-  doc.window.__reader.setFlow({ readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'instant' }, 1);
-  assert.equal(doc.viewport.scrollLeft, preview, 'flow config does not choose a page from a partial viewport');
-  doc.window.__reader.showPage(5, 0, 1, 1);
-  assert.equal(doc.viewport.scrollLeft, 4 * 377.28125, 'the next native command restores the store page');
-});
-
-test('multitouch abandonment reports cancelled input and restores the commanded page', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  const point = (x: number, identifier = 1) => ({ identifier, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(3, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(100)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), {
-    touches: [point(100), point(110, 2)],
-  }));
-  assert.equal(doc.viewport.scrollLeft, 2 * 377.28125);
-  assert.equal(doc.messages.filter((message) => message.type === 'pageGestureEnd').at(-1)?.cancelled, true);
 });
 
 test('paginated anchor resolution is left to the measured Zustand snapshot', () => {
@@ -945,107 +606,78 @@ test('stale asynchronous snapshot callbacks cannot overwrite a newer navigation'
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 7);
 });
 
-test('short flick transports measured velocity and suppresses its synthetic click', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, -1);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(270)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(270)] }));
-  const input = doc.messages.filter((message) => message.type === 'pageGestureEnd').at(-1);
-  assert.ok(Math.abs(input?.velocity ?? 0) > 0, 'Zustand receives velocity and makes the momentum decision');
-  assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false);
-  doc.clickLink(270, 200);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false);
-});
-
-test('tiny fast flick suppresses the synthetic link click accepted by native velocity policy', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, -1);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.frame(13);
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(293)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(293)] }));
-  const input = doc.messages.filter((message) => message.type === 'pageGestureEnd').at(-1);
-  assert.equal(input?.displacement, -7);
-  assert.ok(Math.abs((input?.velocity ?? 0) - (-7 / 13)) < 0.01);
-  doc.clickLink(293, 200);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false,
-    'the click is held until native resolution, with no second velocity heuristic');
-  doc.window.__reader.showPage(2, 1, 1, 1);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false,
-    'Zustand’s accepted turn discards the queued synthetic click');
-});
-
-test('a preceding turn acknowledgment preserves a follow-up gesture already accepted by native state', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, 0, 1, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-
-  // A second gesture arrives before React renders the first committed turn.
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.window.__reader.showPage(2, 1, 1, 1, 0, 600);
-  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 2,
-    'the prior command is acknowledged at its committed page');
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  assert.equal(doc.messages.filter((message) => message.type === 'pageGestureEnd').length, 2,
-    'the preceding acknowledgment must not cancel the follow-up gesture');
-  doc.window.__reader.showPage(3, 2, 1, 2);
+test('a second swipe settles the interrupted target before starting from it', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  const touch = (type: string, clientX: number) => {
+    const point = { identifier: 1, clientX, clientY: 200 };
+    doc.document.dispatchEvent(Object.assign(new Event(type), {
+      touches: type === 'touchend' ? [] : [point], changedTouches: [point],
+    }));
+  };
+  doc.window.__reader.showPage(1, 0);
+  touch('touchstart', 300);
+  doc.frame(10);
+  touch('touchend', 100);
+  doc.frame(50);
+  touch('touchstart', 300);
+  assert.equal(doc.viewport.scrollLeft, 377.28125);
+  doc.frame(60);
+  touch('touchend', 100);
+  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map(({ phase, page, turnId }) => [phase, page, turnId]), [
+    ['start', 2, 1], ['settled', 2, 1], ['start', 3, 2],
+  ]);
+  doc.frame(1000);
   assert.equal(doc.viewport.scrollLeft, 2 * 377.28125);
+  assert.equal(doc.messages.filter((event) => event.type === 'pageTurn').at(-1)?.phase, 'settled');
 });
 
-test('an accepted turn suppression survives a new touch until its delayed click arrives', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
+test('a swipe reports settlement after the View Transition finishes, not at its DOM update', async () => {
+  const doc = documentRuntime('paginated', 'slide');
+  let update!: () => void;
+  let finish!: () => void;
+  Object.assign(doc.document, {
+    startViewTransition(callback: () => void) {
+      update = callback;
+      return { ready: Promise.resolve(), finished: new Promise<void>((resolve) => { finish = resolve; }) };
+    },
+  });
   doc.window.__reader.showPage(1, 0, 1, 0);
+  const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
+  doc.frame(30);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }));
+  update();
+  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map((event) => event.phase), ['start']);
+  finish();
+  await Promise.resolve();
+  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map((event) => event.phase), ['start', 'settled']);
+});
+
+test('a drag follows the finger and reports only the settled page', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 200 });
+  doc.window.__reader.showPage(1, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.frame(140);
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(100)] }));
+  assert.equal(doc.viewport.scrollLeft, 200);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }));
+  assert.equal(doc.messages.some((event) => event.type === 'pageTurn'), false);
+  doc.frame(1000);
+  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map(({ phase, page }) => [phase, page]), [['settled', 2]]);
+});
+
+test('native page commands run the full slide without a drag gesture', () => {
+  const doc = documentRuntime('paginated', 'slide');
+  doc.window.__reader.showPage(1, 0, 1, 0);
   doc.window.__reader.showPage(2, 1, 1, 1);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  doc.clickLink(80, 200);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false,
-    'a new touch cannot clear suppression for the earlier accepted turn');
-});
-
-test('a consumed synthetic click does not leave suppression for a later tap at the same coordinates', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, 0, 1, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  doc.clickLink(80, 200); // Synthetic click is captured before native resolution.
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false);
-  doc.window.__reader.showPage(2, 1, 1, 1); // Native accepted the turn; consume queued click.
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false);
-
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  doc.clickLink(80, 200);
-  doc.window.__reader.showPage(2, 1, 1, 1); // Native rejected a turn on this tap.
-  assert.equal(doc.messages.some((message) => message.type === 'link'), true,
-    'the following legitimate click at the identical point is forwarded');
-});
-
-test('the runtime waits for Zustand’s commanded destination before forwarding a gesture click', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, 0, 1, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(300)] }));
-  doc.clickLink(300, 200);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false,
-    'the click waits for Zustand’s actual turn decision rather than a runtime threshold');
-  doc.window.__reader.showPage(1, 0, 1, 0);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), true,
-    'a native stay decision forwards the original click');
+  assert.equal(doc.viewport.scrollLeft, 0, 'the old page remains visible at animation start');
+  doc.frame(40);
+  assert.ok(doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125,
+    'the slide progresses before reaching the destination without gesture input');
+  doc.frame(1000);
+  assert.equal(doc.viewport.scrollLeft, 377.28125);
+  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 2);
 });
 
 test('multitouch completes an in-flight fallback slide at its commanded destination', () => {
@@ -1064,97 +696,12 @@ test('multitouch completes an in-flight fallback slide at its commanded destinat
     'the completed destination is acknowledged to native state');
 });
 
-test('a hold transports stale velocity age so Zustand can expire momentum', () => {
-  const doc = documentRuntime('paginated', 'instant');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.window.__reader.showPage(1, -1);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(270)] }));
-  doc.frame(250);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(270)] }));
-  const input = doc.messages.filter((message) => message.type === 'pageGestureEnd').at(-1);
-  assert.ok((input?.velocityAgeMs ?? 0) >= 100, 'the native reducer can ignore expired flick momentum');
-});
-
-test('post-swipe synthetic clicks are suppressed near the release point', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  doc.clickLink(80, 200);
-  assert.equal(doc.messages.some((message) => message.type === 'link'), false);
-});
-
-test('slide preview stays transient until native paging state issues a command', () => {
-  const doc = documentRuntime('paginated', 'slide');
-  let transitionCount = 0;
-  Object.assign(doc.document, {
-    startViewTransition(callback: () => void) {
-      transitionCount++;
-      callback();
-      return { ready: Promise.resolve(), finished: Promise.resolve() };
-    },
-  });
-  doc.window.__reader.showPage(1, 0);
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  assert.equal(doc.viewport.scrollLeft, 0, 'slide preview position must arrive as a native command');
-  doc.window.__reader.showPreview(220, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  assert.equal(doc.viewport.scrollLeft, 220, 'release does not start a WebView-owned snap');
-  assert.equal(transitionCount, 0);
-  assert.equal(doc.messages.some((message) => message.type === 'pageSettled'), false);
-  doc.window.__reader.showPage(2, 2, 1);
-  assert.equal(transitionCount, 1, 'a fresh native animation key requests the selected transition');
-  doc.frame(1000);
-  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 2);
-});
-
 test('continuous scrolling only reports position and never requests a chapter', () => {
   const doc = documentRuntime('continuous');
   doc.scroller.scrollTop = 1200;
   doc.window.dispatchEvent(new Event('scroll'));
   assert.equal(doc.messages.filter((message) => message.type === 'progress').at(-1)?.progress?.fraction, 1);
   assert.equal(doc.messages.some((message) => message.type === 'chapter'), false);
-});
-
-test('a pending location timer stays suppressed after cancellation until native page command', () => {
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', true);
-  doc.window.__reader.showPage(1, 0, 1);
-  const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(120)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchcancel'), { touches: [], changedTouches: [point(120)] }));
-  doc.runTimers();
-  assert.equal(doc.messages.some((message) => message.type === 'location'), false,
-    'a delayed timer cannot persist a cancelled gesture location');
-  doc.window.__reader.showPage(1, 0, 1, 1);
-  doc.runTimers();
-  assert.equal(doc.messages.some((message) => message.type === 'location'), true,
-    'the commanded position resumes location reporting');
-});
-
-test('a pending location report does not report an uncommitted drag preview', () => {
-  const doc = documentRuntime('paginated', 'instant', 'horizontal', true);
-  doc.window.__reader.showPage(1, 0, 1);
-  const start = { identifier: 1, clientX: 300, clientY: 200 };
-  const moved = { ...start, clientX: 100 };
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [start], changedTouches: [] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [moved], changedTouches: [] }));
-  doc.runTimers();
-  assert.equal(doc.messages.some((message) => message.type === 'location'), false);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [moved] }));
-  doc.frame(1000);
-  doc.runTimers();
-  assert.equal(doc.messages.filter((message) => message.type === 'location').length, 0,
-    'gesture input does not report a committed location before the store command');
-  doc.window.__reader.showPage(2, 1, 1);
-  doc.frame(1000);
-  doc.runTimers();
-  doc.runTimers();
-  assert.equal(doc.messages.filter((message) => message.type === 'location').length, 1);
 });
 
 test('a fresh navigation stays instant unless the animation key changes', () => {

@@ -1,0 +1,1474 @@
+/**
+ * Browser-side reader runtime.
+ *
+ * The document renders and measures pages; the host owns navigation state and
+ * drives this runtime through `window.__reader`. It uses standard browser DOM
+ * APIs with capability checks and runs on both iOS and Android WebViews.
+ */
+
+import { resolveGesture } from './gesture';
+import { cleanText, digestState, domOffset, walkDigest, DIGEST_BLOCK, DIGEST_SKIP, type DigestState } from './digest';
+
+export type PageDirection = 'horizontal' | 'vertical';
+export type PageTransition = 'instant' | 'slide' | 'fade';
+export type ReadingMode = 'continuous' | 'paginated';
+export type Alignment = 'top' | 'center';
+
+export type ReadingProgress =
+  | { mode: 'continuous'; fraction: number }
+  | { mode: 'paginated'; page: number; pages: number };
+
+export interface ReaderOptions {
+  /** Identifies this document in every message posted to the host. */
+  documentId: string;
+  /** Page-turn axis, mirroring the host's stored reading flow. */
+  pageDirection: PageDirection;
+  /** Slide page-turn duration in milliseconds. */
+  slideMs: number;
+  /** Crossfade page-turn duration in milliseconds. */
+  crossfadeMs: number;
+}
+
+/** A rectangle in viewport coordinates, as Range and Element geometry report it. */
+interface Box {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  width: number;
+  height: number;
+}
+
+interface TextRange {
+  chapterIndex: number;
+  startOffset: number;
+  endOffset: number;
+}
+
+type ImageIdentity = { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number };
+
+interface ImageOccurrence {
+  chapterIndex: number;
+  identity: ImageIdentity;
+  startFraction: number;
+  endFraction: number;
+}
+
+/** An image occurrence bound to the page column it was measured on. */
+interface PageImageOccurrence extends ImageOccurrence {
+  page: number;
+}
+
+interface MeasuredPage {
+  textRanges: TextRange[];
+  imageOccurrences: ImageOccurrence[];
+}
+
+interface PageAnchor {
+  chapterIndex: number;
+  name: string;
+  page: number;
+}
+
+interface ContinuousAnchor {
+  chapterIndex: number;
+  name: string;
+  top: number;
+}
+
+interface ContinuousMeasurement {
+  chapterStarts: (number | null)[];
+  chapterLengths: number[];
+  anchors: ContinuousAnchor[];
+  scrollTop: number;
+  scrollLimit: number;
+}
+
+type TextLocation = { kind: 'text'; chapterIndex: number; charOffset: number };
+type ImageLocation = {
+  kind: 'image';
+  chapterIndex: number;
+  image: ImageIdentity;
+  imagePosition: number;
+};
+type ReaderLocation = TextLocation | ImageLocation;
+
+interface CaretLocation {
+  chapter: number;
+  offset: number;
+}
+
+interface MessageRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface DigestRange {
+  charStart: number;
+  charEnd: number;
+}
+
+interface FlowState {
+  readingMode: ReadingMode;
+  pageDirection: PageDirection;
+  pageTransition: PageTransition;
+}
+
+interface Appearance {
+  vars: Record<string, string>;
+  tintMatrix: string | null;
+}
+
+interface FontState {
+  faces: string;
+  stack: string;
+  layoutRevision?: number;
+}
+
+interface LayoutState {
+  vars: Record<string, string>;
+  layoutRevision: number;
+  waitForFont?: boolean;
+}
+
+interface ImageEntry {
+  path: string;
+  dataUrl: string;
+}
+
+interface ActiveMotion {
+  page: number;
+  localId?: number;
+  transition?: ViewTransition;
+}
+
+interface TouchPoint {
+  clientX: number;
+  clientY: number;
+}
+
+interface Drag {
+  identifier: number;
+  x: number;
+  y: number;
+  lastX: number;
+  lastY: number;
+  page: number;
+  width: number;
+  delta: number;
+  cross: number;
+  velocity: number;
+  lastAt: number;
+  startedAt: number;
+  dragged: boolean;
+}
+
+interface SuppressedClick {
+  x: number;
+  y: number;
+  expires: number;
+}
+
+type ReaderMessage =
+  | { type: 'ready' }
+  | { type: 'fontReady' }
+  | {
+      type: 'pages';
+      layoutRevision: number;
+      pages: number;
+      chapters: number[];
+      offsets: number[];
+      measuredPages: MeasuredPage[];
+      anchors: PageAnchor[];
+      textPages: boolean[];
+      chapterFirstPage: number[];
+      chapterLengths: number[];
+    }
+  | { type: 'continuousLayout'; layoutRevision: number; measurement: ContinuousMeasurement }
+  | { type: 'progress'; progress: ReadingProgress }
+  | { type: 'pageTurn'; phase: 'start' | 'settled'; page: number; turnId: number }
+  | { type: 'pageApplied'; page: number; pages: number; layoutRevision: number }
+  | {
+      type: 'location';
+      chapter: number;
+      charOffset: number;
+      visibleEnd: number;
+      visibleEndChapter: number;
+      fraction: number;
+      location: ReaderLocation;
+      viewportEnd: ReaderLocation;
+      navigationRevision: number;
+    }
+  | {
+      type: 'selection';
+      text: string;
+      chapter?: number;
+      charStart: number;
+      charEnd: number;
+      rect: MessageRect | null;
+    }
+  | { type: 'offsetScroll'; top: number; chapter: number }
+  | { type: 'imageScroll'; top: number }
+  | { type: 'scrollApplied'; commandRevision: number; layoutRevision: number }
+  | { type: 'link'; href: string; chapter: number }
+  | { type: 'tap'; x: number; y: number };
+
+/** Commands the host drives on the document. */
+export interface ReaderApi {
+  setFlow(next: FlowState, revision?: number, measurementRevision?: number): void;
+  syncNavigation(revision?: number): void;
+  start(revision?: number): void;
+  setAppearance(appearance: Appearance): void;
+  setFont(font: FontState, revision?: number): void;
+  measure(): void;
+  showPage(number: number | string, animKey?: number | string, direction?: number, revision?: number): void;
+  setImages(entries: ImageEntry[]): Promise<void[]>;
+  resolveImage(location: ImageLocation, revision?: number): boolean;
+  resolveOffset(target: number | string | null, chapter: number | string, revision?: number, alignment?: Alignment): boolean;
+  showScroll(top: number | string | null, revision?: number, commandRevision?: number, alignment?: Alignment): void;
+  setLayout(layout: LayoutState): void;
+  digestLength(): number;
+  selectionDigest(): DigestRange | null;
+}
+
+interface ReaderWindow extends Window {
+  /** Host bridge in a WebView; absent in a plain browser. */
+  ReactNativeWebView?: { postMessage(message: string): void };
+  __reader?: ReaderApi;
+}
+
+/**
+ * Install the reading runtime into the current document and return its command
+ * surface. Safe to call once per document; a second call rebinds the global.
+ */
+export function installReader(options: ReaderOptions): ReaderApi {
+  const host = window as ReaderWindow;
+  const root = document.documentElement;
+  const viewport = must(document.getElementById('reader-scroll'));
+  const content = must(document.getElementById('reader-content'));
+  root.dataset.pageDirection = options.pageDirection;
+  const fontSheet = must(document.getElementById('reader-font')) as HTMLStyleElement;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp = (n: number, low: number, high: number): number => Math.min(high, Math.max(low, n));
+  const paginated = (): boolean => root.dataset.readingMode === 'paginated';
+  const pageWidth = (): number => Math.max(1, viewport.getBoundingClientRect().width);
+  const pageCount = (): number => Math.max(1, Math.ceil((viewport.scrollWidth - 1) / pageWidth()));
+  const scrolling = (): Element => document.scrollingElement ?? root;
+  const scrollLimit = (): number => Math.max(0, scrolling().scrollHeight - scrolling().clientHeight);
+  // The WebView's scroll container can be taller than its visible native frame.
+  // Use the same screen-clipped viewport convention as viewportOffset().
+  // In continuous flow #reader-scroll grows to the whole book and its rect
+  // moves as the document scrolls. The visible WebView frame does not.
+  const visibleViewportMidpoint = (): number => window.innerHeight / 2;
+
+  function must(element: HTMLElement | null): HTMLElement {
+    if (!element) throw new Error('reader runtime: missing element');
+    return element;
+  }
+
+  function post(message: ReaderMessage): void {
+    const payload = JSON.stringify({ navigationRevision, ...message, documentId: options.documentId });
+    if (host.ReactNativeWebView) {
+      host.ReactNativeWebView.postMessage(payload);
+      return;
+    }
+    // Plain-browser transport: one document event per message, same payload.
+    host.dispatchEvent(new CustomEvent('reader-message', { detail: payload }));
+  }
+
+  // ── the book's page map ───────────────────────────────────────────
+  // Built once per layout revision over the whole strip. Each page records the
+  // chapter it belongs to and the chapter-local digest offset of its first
+  // text, which is the same coordinate the AI and saved positions use.
+  let pageChapter: number[] = [];
+  let pageOffset: number[] = [];
+  let chapterFirstPage: number[] = [];
+  let chapterLengths: number[] = [];
+
+  function queryAll<T extends Element>(node: ParentNode, selector: string): T[] {
+    return Array.from(node.querySelectorAll<T>(selector));
+  }
+
+  /** `Element.matches`, tolerated when a minimal document omits it. */
+  function matchesSelector(element: Element, selector: string): boolean {
+    const probe = element as Element & { matches?: (value: string) => boolean };
+    return typeof probe.matches === 'function' ? probe.matches(selector) : false;
+  }
+
+  function chapterData(node: Node): string | undefined {
+    return (node as HTMLElement).dataset?.chapter;
+  }
+
+  function chapterOf(node: Node | null): number {
+    let current: Node | null = node;
+    while (current && current !== content) {
+      if (current.nodeType === 1) {
+        const value = chapterData(current);
+        if (value != null) return Number(value);
+      }
+      current = current.parentNode;
+    }
+    return -1;
+  }
+
+  function chapterRoot(chapter: number): HTMLElement | null {
+    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
+      if (Number(section.dataset.chapter) === Number(chapter)) return section;
+    }
+    return null;
+  }
+
+  function buildPageMap(): void {
+    root.style.setProperty('--page-width', pageWidth() + 'px');
+    const pages = pageCount();
+    const textRanges: TextRange[][] = Array.from({ length: pages }, () => []);
+    const chapters = new Array<number>(pages).fill(-1);
+    const offsets = new Array<number>(pages).fill(0);
+    const hasTextOffset = new Array<boolean>(pages).fill(false);
+    chapterFirstPage = [];
+    chapterLengths = [];
+    const contentLeft = viewport.getBoundingClientRect().left;
+    let chapter = -1;
+    let state: DigestState = digestState();
+
+    walkSections(content);
+
+    function walkSections(node: Node): void {
+      for (const child of Array.from(node.childNodes)) {
+        if (child.nodeType === 1) {
+          const value = chapterData(child);
+          if (value != null) {
+            chapter = Number(value);
+            state = digestState();
+            collect(child);
+            chapterLengths[chapter] = state.length;
+            continue;
+          }
+          walkSections(child);
+        } else if (child.nodeType === 9) {
+          walkSections(child);
+        }
+      }
+    }
+
+    function collect(node: Node): void {
+      for (const child of Array.from(node.childNodes)) {
+        if (child.nodeType === 3) {
+          const raw = child.nodeValue ?? '';
+          const value = cleanText(raw);
+          if (value.trim()) {
+            // Measure the whole node once to discover its columns, then binary
+            // search for the first character on each column. This avoids one
+            // DOM Range query per code unit on long text nodes.
+            const range = document.createRange();
+            range.selectNodeContents(child);
+            const touchedPages = new Set<number>();
+            for (const rect of Array.from(range.getClientRects())) {
+              if (!rect.width && !rect.height) continue;
+              touchedPages.add(clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1));
+            }
+            const nextTextIndex = (from: number): number => {
+              let index = from;
+              while (index < raw.length && (raw[index] === '\u00AD' || (raw.charCodeAt(index) >= 0xdc00 && raw.charCodeAt(index) <= 0xdfff))) index++;
+              return index;
+            };
+            const codePointLength = (index: number): number => {
+              const first = raw.charCodeAt(index);
+              return first >= 0xd800 && first <= 0xdbff && index + 1 < raw.length
+                && raw.charCodeAt(index + 1) >= 0xdc00 && raw.charCodeAt(index + 1) <= 0xdfff ? 2 : 1;
+            };
+            const pageCache = new Map<number, number | null>();
+            const characterPage = (index: number): number | null => {
+              const cached = pageCache.get(index);
+              if (cached !== undefined) return cached;
+              const end = Math.min(raw.length, index + codePointLength(index));
+              range.setStart(child, index);
+              range.setEnd(child, end);
+              for (const rect of Array.from(range.getClientRects())) {
+                if (rect.width || rect.height) {
+                  const page = clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+                  pageCache.set(index, page);
+                  return page;
+                }
+              }
+              pageCache.set(index, null);
+              return null;
+            };
+            for (const page of touchedPages) {
+              let low = 0;
+              let high = raw.length;
+              while (low < high) {
+                const mid = Math.floor((low + high) / 2);
+                const probe = nextTextIndex(mid);
+                if (probe >= raw.length) {
+                  high = mid;
+                  continue;
+                }
+                const foundPage = characterPage(probe);
+                if (foundPage == null || foundPage >= page) high = mid;
+                else low = probe + codePointLength(probe);
+              }
+              const first = nextTextIndex(low);
+              if (first >= raw.length || characterPage(first) !== page) continue;
+              let endLow = first;
+              let endHigh = raw.length;
+              while (endLow < endHigh) {
+                const mid = Math.floor((endLow + endHigh) / 2);
+                const probe = nextTextIndex(mid);
+                const probePage = probe >= raw.length ? null : characterPage(probe);
+                if (probe >= raw.length || (probePage != null && probePage > page)) endHigh = mid;
+                else endLow = probe + codePointLength(probe);
+              }
+              const after = Math.min(raw.length, endLow);
+              textRanges[page].push({
+                chapterIndex: chapter,
+                startOffset: state.length + cleanText(raw.slice(0, first)).length,
+                endOffset: state.length + cleanText(raw.slice(0, after)).length,
+              });
+              if (chapters[page] < 0) chapters[page] = chapter;
+              if (!hasTextOffset[page]) {
+                offsets[page] = state.length + cleanText(raw.slice(0, first)).length;
+                hasTextOffset[page] = true;
+              }
+            }
+          }
+          state.add(value);
+        } else if (child.nodeType === 1) {
+          const tag = ((child as Element).tagName || '').toLowerCase();
+          if (DIGEST_SKIP.has(tag)) continue;
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+          collect(child);
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+        }
+      }
+    }
+
+    // A chapter may begin on a page already owned by the previous one, so its
+    // first page is measured from the section element itself.
+    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
+      const index = Number(section.dataset.chapter);
+      const rects = Array.from(section.getClientRects());
+      if (!rects.length) continue;
+      let left = Infinity;
+      for (const rect of rects) if (rect.width || rect.height) left = Math.min(left, rect.left);
+      if (!Number.isFinite(left)) continue;
+      const firstPage = clamp(Math.floor((left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+      chapterFirstPage[index] = firstPage + 1;
+      // Section geometry owns image-only and otherwise textless pages too.
+      for (const rect of rects) {
+        if (!rect.width && !rect.height) continue;
+        const first = clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+        const last = clamp(Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()), first, pages - 1);
+        for (let page = first; page <= last; page++) {
+          if (chapters[page] < 0) chapters[page] = index;
+        }
+      }
+    }
+
+    // A page with no text of its own (an illustration, a gap) inherits the
+    // next page's chapter and offset so every page maps to something readable.
+    for (let i = pages - 1; i >= 0; i--) {
+      if (chapters[i] < 0) {
+        const next = i + 1 < pages ? { chapter: chapters[i + 1], offset: offsets[i + 1] } : null;
+        chapters[i] = next ? next.chapter : chapter;
+        offsets[i] = next ? next.offset : (chapterLengths[chapter] || 0);
+      }
+    }
+    if (pages && chapters[0] < 0) {
+      chapters[0] = 0;
+      offsets[0] = 0;
+    }
+
+    // Image-only pages still need a chapter-local coordinate. Use the nearest
+    // prior text position within that chapter, or the next one for leading
+    // image pages. This keeps page offsets ordered for pageOfOffset lookups.
+    const hasNeighborOffset = new Array<boolean>(pages).fill(false);
+    let previousChapter = -1;
+    let previousOffset = 0;
+    for (let i = 0; i < pages; i++) {
+      if (hasTextOffset[i]) {
+        previousChapter = chapters[i];
+        previousOffset = offsets[i];
+      } else if (chapters[i] === previousChapter) {
+        offsets[i] = previousOffset;
+        hasNeighborOffset[i] = true;
+      }
+    }
+    let nextChapter = -1;
+    let nextOffset = 0;
+    for (let i = pages - 1; i >= 0; i--) {
+      if (hasTextOffset[i]) {
+        nextChapter = chapters[i];
+        nextOffset = offsets[i];
+        continue;
+      }
+      if (!hasNeighborOffset[i] && chapters[i] === nextChapter) {
+        offsets[i] = nextOffset;
+        hasNeighborOffset[i] = true;
+      }
+      if (!hasNeighborOffset[i]) offsets[i] = chapterLengths[chapters[i]] || 0;
+    }
+
+    pageChapter = chapters;
+    pageOffset = offsets;
+    const pageAtRect = (rect: Box): number => clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+    const images: PageImageOccurrence[] = [];
+    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
+      const chapterIndex = Number(section.dataset.chapter);
+      const chapterImages = queryAll<HTMLImageElement>(section, 'img');
+      const idCounts = new Map<string, number>();
+      for (const image of chapterImages) if (image.id) idCounts.set(image.id, (idCounts.get(image.id) || 0) + 1);
+      for (let ordinal = 0; ordinal < chapterImages.length; ordinal++) {
+        const image = chapterImages[ordinal];
+        const identity: ImageIdentity = image.id && idCounts.get(image.id) === 1
+          ? { kind: 'id', id: image.id }
+          : { kind: 'ordinal', ordinal };
+        const rects = Array.from(image.getClientRects()).filter((rect) => rect.width || rect.height);
+        const totalHeight = rects.reduce((sum, rect) => sum + rect.height, 0);
+        let consumedHeight = 0;
+        for (const rect of rects) {
+          const fragmentStart = totalHeight > 0 ? consumedHeight / totalHeight : 0;
+          consumedHeight += rect.height;
+          const fragmentEnd = totalHeight > 0 ? consumedHeight / totalHeight : 1;
+          const first = pageAtRect(rect);
+          const last = clamp(Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()), first, pages - 1);
+          // A horizontal overflow fragment repeats the same vertical interval;
+          // publish that interval once, on the first page, rather than counting
+          // it repeatedly as progress through the image.
+          images.push({
+            chapterIndex,
+            identity,
+            startFraction: clamp(fragmentStart, 0, 1),
+            endFraction: clamp(fragmentEnd, 0, 1),
+            page: first + 1,
+          });
+          for (let page = first + 1; page <= last; page++) {
+            images.push({
+              chapterIndex,
+              identity,
+              startFraction: clamp(fragmentStart, 0, 1),
+              endFraction: clamp(fragmentEnd, 0, 1),
+              page: page + 1,
+            });
+          }
+        }
+      }
+    }
+    const anchors: PageAnchor[] = [];
+    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
+      const chapterIndex = Number(section.dataset.chapter);
+      const seen = new Set<string>();
+      const elements: Element[] = [
+        ...(matchesSelector(section, '[id], [name]') ? [section] : []),
+        ...queryAll<Element>(section, '[id], [name]'),
+      ];
+      for (const element of elements) {
+        for (const value of [element.getAttribute('id'), element.getAttribute('name')]) {
+          if (!value || seen.has(value)) continue;
+          const rect = Array.from(element.getClientRects()).find((candidate) => candidate.width || candidate.height);
+          if (!rect) continue;
+          seen.add(value);
+          anchors.push({ chapterIndex, name: value, page: pageAtRect(rect) + 1 });
+        }
+      }
+    }
+    const measuredPages: MeasuredPage[] = textRanges.map((ranges, page) => ({
+      textRanges: ranges,
+      imageOccurrences: images
+        .filter((image) => image.page === page + 1)
+        .map((image) => ({
+          chapterIndex: image.chapterIndex,
+          identity: image.identity,
+          startFraction: image.startFraction,
+          endFraction: image.endFraction,
+        })),
+    }));
+    post({
+      type: 'pages',
+      layoutRevision,
+      pages,
+      chapters,
+      offsets,
+      measuredPages,
+      anchors,
+      textPages: hasTextOffset,
+      chapterFirstPage,
+      chapterLengths,
+    });
+  }
+
+  function measureContinuousLayout(): void {
+    const sections = queryAll<HTMLElement>(content, '[data-chapter]');
+    const chapterCount = sections.reduce((count, section) => Math.max(count, Number(section.dataset.chapter) + 1), 0);
+    const chapterStarts = new Array<number | null>(chapterCount).fill(null);
+    const lengths = new Array<number>(chapterCount).fill(0);
+    const anchors: ContinuousAnchor[] = [];
+    const topPadding = parseFloat(getComputedStyle(document.body).paddingTop) || 0;
+    const scrollTop = scrolling().scrollTop;
+    for (const section of sections) {
+      const chapterIndex = Number(section.dataset.chapter);
+      const sectionRects = Array.from(section.getClientRects()).filter((rect) => rect.width || rect.height);
+      const sectionRect = sectionRects[0] || section.getBoundingClientRect();
+      if (sectionRect.width || sectionRect.height) {
+        chapterStarts[chapterIndex] = Math.max(0, scrollTop + sectionRect.top - topPadding);
+      }
+      const digest = digestState();
+      walkDigest(section, digest, (node, state) => state.add(cleanText(node.nodeValue ?? '')));
+      lengths[chapterIndex] = digest.length;
+
+      const seen = new Set<string>();
+      const elements: Element[] = [
+        ...(matchesSelector(section, '[id], [name]') ? [section] : []),
+        ...queryAll<Element>(section, '[id], [name]'),
+      ];
+      for (const element of elements) {
+        for (const name of [element.getAttribute('id'), element.getAttribute('name')]) {
+          if (!name || seen.has(name)) continue;
+          // Empty legacy named anchors can have zero dimensions but still
+          // expose a valid vertical coordinate in their client rect.
+          const rect = Array.from(element.getClientRects())[0];
+          if (!rect || !Number.isFinite(rect.top)) continue;
+          seen.add(name);
+          anchors.push({ chapterIndex, name, top: Math.max(0, scrollTop + rect.top - topPadding) });
+        }
+      }
+    }
+    post({
+      type: 'continuousLayout',
+      layoutRevision,
+      measurement: { chapterStarts, chapterLengths: lengths, anchors, scrollTop, scrollLimit: scrollLimit() },
+    });
+  }
+
+  let fontLayoutPending = false;
+  function measure(): void {
+    if (fontLayoutPending) return;
+    if (!paginated()) {
+      const top = scrolling().scrollTop;
+      const limit = scrollLimit();
+      measureContinuousLayout();
+      post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
+      return;
+    }
+    buildPageMap();
+  }
+
+  let fadeTimer: ReturnType<typeof setTimeout> | undefined;
+  let frameId: number | null = null;
+  let currentPage = 1;
+  let pagePlaced = false;
+  let turnId = 0;
+  let activeMotion: ActiveMotion | null = null;
+  let lastAnimKey = -1;
+  let navigationRevision = 0;
+  let layoutRevision = 0;
+  let lastPageRevision = -1;
+
+  function acceptNavigation(revision?: number | null): boolean {
+    if (revision == null) return true;
+    const next = Number(revision);
+    if (!Number.isSafeInteger(next) || next < navigationRevision) return false;
+    navigationRevision = next;
+    return true;
+  }
+
+  function invalidateMotion(): void {
+    const motion = activeMotion;
+    activeMotion = null;
+    if (fadeTimer !== undefined) clearTimeout(fadeTimer);
+    fadeTimer = undefined;
+    if (frameId !== null) cancelAnimationFrame(frameId);
+    frameId = null;
+    try {
+      motion?.transition?.skipTransition();
+    } catch {
+      /* The transition already ended. */
+    }
+    content.style.opacity = '1';
+    content.style.transition = '';
+    delete root.dataset.turnDirection;
+  }
+
+  function finishPage(page: number, localId?: number): void {
+    viewport.scrollLeft = (page - 1) * pageWidth();
+    currentPage = clamp(Math.round(viewport.scrollLeft / pageWidth()) + 1, 1, pageChapter.length || 1);
+    pagePlaced = true;
+    reveal();
+    if (localId != null) post({ type: 'pageTurn', phase: 'settled', page: currentPage, turnId: localId });
+    else post({ type: 'pageApplied', page: currentPage, pages: pageChapter.length, layoutRevision });
+    postLocation();
+    flushDeferredMeasure();
+  }
+
+  function completeActiveMotion(): void {
+    if (!activeMotion) return;
+    const { page, localId } = activeMotion;
+    invalidateMotion();
+    finishPage(page, localId);
+  }
+
+  function cancelForExplicitResolution(): void {
+    drag = null;
+    invalidateMotion();
+    flushDeferredMeasure();
+  }
+
+  function renderPage(page: number, transition: string | undefined, direction: number, localId?: number, dragged = false): void {
+    const left = (page - 1) * pageWidth();
+    const from = viewport.scrollLeft;
+    if (transition === 'instant' || reduceMotion.matches || root.dataset.pending != null || from === left) {
+      finishPage(page, localId);
+      return;
+    }
+    const motion: ActiveMotion = { page, localId };
+    activeMotion = motion;
+    const finish = (): void => {
+      if (activeMotion !== motion) return;
+      activeMotion = null;
+      content.style.transition = '';
+      delete root.dataset.turnDirection;
+      finishPage(page, localId);
+    };
+    if (!dragged && typeof document.startViewTransition === 'function') {
+      if (transition === 'slide') root.dataset.turnDirection = direction < 0 ? 'backward' : 'forward';
+      const running = document.startViewTransition(() => {
+        if (activeMotion === motion) viewport.scrollLeft = left;
+      });
+      motion.transition = running;
+      running.ready.catch(() => {});
+      running.finished.then(finish, finish);
+      return;
+    }
+    if (transition === 'slide') {
+      const startedAt = performance.now();
+      const duration = Math.max(1, options.slideMs);
+      const step = (time: number): void => {
+        if (activeMotion !== motion) return;
+        const progress = clamp((time - startedAt) / duration, 0, 1);
+        viewport.scrollLeft = from + (left - from) * (1 - Math.pow(1 - progress, 3));
+        if (progress >= 1) finish();
+        else frameId = requestAnimationFrame(step);
+      };
+      frameId = requestAnimationFrame(step);
+      return;
+    }
+    const half = Math.round(options.crossfadeMs / 2);
+    content.style.transition = 'opacity ' + half + 'ms ease-in-out';
+    content.style.opacity = '0.75';
+    fadeTimer = setTimeout(() => {
+      if (activeMotion !== motion) return;
+      viewport.scrollLeft = left;
+      frameId = requestAnimationFrame(() => {
+        if (activeMotion !== motion) return;
+        content.style.opacity = '1';
+        fadeTimer = setTimeout(finish, half);
+      });
+    }, half);
+  }
+
+  function showPage(number: number | string, animKey?: number | string, direction?: number, revision?: number): void {
+    const page = Math.max(1, Number(number) || 1);
+    const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
+    if (!acceptNavigation(revision)) return;
+    const animate = lastAnimKey !== -1 && key > lastAnimKey;
+    const explicit = animate || (revision != null && revision > lastPageRevision);
+    if (!explicit && (drag || activeMotion)) return;
+    if (revision != null) lastPageRevision = revision;
+    lastAnimKey = key;
+    cancelForExplicitResolution();
+    currentPage = page;
+    renderPage(page, animate ? root.dataset.pageTransition : 'instant', direction ?? 1);
+  }
+
+  function setVars(vars: Record<string, string>): void {
+    for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
+  }
+
+  // The source is rebuilt when this setting changes, so no text snapshots
+  // or hyphenation state are kept in the document.
+  function stripHyphens(): void {
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      node.nodeValue = (node.nodeValue ?? '').replace(/\u00AD/g, '');
+    }
+  }
+
+  function setAppearance({ vars, tintMatrix }: Appearance): void {
+    const apply = (): void => {
+      setVars(vars);
+      root.dataset.tintImages = String(tintMatrix != null);
+      if (tintMatrix != null) {
+        document.getElementById('reader-image-tint-matrix')?.setAttribute('values', tintMatrix);
+      }
+    };
+    // Wipe the screen for theme changes (new page background), but not for
+    // the first apply and not for tint-only changes. The class names the
+    // root element only while the transition runs so page turns keep their
+    // own snapshot scope.
+    const previousBackground = root.style.getPropertyValue('--page-bg');
+    const themeChanged = Boolean(previousBackground) && vars['--page-bg'] != null
+      && vars['--page-bg'] !== previousBackground;
+    if (!themeChanged || reduceMotion.matches || typeof document.startViewTransition !== 'function') {
+      apply();
+      return;
+    }
+    root.classList.add('theme-wipe');
+    const transition = document.startViewTransition(apply);
+    transition.ready.catch(() => {});
+    transition.finished.finally(() => root.classList.remove('theme-wipe'));
+  }
+
+  let measureFrame: number | null = null;
+  let measureDeferred = false;
+  function scheduleMeasure(): void {
+    if (drag || activeMotion) {
+      measureDeferred = true;
+      return;
+    }
+    if (measureFrame !== null) return;
+    measureFrame = requestAnimationFrame(() => {
+      measureFrame = null;
+      if (drag || activeMotion) {
+        measureDeferred = true;
+        return;
+      }
+      measure();
+    });
+  }
+
+  function flushDeferredMeasure(): void {
+    if (!measureDeferred) return;
+    measureDeferred = false;
+    scheduleMeasure();
+  }
+
+  function reveal(): void {
+    delete root.dataset.pending;
+  }
+
+  function setFont(font: FontState, revision: number = font.layoutRevision ?? layoutRevision): void {
+    if (revision < layoutRevision) return;
+    layoutRevision = revision;
+    fontSheet.textContent = font.faces;
+    setVars({ '--font-family': font.stack });
+    content.getBoundingClientRect();
+    document.fonts.ready.then(() => {
+      if (revision !== layoutRevision) return;
+      fontLayoutPending = false;
+      measure();
+      post({ type: 'fontReady' });
+    });
+  }
+
+  function syncNavigation(revision?: number): void {
+    const previous = navigationRevision;
+    if (!acceptNavigation(revision) || previous === navigationRevision || !paginated()) return;
+    drag = null;
+    invalidateMotion();
+    pagePlaced = false;
+  }
+
+  function start(revision?: number): void {
+    acceptNavigation(revision);
+    scheduleMeasure();
+    post({ type: 'fontReady' });
+  }
+
+  function setFlow(next: FlowState, revision?: number, measurementRevision: number = layoutRevision): void {
+    const previousRevision = navigationRevision;
+    if (measurementRevision < layoutRevision || !acceptNavigation(revision)) return;
+    layoutRevision = measurementRevision;
+    const samePageFlow = paginated() && next.readingMode === 'paginated' && previousRevision === navigationRevision;
+    if (samePageFlow && activeMotion) completeActiveMotion();
+    if (drag) viewport.scrollLeft = (currentPage - 1) * pageWidth();
+    drag = null;
+    invalidateMotion();
+    if (!samePageFlow) pagePlaced = false;
+    root.dataset.readingMode = next.readingMode;
+    root.dataset.pageDirection = next.pageDirection;
+    root.dataset.pageTransition = next.pageTransition;
+    measureDeferred = false;
+    scheduleMeasure();
+  }
+
+  // ── digest coordinates ─────────────────────────────────────────────
+  // Mirrors src/ai/digest.ts exactly (block set, skipped tags, U+00AD
+  // removal, NL-NL separators). Change both sides together.
+  /** First text node at or after (container, offset); element-safe. */
+  function textTarget(container: Node, offset: number): { node: Text; offset: number } | null {
+    if (container.nodeType === 3) return { node: container as Text, offset };
+    let node: Node | null = container.childNodes[offset] ?? container;
+    while (node && node.nodeType !== 3) node = node.childNodes[0] ?? null;
+    return node && node.nodeType === 3 ? { node: node as Text, offset: 0 } : null;
+  }
+
+  /** Digest offsets of a live range, or null when it holds no text. */
+  function digestRange(range: Range): DigestRange | null {
+    const start = textTarget(range.startContainer, range.startOffset);
+    const end = textTarget(range.endContainer, range.endOffset);
+    if (!start || !end) return null;
+    const state = digestState();
+    let charStart = -1;
+    let charEnd = -1;
+    const chapter = chapterOf(start.node);
+    walkDigest(chapterRoot(chapter), state, (node, st) => {
+      const value = cleanText(node.nodeValue ?? '');
+      if (node === start.node) charStart = st.length + cleanText((node.nodeValue ?? '').slice(0, start.offset)).length;
+      if (node === end.node) charEnd = st.length + cleanText((node.nodeValue ?? '').slice(0, end.offset)).length;
+      st.add(value);
+    });
+    if (charStart < 0 || charEnd < 0 || charEnd < charStart) return null;
+    return { charStart, charEnd };
+  }
+
+  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
+  function reportSelection(): void {
+    const selection = window.getSelection();
+    const range = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    const inside = range != null && content.contains(range.startContainer) && content.contains(range.endContainer);
+    const digest = inside && range ? digestRange(range) : null;
+    if (!range || !digest) {
+      post({ type: 'selection', text: '', charStart: 0, charEnd: 0, rect: null });
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    post({
+      type: 'selection',
+      text: range.toString(),
+      chapter: chapterOf(range.startContainer),
+      charStart: digest.charStart,
+      charEnd: digest.charEnd,
+      rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+    });
+  }
+  document.addEventListener('selectionchange', () => {
+    if (selectionTimer !== undefined) clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(reportSelection, 120);
+  });
+
+  /**
+   * Caret range at a viewport point. Standards-first (`caretPositionFromPoint`)
+   * with a feature-detected fallback to the legacy `caretRangeFromPoint`.
+   */
+  function caretRangeAt(x: number, y: number): Range | null {
+    const probe = document as Document & {
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    if (typeof probe.caretPositionFromPoint === 'function') {
+      const position = probe.caretPositionFromPoint(x, y);
+      if (!position || !position.offsetNode) return null;
+      const range = document.createRange();
+      range.setStart(position.offsetNode, position.offset);
+      range.collapse(true);
+      return range;
+    }
+    if (typeof probe.caretRangeFromPoint === 'function') return probe.caretRangeFromPoint(x, y);
+    return null;
+  }
+
+  function canProbeCaret(): boolean {
+    const probe = document as Document & {
+      caretPositionFromPoint?: unknown;
+      caretRangeFromPoint?: unknown;
+    };
+    return typeof probe.caretPositionFromPoint === 'function' || typeof probe.caretRangeFromPoint === 'function';
+  }
+
+  /** Digest offset at the viewport midpoint, or at the last visible text from the bottom edge. */
+  function viewportOffset(fromBottom = false): CaretLocation | null {
+    if (!canProbeCaret()) return null;
+    const box = viewport.getBoundingClientRect();
+    const left = Math.max(0, box.left);
+    const right = Math.min(window.innerWidth, box.right);
+    const x = (left + right) / 2;
+    // #reader-scroll is auto-height in continuous mode; its vertical rect is
+    // the book, not the visible native WebView frame.
+    const top = 0;
+    const bottom = window.innerHeight;
+    if (right <= left || bottom <= top) return null;
+    const middle = (top + bottom) / 2;
+    const start = fromBottom ? Math.max(top, bottom - 120) : Math.max(top, middle - 60);
+    const end = fromBottom ? bottom : Math.min(bottom, middle + 60);
+    for (let step = 0; step <= Math.ceil((end - start) / 12); step += 1) {
+      const y = fromBottom ? bottom - 4 - step * 12 : middle + (step === 0 ? 0 : (step % 2 ? -1 : 1) * Math.ceil(step / 2) * 12);
+      if (y < start || y >= end) continue;
+      const range = caretRangeAt(x, y);
+      if (!range || range.startContainer.nodeType !== 3 || !content.contains(range.startContainer)) continue;
+      const target = textTarget(range.startContainer, range.startOffset);
+      if (!target) continue;
+      const state = digestState();
+      let offset = -1;
+      const chapter = chapterOf(target.node);
+      walkDigest(chapterRoot(chapter), state, (node, st) => {
+        const value = cleanText(node.nodeValue ?? '');
+        if (offset < 0 && node === target.node) offset = st.length + cleanText((node.nodeValue ?? '').slice(0, target.offset)).length;
+        st.add(value);
+      });
+      if (offset >= 0) return { offset, chapter };
+    }
+    return null;
+  }
+
+  /** Digest offsets ignore soft hyphens; DOM offsets must skip them. */
+  /** Convert a digest offset into a page or continuous scroll coordinate. */
+  function resolveOffset(offset: number, chapter: number | string, revision?: number, alignment: Alignment = 'top'): boolean {
+    const alignmentOffset = alignment === 'center' ? visibleViewportMidpoint() : 0;
+    const topPadding = alignment === 'center' ? 0 : parseFloat(getComputedStyle(document.body).paddingTop);
+    // Native state resolves paginated offsets and sends an absolute page.
+    if (paginated()) return true;
+    if (!acceptNavigation(revision)) return false;
+    const targetChapter = Number(chapter);
+    const section = chapterRoot(targetChapter);
+    if (!section) return false;
+    cancelForExplicitResolution();
+    if (!paginated() && offset === 0) {
+      // Offset zero names the section start, including any opening artwork
+      // before its first text node.
+      const sectionRect = section.getBoundingClientRect();
+      post({ type: 'offsetScroll', top: scrolling().scrollTop + sectionRect.top - topPadding - alignmentOffset, chapter: targetChapter });
+      return true;
+    }
+    const state = digestState();
+    // The paragraph walk fills this holder; a holder keeps the assigned values
+    // readable after the callback returns.
+    const probe: { rect: DOMRect | null; lastTextNode: Text | null } = { rect: null, lastTextNode: null };
+    walkDigest(section, state, (node, st) => {
+      const value = cleanText(node.nodeValue ?? '');
+      if (value.trim()) probe.lastTextNode = node;
+      if (!probe.rect && offset <= st.length + value.length) {
+        const local = Math.max(0, offset - st.length);
+        try {
+          const range = document.createRange();
+          const nodeText = node.nodeValue ?? '';
+          range.setStart(node, Math.min(domOffset(nodeText, local), nodeText.length));
+          range.collapse(true);
+          const candidate = range.getBoundingClientRect();
+          if (candidate.height || candidate.width) probe.rect = candidate;
+        } catch {
+          /* Try the next text node. */
+        }
+      }
+      st.add(value);
+    });
+    let rect = probe.rect as DOMRect | null;
+    if (!paginated()) {
+      // Saved text offsets can outlive a changed chapter. Clamp past-end
+      // positions to its final text, or to the section for image-only chapters.
+      const lastTextNode = probe.lastTextNode as Text | null;
+      if (!rect && lastTextNode) {
+        const tail = lastTextNode;
+        try {
+          const range = document.createRange();
+          range.setStart(tail, Math.max(0, (tail.nodeValue ?? '').length - 1));
+          range.collapse(true);
+          const candidate = range.getBoundingClientRect();
+          if (candidate.height || candidate.width) rect = candidate;
+        } catch {
+          /* Fall back to the section. */
+        }
+      }
+      rect ??= section.getBoundingClientRect();
+      const targetY = alignment === 'center' && rect.height > 0 ? rect.top + rect.height / 2 : rect.top;
+      post({ type: 'offsetScroll', top: scrolling().scrollTop + targetY - topPadding - alignmentOffset, chapter: targetChapter });
+    }
+    // Paginated offsets are resolved by native from the page map.
+    return Boolean(rect);
+  }
+
+  function resolveImage(location: ImageLocation, revision?: number): boolean {
+    if (!acceptNavigation(revision) || paginated()) return false;
+    const section = chapterRoot(location.chapterIndex);
+    if (!section) return false;
+    const images = queryAll<HTMLImageElement>(section, 'img');
+    const identity = location.image;
+    const image = identity.kind === 'id'
+      ? images.find((candidate) => candidate.id === identity.id)
+      : images[identity.ordinal];
+    const postSectionStart = (): void => {
+      if (revision !== navigationRevision) return;
+      const rect = section.getBoundingClientRect();
+      post({ type: 'imageScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
+    };
+    if (!image) {
+      postSectionStart();
+      return false;
+    }
+    const apply = (): void => {
+      if (revision !== navigationRevision) return;
+      const rect = image.getBoundingClientRect();
+      if (!(rect.height > 0)) {
+        postSectionStart();
+        return;
+      }
+      const rects = Array.from(image.getClientRects()).filter((fragment) => fragment.width || fragment.height);
+      const totalHeight = rects.reduce((sum, fragment) => sum + fragment.height, 0);
+      let targetY = clamp(location.imagePosition, 0, 1) * totalHeight;
+      let fragment = rects[rects.length - 1] || rect;
+      for (const candidate of rects) {
+        if (targetY <= candidate.height) {
+          fragment = candidate;
+          break;
+        }
+        targetY -= candidate.height;
+      }
+      const top = scrolling().scrollTop + fragment.top + targetY - visibleViewportMidpoint();
+      post({ type: 'imageScroll', top });
+    };
+    const rect = image.getBoundingClientRect();
+    if (rect.height > 0) apply();
+    else {
+      image.addEventListener('load', apply, { once: true });
+      image.addEventListener('error', apply, { once: true });
+    }
+    return true;
+  }
+
+  function visibleSectionLocation(): CaretLocation | null {
+    const top = 0;
+    const bottom = window.innerHeight;
+    if (bottom <= top) return null;
+    const center = (top + bottom) / 2;
+    let best: CaretLocation | null = null;
+    let bestOverlap = 0;
+    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
+      const chapter = Number(section.dataset.chapter);
+      const rect = section.getBoundingClientRect();
+      const overlap = Math.max(0, Math.min(bottom, rect.bottom) - Math.max(top, rect.top));
+      if (overlap <= 0) continue;
+      if (rect.top <= center && rect.bottom >= center) return { chapter, offset: 0 };
+      if (overlap > bestOverlap) {
+        best = { chapter, offset: 0 };
+        bestOverlap = overlap;
+      }
+    }
+    return best;
+  }
+
+  function visibleImageLocation(atViewportEnd = false): ImageLocation | null {
+    const box = viewport.getBoundingClientRect();
+    const left = Math.max(0, box.left);
+    const right = Math.min(window.innerWidth, box.right);
+    const top = 0;
+    const bottom = window.innerHeight;
+    if (right <= left || bottom <= top) return null;
+    const midpointX = (left + right) / 2;
+    const midpointY = atViewportEnd ? Math.max(top, bottom - 1) : window.innerHeight / 2;
+    for (const image of queryAll<HTMLImageElement>(content, 'img')) {
+      const chapterIndex = chapterOf(image);
+      if (chapterIndex < 0) continue;
+      const allRects = Array.from(image.getClientRects());
+      const rects = allRects.filter((rect) => rect.width > 0 && rect.height > 0
+        && rect.right > left && rect.left < right && rect.bottom > top && rect.top < bottom);
+      const rect = rects.find((candidate) => candidate.left <= midpointX && midpointX <= candidate.right
+        && candidate.top <= midpointY && midpointY <= candidate.bottom);
+      if (!rect) continue;
+      const root = chapterRoot(chapterIndex);
+      const chapterImages = root ? queryAll<HTMLImageElement>(root, 'img') : [];
+      const ids = new Map<string, number>();
+      for (const candidate of chapterImages) if (candidate.id) ids.set(candidate.id, (ids.get(candidate.id) || 0) + 1);
+      const ordinal = chapterImages.indexOf(image);
+      const identity: ImageIdentity = image.id && ids.get(image.id) === 1 ? { kind: 'id', id: image.id } : { kind: 'ordinal', ordinal };
+      const totalHeight = allRects.reduce((sum, item) => sum + (item.width > 0 && item.height > 0 ? item.height : 0), 0);
+      let consumedHeight = 0;
+      let position = 0;
+      for (const fragment of allRects) {
+        if (!(fragment.width > 0 && fragment.height > 0)) continue;
+        if (fragment === rect) {
+          position = (consumedHeight + clamp(midpointY - fragment.top, 0, fragment.height)) / Math.max(1, totalHeight);
+          break;
+        }
+        consumedHeight += fragment.height;
+      }
+      return { kind: 'image', chapterIndex, image: identity, imagePosition: clamp(position, 0, 1) };
+    }
+    return null;
+  }
+
+  /** Digest insertion point before an image, after the preceding chapter text. */
+  function digestOffsetBeforeImage(location: ImageLocation): CaretLocation | null {
+    const section = chapterRoot(location.chapterIndex);
+    if (!section) return null;
+    const images = queryAll<HTMLImageElement>(section, 'img');
+    const identity = location.image;
+    const image = identity.kind === 'id'
+      ? images.find((candidate) => candidate.id === identity.id)
+      : images[identity.ordinal];
+    if (!image) return null;
+    const state = digestState();
+    const visit = (node: Node): boolean => {
+      for (const child of Array.from(node.childNodes)) {
+        if (child === image) return true;
+        if (child.nodeType === 3) {
+          state.add(cleanText(child.nodeValue ?? ''));
+        } else if (child.nodeType === 1) {
+          const tag = ((child as Element).tagName || '').toLowerCase();
+          if (DIGEST_SKIP.has(tag)) continue;
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+          if (visit(child)) return true;
+          if (DIGEST_BLOCK.has(tag)) state.separate();
+        }
+      }
+      return false;
+    };
+    visit(section);
+    return { chapter: location.chapterIndex, offset: state.length };
+  }
+
+  let locationTimer: ReturnType<typeof setTimeout> | undefined;
+  function locationFromPageMap(caret: CaretLocation | null): CaretLocation | null {
+    const index = clamp(Math.round(viewport.scrollLeft / pageWidth()), 0, pageChapter.length - 1);
+    const mapped = pageChapter.length ? { chapter: pageChapter[index], offset: pageOffset[index] || 0 } : null;
+    // The page map is authoritative when the visible column has no text,
+    // and prevents a caret probe from borrowing text in an adjacent section.
+    return caret && (!mapped || caret.chapter === mapped.chapter) ? caret : mapped;
+  }
+
+  function locationFromVisibleSection(caret: CaretLocation | null): CaretLocation | null {
+    const sectionLocation = visibleSectionLocation();
+    return caret && (!sectionLocation || caret.chapter === sectionLocation.chapter) ? caret : sectionLocation;
+  }
+
+  function postLocation(): void {
+    if (locationTimer !== undefined) clearTimeout(locationTimer);
+    const locationRevision = navigationRevision;
+    locationTimer = setTimeout(() => {
+      if (locationRevision !== navigationRevision || (paginated() && (drag || activeMotion))) return;
+      const caretLocation = viewportOffset();
+      const imageLocation = visibleImageLocation();
+      const viewportImageEnd = visibleImageLocation(true);
+      const imageEndSource = viewportImageEnd ?? imageLocation;
+      const imageEnd = imageEndSource ? digestOffsetBeforeImage(imageEndSource) : null;
+      const location = paginated() ? locationFromPageMap(caretLocation) : locationFromVisibleSection(caretLocation);
+      if (!location) return;
+      const endLocation = viewportOffset(true);
+      const visibleEndChapter = endLocation?.chapter ?? imageEnd?.chapter ?? location.chapter;
+      const visibleEnd = endLocation && endLocation.chapter === location.chapter
+        ? Math.max(location.offset, endLocation.offset)
+        : endLocation?.offset ?? imageEnd?.offset ?? location.offset;
+      const fraction = paginated()
+        ? clamp(viewport.scrollLeft / Math.max(1, viewport.scrollWidth - pageWidth()), 0, 1)
+        : clamp(scrolling().scrollTop / Math.max(1, scrollLimit()), 0, 1);
+      const logicalLocation: ReaderLocation = imageLocation ?? { kind: 'text', chapterIndex: location.chapter, charOffset: location.offset };
+      const viewportEnd: ReaderLocation = viewportImageEnd ?? { kind: 'text', chapterIndex: visibleEndChapter, charOffset: visibleEnd };
+      post({
+        type: 'location',
+        chapter: location.chapter,
+        charOffset: location.offset,
+        visibleEnd,
+        visibleEndChapter,
+        fraction,
+        location: logicalLocation,
+        viewportEnd,
+        navigationRevision: locationRevision,
+      });
+    }, 250);
+  }
+
+  // ── transient paginated gesture input ───────────────────────────────
+  // Touch motion stays in the document. Native receives only committed page
+  // reports.
+  let drag: Drag | null = null;
+  const suppressedClicks: SuppressedClick[] = [];
+  const dragDelay = 110;
+  const touchSlop = 12;
+
+  function updateTouch(gesture: Drag, touch: TouchPoint): void {
+    if (touch.clientX === gesture.lastX && touch.clientY === gesture.lastY) return;
+    const vertical = root.dataset.pageDirection === 'vertical';
+    const dx = touch.clientX - gesture.x;
+    const dy = touch.clientY - gesture.y;
+    const delta = vertical ? dy : dx;
+    const now = performance.now();
+    gesture.velocity = (delta - gesture.delta) / Math.max(1, now - gesture.lastAt);
+    gesture.delta = delta;
+    gesture.cross = vertical ? dx : dy;
+    gesture.lastAt = now;
+    gesture.lastX = touch.clientX;
+    gesture.lastY = touch.clientY;
+  }
+
+  function endTouch(cancelled: boolean, released?: TouchPoint): void {
+    const gesture = drag;
+    drag = null;
+    if (!gesture) return;
+    if (!cancelled && released) updateTouch(gesture, released);
+    const { page, suppressClick } = resolveGesture(gesture, cancelled, performance.now(), pageChapter.length, touchSlop);
+    if (suppressClick) {
+      suppressedClicks.push({ x: gesture.lastX, y: gesture.lastY, expires: performance.now() + 450 });
+    }
+    if (page === gesture.page && !gesture.dragged) {
+      postLocation();
+      flushDeferredMeasure();
+      return;
+    }
+    const id = ++turnId;
+    if (!gesture.dragged) {
+      currentPage = page;
+      post({ type: 'pageTurn', phase: 'start', page, turnId: id });
+    }
+    renderPage(page, gesture.dragged ? 'slide' : root.dataset.pageTransition, page < gesture.page ? -1 : 1, id, gesture.dragged);
+  }
+
+  document.addEventListener('touchstart', (event) => {
+    if (!paginated() || !pageChapter.length || !pagePlaced || fontLayoutPending || root.dataset.pending != null) return;
+    if (drag) endTouch(true);
+    if (activeMotion) completeActiveMotion();
+    if (event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) return;
+    const touch = event.touches[0];
+    const now = performance.now();
+    drag = {
+      identifier: touch.identifier,
+      x: touch.clientX,
+      y: touch.clientY,
+      lastX: touch.clientX,
+      lastY: touch.clientY,
+      page: currentPage,
+      width: pageWidth(),
+      delta: 0,
+      cross: 0,
+      velocity: 0,
+      lastAt: now,
+      startedAt: now,
+      dragged: false,
+    };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (event) => {
+    if (!drag) return;
+    if (event.touches.length !== 1) {
+      endTouch(true);
+      return;
+    }
+    updateTouch(drag, event.touches[0]);
+    const primary = Math.abs(drag.delta) >= Math.abs(drag.cross);
+    if (!primary && !drag.dragged) return;
+    if (event.cancelable && (drag.dragged || Math.abs(drag.delta) > touchSlop)) event.preventDefault();
+    if (root.dataset.pageTransition !== 'slide') return;
+    if (!drag.dragged && Math.abs(drag.delta) > touchSlop && performance.now() - drag.startedAt >= dragDelay) drag.dragged = true;
+    if (drag.dragged) {
+      viewport.scrollLeft = clamp((drag.page - 1) * drag.width - drag.delta,
+        Math.max(0, (drag.page - 2) * drag.width), Math.min(viewport.scrollWidth - drag.width, drag.page * drag.width));
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchend', (event) => {
+    const gesture = drag;
+    if (!gesture) return;
+    const released = Array.from(event.changedTouches ?? []).find((touch) => touch.identifier === gesture.identifier);
+    if (released || !event.touches.length) endTouch(false, released);
+  });
+  document.addEventListener('touchcancel', () => endTouch(true));
+
+  function forwardClick(event: MouseEvent): void {
+    const target = event.target instanceof Element ? event.target : null;
+    const link = target ? target.closest('a') : null;
+    if (link) {
+      event.preventDefault();
+      const href = link.getAttribute('href') || '';
+      if (href && !href.startsWith('javascript:')) post({ type: 'link', href, chapter: chapterOf(link) });
+    } else if (window.getSelection()?.isCollapsed !== false) {
+      post({ type: 'tap', x: event.clientX / window.innerWidth, y: event.clientY / window.innerHeight });
+    }
+  }
+
+  document.addEventListener('click', (event) => {
+    while (suppressedClicks.length && suppressedClicks[0].expires < performance.now()) suppressedClicks.shift();
+    const nearRelease = (entry: SuppressedClick): boolean => Math.abs(event.clientX - entry.x) < 36
+      && Math.abs(event.clientY - entry.y) < 36 && performance.now() <= entry.expires;
+    const suppressionIndex = suppressedClicks.findIndex(nearRelease);
+    if (suppressionIndex >= 0) {
+      suppressedClicks.splice(suppressionIndex, 1);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    forwardClick(event);
+  });
+
+  window.addEventListener('scroll', () => {
+    if (!paginated()) {
+      const top = scrolling().scrollTop;
+      const limit = scrollLimit();
+      post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
+      postLocation();
+    }
+  }, { passive: true });
+  window.addEventListener('resize', scheduleMeasure);
+  const imagesByPath = new Map<string, HTMLImageElement[]>();
+  for (const image of Array.from(document.images)) {
+    const path = image.getAttribute('data-src');
+    if (path) {
+      const bucket = imagesByPath.get(path);
+      if (bucket) bucket.push(image);
+      else imagesByPath.set(path, [image]);
+    }
+    image.addEventListener('load', scheduleMeasure);
+    image.addEventListener('error', scheduleMeasure);
+  }
+
+  const api: ReaderApi = {
+    setFlow,
+    syncNavigation,
+    start,
+    setAppearance,
+    setFont,
+    measure,
+    showPage,
+    setImages(entries: ImageEntry[]): Promise<void[]> {
+      const decode: Promise<void>[] = [];
+      for (const entry of entries) {
+        const images = imagesByPath.get(entry.path);
+        if (!images) continue;
+        for (const image of images) {
+          if (image.getAttribute('src') !== entry.dataUrl) image.setAttribute('src', entry.dataUrl);
+          if (typeof image.decode === 'function') decode.push(image.decode().catch(() => {}));
+        }
+      }
+      return Promise.all(decode);
+    },
+    resolveImage,
+    resolveOffset(target: number | string | null, chapter: number | string, revision?: number, alignment?: Alignment): boolean {
+      return resolveOffset(Math.max(0, Number(target) || 0), chapter, revision, alignment);
+    },
+    showScroll(top: number | string | null, revision?: number, commandRevision?: number, alignment?: Alignment): void {
+      if (paginated() || !acceptNavigation(revision)) return;
+      const targetTop = Number(top) || 0;
+      const centeredTop = alignment === 'center' ? targetTop - visibleViewportMidpoint() : targetTop;
+      scrolling().scrollTop = clamp(centeredTop, 0, scrollLimit());
+      reveal();
+      if (commandRevision != null) post({ type: 'scrollApplied', commandRevision, layoutRevision });
+      postLocation();
+    },
+    setLayout({ vars, layoutRevision: revision, waitForFont = false }: LayoutState): void {
+      if (!Number.isSafeInteger(revision) || revision < layoutRevision) return;
+      layoutRevision = revision;
+      fontLayoutPending = waitForFont;
+      setVars(vars);
+      if (!waitForFont) scheduleMeasure();
+    },
+    digestLength(): number {
+      const state = digestState();
+      walkDigest(content, state, (node, st) => st.add(cleanText(node.nodeValue ?? '')));
+      return state.length;
+    },
+    selectionDigest(): DigestRange | null {
+      const selection = window.getSelection();
+      const range = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      return range && content.contains(range.startContainer) ? digestRange(range) : null;
+    },
+  };
+  host.__reader = api;
+  if (root.dataset.hyphenate === 'false') stripHyphens();
+  // Force initial style/layout with the embedded font faces before awaiting the
+  // font set; this makes fonts.ready cover the face used for the first map.
+  content.getBoundingClientRect();
+  document.fonts.ready.then(() => {
+    content.getBoundingClientRect();
+    post({ type: 'ready' });
+  });
+  return api;
+}

@@ -17,10 +17,7 @@ export type ReaderHtmlMessage = (
   | { type: 'imagesApplied'; batchId: string; paths: string[] }
   | { type: 'imagesFailed'; batchId: string; paths: string[]; error: string }
   | { type: 'tap'; x: number; y: number }
-  /** Raw gesture input; Zustand computes preview and committed pages. */
-  | { type: 'pageGestureStart'; width: number }
-  | { type: 'pageGestureMove'; width: number; displacement: number; crossDisplacement: number; velocity: number }
-  | { type: 'pageGestureEnd'; width: number; displacement: number; crossDisplacement: number; velocity: number; velocityAgeMs: number; cancelled: boolean }
+  | { type: 'pageTurn'; phase: 'start' | 'settled'; page: number; turnId: number }
   | { type: 'pageApplied'; page: number; pages: number; layoutRevision?: number }
   | { type: 'progress'; progress: ReadingProgress }
   | (LayoutMeasurement & { type: 'pages'; layoutRevision?: number })
@@ -53,16 +50,12 @@ interface ReaderHtmlProps {
   pageRevision?: number;
   /** Changes once per user turn; the document animates a page change once. */
   pageAnimKey?: number;
-  /** Active gesture input revision, used to identify its preceding turn acknowledgment. */
-  activeGestureInputRevision?: number | null;
-  /** Bridge-commanded transient position for a native-owned Slide preview. */
-  gesturePreviewOffset?: number | null;
   /** Identity of the latest native navigation. */
   navigationRevision: number;
   /** Direction of the latest turn, for directional transitions. */
   turnDirection?: 1 | -1;
   /** Native-owned continuous scroll command. */
-  scrollCommand?: { top: number; revision: number };
+  scrollCommand?: { top: number; alignment?: 'center'; revision: number };
   /** Re-resolve an entry target after the document reflows. */
   resolveRevision?: number;
   /** Digest character offset to jump to once the document is loaded. */
@@ -91,8 +84,6 @@ export function ReaderHtml({
   imageBatch,
   pageRevision,
   pageAnimKey = 0,
-  activeGestureInputRevision = null,
-  gesturePreviewOffset = null,
   navigationRevision,
   turnDirection = 1,
   scrollCommand,
@@ -199,7 +190,7 @@ export function ReaderHtml({
   const documentReady = Boolean(document && readyDocumentId === document.id && initialFont !== null);
   const lastImageJump = useRef(0);
 
-  // A WebView-side acknowledgment is posted only after setImages returns.
+  // Give the batch a chance to decode, without blocking the queue on an image.
   useEffect(() => {
     if (!documentReady || !document || !imageBatch?.entries.length) return;
     const { id, entries } = imageBatch;
@@ -213,15 +204,12 @@ export function ReaderHtml({
         var paths = ${JSON.stringify(paths)};
         try {
           if (!window.__reader || typeof window.__reader.setImages !== 'function') throw new Error('Reader image API is unavailable');
-          window.__reader.setImages(entries);
-          var applied = entries.every(function(entry) {
-            var matches = Array.from(document.querySelectorAll('img[data-src]')).filter(function(image) {
-              return image.getAttribute('data-src') === entry.path;
-            });
-            return matches.length > 0 && matches.every(function(image) { return image.getAttribute('src') === entry.dataUrl; });
+          var timer;
+          var deadline = new Promise(function(resolve) { timer = setTimeout(resolve, 750); });
+          Promise.race([window.__reader.setImages(entries), deadline]).then(function() {
+            clearTimeout(timer);
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesApplied', batchId: ${batchId}, paths: paths, documentId: ${documentId} }));
           });
-          if (!applied) throw new Error('One or more image paths were not applied to the document');
-          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesApplied', batchId: ${batchId}, paths: paths, documentId: ${documentId} }));
         } catch (error) {
           window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesFailed', batchId: ${batchId}, paths: paths, error: String(error), documentId: ${documentId} }));
         }
@@ -266,27 +254,22 @@ export function ReaderHtml({
     );
   }, [documentReady, navigationRevision]);
 
-  // React Native chooses the page; the document only renders that page. Keep
-  // this after setFlow so returning to paginated mode reapplies the page only
-  // after the runtime has switched its layout back to paginated flow.
-  useEffect(() => {
-    if (!documentReady || gesturePreviewOffset === null) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPreview(' + JSON.stringify(gesturePreviewOffset) + ',' + JSON.stringify(navigationRevision) + '); true;',
-    );
-  }, [documentReady, gesturePreviewOffset, navigationRevision]);
-
+  // Only explicit navigation and measurements command the WebView. A local
+  // turn updates the reported page without triggering this effect.
+  const pageCommandReady = page !== undefined;
   useEffect(() => {
     if (!documentReady || page === undefined) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(activeGestureInputRevision) + ',' + JSON.stringify(gesturePreviewOffset) + '); true;',
+      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + ',' + JSON.stringify(navigationRevision) + '); true;',
     );
-  }, [documentReady, page, pageRevision, pageAnimKey, turnDirection, readingMode, navigationRevision, activeGestureInputRevision, gesturePreviewOffset]);
+    // The page value alone is only a report from the WebView.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentReady, pageCommandReady, pageRevision, pageAnimKey, turnDirection, readingMode, navigationRevision]);
 
   useEffect(() => {
     if (!documentReady || (layoutPending && !layoutMeasured) || !scrollCommand) return;
     webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(scrollCommand.revision) + '); true;',
+      'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(scrollCommand.revision) + ',' + JSON.stringify(scrollCommand.alignment) + '); true;',
     );
   }, [documentReady, layoutPending, layoutMeasured, scrollCommand, navigationRevision]);
 

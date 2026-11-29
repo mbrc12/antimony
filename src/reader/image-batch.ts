@@ -62,20 +62,23 @@ export function chapterImageBatchResult(args: {
   excludedPaths?: ReadonlySet<string>;
 }): ImageBatchResult {
   const { meta, imageChapters, readImage, chapters, cap = 12, excludedPaths } = args;
-  const wanted = new Set(chapters);
   const entries: ImageBatchEntry[] = [];
   const unavailablePaths: string[] = [];
+  const seen = new Set(excludedPaths);
   if (cap <= 0) return { entries, unavailablePaths };
-  for (const [path, owners] of imageChapters) {
-    if (entries.length >= cap) break;
-    if (excludedPaths?.has(path) || ![...owners].some((chapter) => wanted.has(chapter))) continue;
-    const source = readImage(path);
-    const delivered = source ? deliveredImage(meta, path, source) : undefined;
-    if (!delivered) {
-      unavailablePaths.push(path);
-      continue;
+  for (const chapter of chapters) {
+    for (const [path, owners] of imageChapters) {
+      if (entries.length >= cap) return { entries, unavailablePaths };
+      if (seen.has(path) || !owners.has(chapter)) continue;
+      seen.add(path);
+      const source = readImage(path);
+      const delivered = source ? deliveredImage(meta, path, source) : undefined;
+      if (!delivered) {
+        unavailablePaths.push(path);
+        continue;
+      }
+      entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
     }
-    entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
   }
   return { entries, unavailablePaths };
 }
@@ -111,6 +114,13 @@ export class ImageBatchDelivery {
     return result;
   }
 
+  isChapterComplete(imageChapters: ReadonlyMap<string, ReadonlySet<number>>, chapter: number): boolean {
+    for (const [path, owners] of imageChapters) {
+      if (owners.has(chapter) && !this.completedPaths.has(path)) return false;
+    }
+    return true;
+  }
+
   /** Call only after the document acknowledges applying these entries. */
   markDelivered(entries: readonly ImageBatchEntry[]): void {
     for (const { path } of entries) this.completedPaths.add(path);
@@ -129,7 +139,7 @@ export class ImageBatchDelivery {
 
 /** Chapters whose images should be ready for `chapter`: it and its neighbours. */
 export function imageWindow(chapter: number, radius = 1): number[] {
-  const chapters: number[] = [];
-  for (let offset = -radius; offset <= radius; offset++) chapters.push(chapter + offset);
+  const chapters = [chapter];
+  for (let offset = 1; offset <= radius; offset++) chapters.push(chapter + offset, chapter - offset);
   return chapters;
 }

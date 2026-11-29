@@ -27,6 +27,7 @@ export interface ImageDeliveryBatch {
  */
 export function useImageDelivery(args: UseImageDeliveryArgs): {
   imageBatch: ImageDeliveryBatch | undefined;
+  currentChapterReady: boolean;
   onDocumentReady(documentId: string): void;
   onImagesMessage(message: ImageDeliveryMessage): void;
 } {
@@ -37,10 +38,14 @@ export function useImageDelivery(args: UseImageDeliveryArgs): {
   const batchSequenceRef = useRef(0);
   const activeRef = useRef<{ id: string; entries: ImageBatchEntry[] } | null>(null);
   const [imageBatch, setImageBatch] = useState<ImageDeliveryBatch>();
+  const [completedChapter, setCompletedChapter] = useState<number>();
 
   const pump = useCallback(() => {
     if (!documentIdRef.current || activeRef.current) return;
-    const result = deliveryRef.current.nextBatch(argsRef.current);
+    const current = argsRef.current;
+    const result = deliveryRef.current.nextBatch(current);
+    const chapter = current.chapters[0];
+    setCompletedChapter(deliveryRef.current.isChapterComplete(current.imageChapters, chapter) ? chapter : undefined);
     if (!result.entries.length) {
       setImageBatch(undefined);
       return;
@@ -83,5 +88,5 @@ export function useImageDelivery(args: UseImageDeliveryArgs): {
     pump();
   }, [args.meta, args.imageChapters, args.readImage, args.chapters, args.cap, pump]);
 
-  return { imageBatch, onDocumentReady, onImagesMessage };
+  return { imageBatch, currentChapterReady: completedChapter === args.chapters[0], onDocumentReady, onImagesMessage };
 }

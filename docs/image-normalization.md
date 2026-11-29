@@ -1,18 +1,14 @@
 # Image pipeline
 
-Books embed images as SVG (Alice: 42 illustrations + cover, vector, ink-on-transparent) or raster (JPEG/PNG/GIF/BMP/WebP). The reading surface is a WebView whose engine (WebKit) renders **all** of these natively — so the pipeline is deliberately small:
-
-```
-unzip → chapterBody embeds the chapter's image bytes as data URLs
-      → the reading WebView decodes and lays out the images
-      → separate raw cache files serve native previews such as covers
-```
+- The reader reserves image space in the book HTML without embedding image bytes.
+- The reading WebView receives bounded batches of images for the current or pending chapter, then its neighbors. At startup, the loading screen gives the initial chapter's images a bounded time to decode.
+- For SVG illustrations, the reader uses cached PNGs when available and converts uncached SVGs before opening the book. Books without uncached SVGs do not wait for the conversion WebView.
 
 ## What each piece does
 
 - `src/images/plan.ts` (pure TS, Bun-testable): one plan item per manifest image — intrinsic dimensions (`viewBox` for SVG, header bytes for rasters via `dimensions.ts`), and the tintable flag.
 - `src/images/import.ts`: `extractImages()` — byte-for-byte copy, idempotent (`status: 'cached'` skips existing files). SVG stays SVG; JPEG stays JPEG.
-- `src/reader/content.ts`: embeds each chapter image in its original format. The WebView does not need permission to open local image files.
+- `src/reader/book-html.ts` reserves image dimensions. `src/reader/image-batch.ts` sends images as data URLs, so the WebView does not need permission to open local image files.
 - In paginated mode, the reader scales tall illustrations to fit inside a page without stretching them.
 
 ## Tinting
@@ -23,13 +19,7 @@ unzip → chapterBody embeds the chapter's image bytes as data URLs
 
 ## History
 
-The first implementation rasterized SVG→PNG (2048 px cap) via a hidden
-WebView because the reading path was going to be native React Native. The
-WebView-rendering pivot made rasterization redundant for reading: raw
-extraction is faster (file writes, no rasterization pass) and sharper
-(vector at any size). The rasterizer code lives in git history — commit
-`e8de002` — for the day a non-WebView surface needs it (library covers,
-thumbnails, AI image inputs).
+The reader originally loaded raw SVGs into WebKit directly. It now uses a hidden WebView and a persistent PNG cache to avoid drawing complex vectors during reading. If conversion fails, the reader can still use the original SVG.
 
 ## Verification
 

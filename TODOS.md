@@ -16,3 +16,12 @@
 17. [done] The reading fonts load at the app root, so the AI page no longer starts in the system sans font.
 18. [bug] Jumping to a link from the AI page lands on the right page but the toolbar progress reads empty until the reader is touched.
 19. Reading statistics: track reading speed, sessions, and per-book history so the app can show, as a function of position, the percentage of the book read, time left in the chapter, and time left in the book. The toolbar progress label and the AI boundary should both read from it.
+
+20. [testing] WebKit handles swipes and drags without per-frame React Native messages. Swipes commit the target before motion and settle the prior page afterward; drags commit both pages on settlement. Confirm gesture feel and interruption in Expo Go.
+21. [partial] All 40 `magic.epub` contents destinations resolve in macOS WKWebView. Books without uncached SVGs no longer wait for the SVG renderer. The missing drawer and reported slowdown still need reproduction on the phone.
+22. [testing] Continuous fragment jumps center the target when scroll bounds allow. Runtime and macOS WKWebView checks pass; confirm in Expo Go.
+23a. [testing] Settings shows **Model configuration**, an empty state, and a right-aligned add button. Check the layout in Expo Go.
+23b. [testing] Model configuration uses a section divider and a provider dropdown. App dropdowns share one configured width, and dialogs share a viewport-based width. Check menus and error/configuration dialogs in Expo Go.
+24. [testing] Image delivery prioritizes the current or pending chapter. Startup briefly waits for its images to decode. Check for visible late loads during opening and navigation in Expo Go.
+25. [testing] Trash now comes before add in the library header. Check the layout in Expo Go.
+26. Keep disable ai above the bar, with app appearance.

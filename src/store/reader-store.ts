@@ -1,9 +1,8 @@
 /**
  * Reader session state.
  *
- * React Native owns navigation: the chapter, the page, the entry target and
- * the pending jumps all live here. The WebView only measures and obeys the
- * commands this store emits.
+ * React Native owns explicit navigation and records the current and prior
+ * pages. The WebView handles touch turns locally and reports their lifecycle.
  *
  * The page/pages/entry transitions stay in `paging-state.ts`, which is pure and
  * unit-tested; this store holds them and the rest of the session around them.
@@ -18,16 +17,6 @@ import { defaultReaderPreferences, normalizeReaderPreferences } from '@/reader/p
 import { initialPagingState, reducePagingState, type PagingState } from '@/reader/paging-state';
 import { chapterNavigationTarget } from '@/reader/chapters';
 import type { ContinuousLayoutMeasurement, LayoutMeasurement } from '@/reader/page-map';
-
-interface PageGesture {
-  originPage: number;
-  displacement: number;
-  crossDisplacement: number;
-  width: number;
-  velocity: number;
-  navigationRevision: number;
-  inputRevision: number;
-}
 
 interface ChapterOffsetJump {
   chapterIndex: number;
@@ -51,7 +40,9 @@ interface ReaderState {
   // ── position ──
   chapterIndex: number;
   paging: typeof initialPagingState;
-  /** Bumped only when a measurement actually moves the page. */
+  /** Last settled page, separate from the current target in paging.page. */
+  priorPage: number;
+  /** Bumped to reapply a page after measurement. */
   pageRevision: number;
   /** Identifies the latest native navigation, independent of animation. */
   navigationRevision: number;
@@ -63,7 +54,7 @@ interface ReaderState {
   fontReady: boolean;
   initialPositionApplied: boolean;
   /** Continuous-scroll command chosen by React Native. */
-  scrollCommand?: { top: number; revision: number };
+  scrollCommand?: { top: number; alignment?: 'center'; revision: number };
   /** Bumped to re-resolve an offset or anchor after a reflow. */
   resolveRevision: number;
   /** The single authoritative measured layout for all paginated lookups. */
@@ -99,10 +90,8 @@ interface ReaderState {
   layoutMeasured: boolean;
   layoutRevision: number;
   aiSelection: AiSelection | null;
-  pageGesture: PageGesture | null;
-  gesturePreviewOffset: number | null;
-  /** One next gesture may arrive before the preceding turn command rerenders. */
-  pendingGestureRevision: number | null;
+  /** Last turn reported by the current WebView document. */
+  localTurn: { id: number; pending: boolean } | null;
 
   // ── actions ──
   begin: (options: { chapterIndex: number; preferences: ReaderPreferences; saved: ReadingPosition | LogicalLocation | null }) => void;
@@ -110,9 +99,7 @@ interface ReaderState {
   setPreferences: (patch: Partial<ReaderPreferences>) => unknown | null;
   layout: (measurement: LayoutMeasurement, revision?: number) => void;
   continuousLayout: (measurement: ContinuousLayoutMeasurement, revision?: number) => void;
-  pageGestureStart: (width: number, revision?: number) => void;
-  pageGestureMove: (input: { displacement: number; crossDisplacement: number; velocity: number; width: number }, revision?: number) => void;
-  pageGestureEnd: (input: { displacement: number; crossDisplacement: number; velocity: number; width: number; cancelled: boolean; velocityAgeMs?: number }, revision?: number) => void;
+  acceptPageTurn: (event: { phase: 'start' | 'settled'; page: number; turnId: number }, revision?: number) => void;
   acceptProgress: (progress: ReadingProgress, revision?: number) => void;
   reportLocation: (location: LogicalLocation | (ReadingPosition & { fraction: number }), fractionOrRevision?: number, revision?: number, visibleEnd?: LogicalLocation, visibleEndText?: ReadingPosition) => boolean;
   reflowTarget: (revision?: number) => void;
@@ -140,7 +127,6 @@ interface ReaderState {
 
 const bump = (value: number) => value + 1;
 let imageJumpIdentity = 0;
-const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 const pageProgress = (paging: PagingState): ReadingProgress | null => paging.pages === null
   ? null : { mode: 'paginated', page: paging.page, pages: paging.pages };
 let preferencesDatabase: SQLite.SQLiteDatabase | undefined;
@@ -174,13 +160,11 @@ function offsetNavigation(state: ReaderState, chapterIndex: number, offset: numb
     paging,
     ...(mode === 'paginated' ? { progress: pageProgress(paging) } : {}),
     navigationRevision: bump(state.navigationRevision),
-    pendingGestureRevision: null,
+    localTurn: null,
     imageJump: null,
     anchor: undefined,
     anchorChapter: undefined,
     anchorJump: 0,
-    pageGesture: null,
-    gesturePreviewOffset: null,
     scrollCommand: undefined,
     offsetJump: { chapterIndex, offset, ...(chapterStart ? { chapterStart: true } : {}), ...(chapterStart && mode === 'continuous' ? { snapshotTop: true } : {}), bump: (state.offsetJump?.bump ?? 0) + 1 },
   };
@@ -189,6 +173,8 @@ function offsetNavigation(state: ReaderState, chapterIndex: number, offset: numb
 export const useReader = create<ReaderState>((set, get) => ({
   chapterIndex: 0,
   paging: initialPagingState,
+  priorPage: initialPagingState.page,
+  localTurn: null,
   pageRevision: 0,
   navigationRevision: 0,
   turnKey: 0,
@@ -214,9 +200,6 @@ export const useReader = create<ReaderState>((set, get) => ({
   layoutMeasured: false,
   layoutRevision: 0,
   aiSelection: null,
-  pageGesture: null,
-  gesturePreviewOffset: null,
-  pendingGestureRevision: null,
 
   begin({ chapterIndex, preferences, saved }) {
     const resumes = saved !== null;
@@ -243,6 +226,8 @@ export const useReader = create<ReaderState>((set, get) => ({
       offsetJump: savedLocation?.kind === 'text' ? { chapterIndex: savedLocation.chapterIndex, offset: savedLocation.charOffset, alignment: 'center', bump: 1 } : null,
       imageJump: savedLocation?.kind === 'image' ? { location: savedLocation, bump: ++imageJumpIdentity } : null,
       pageRevision: 0,
+      priorPage: initialPagingState.page,
+      localTurn: null,
       navigationRevision: bump(get().navigationRevision),
       turnKey: 0,
       turnDirection: 1,
@@ -257,8 +242,6 @@ export const useReader = create<ReaderState>((set, get) => ({
       progress: null,
       chromeVisible: true,
       aiSelection: null,
-      pageGesture: null,
-      gesturePreviewOffset: null,
     });
   },
 
@@ -309,6 +292,10 @@ export const useReader = create<ReaderState>((set, get) => ({
       layoutPending: state.layoutPending || needsLayout,
       layoutMeasured: needsLayout ? false : state.layoutMeasured,
       layoutRevision: needsLayout ? state.layoutRevision + 1 : state.layoutRevision,
+      ...(needsLayout && previous.readingMode === 'paginated' ? {
+        navigationRevision: bump(state.navigationRevision),
+        localTurn: null,
+      } : {}),
       // A page turn may precede its debounced location report.
       ...(next.readingMode !== previous.readingMode
         ? state.location.kind === 'image'
@@ -394,6 +381,7 @@ export const useReader = create<ReaderState>((set, get) => ({
       layoutSnapshot: snapshot,
       ...(state.layoutPending ? { layoutMeasured: true } : {}),
       paging,
+      ...(paging.page !== state.paging.page || state.layoutPending ? { priorPage: paging.page, localTurn: null } : {}),
       progress: pageProgress(paging),
       pageRevision: bump(get().pageRevision),
       resolveRevision: before.entryTarget === 'anchor' ? bump(get().resolveRevision) : get().resolveRevision,
@@ -409,15 +397,14 @@ export const useReader = create<ReaderState>((set, get) => ({
       paging,
       ...(state.preferences.readingMode === 'paginated' ? { progress: pageProgress(paging) } : {}),
       navigationRevision: bump(get().navigationRevision),
-      pendingGestureRevision: null,
+      localTurn: null,
+      priorPage: animate ? state.paging.page : paging.page,
       turnKey: animate ? bump(get().turnKey) : get().turnKey,
       turnDirection: 1,
       offsetJump: null,
       imageJump: null,
       anchor: undefined,
       anchorChapter: undefined,
-      pageGesture: null,
-      gesturePreviewOffset: null,
     });
   },
 
@@ -437,82 +424,33 @@ export const useReader = create<ReaderState>((set, get) => ({
     set({
       paging,
       progress: pageProgress(paging),
-      // Gesture turns are committed here and animated once by the native command.
       navigationRevision: bump(get().navigationRevision),
-      pendingGestureRevision: null,
+      localTurn: null,
+      priorPage: animate ? state.paging.page : paging.page,
       turnKey: animate ? bump(get().turnKey) : get().turnKey,
       turnDirection: direction,
       offsetJump: null,
       imageJump: null,
       anchor: undefined,
       anchorChapter: undefined,
-      pageGesture: null,
-      gesturePreviewOffset: null,
     });
   },
 
-  pageGestureStart(width, revision) {
+  acceptPageTurn({ phase, page, turnId }, revision) {
     const state = get();
-    const isOrderedNextGesture = revision === state.pendingGestureRevision;
-    if (state.preferences.readingMode !== 'paginated'
-      || (revision !== state.navigationRevision && !isOrderedNextGesture)
-      || state.paging.pages === null || state.paging.pages < 1 || !Number.isFinite(width) || width <= 0) return;
-    set({ pageGesture: {
-      originPage: state.paging.page, displacement: 0, crossDisplacement: 0,
-      width, velocity: 0, navigationRevision: state.navigationRevision, inputRevision: revision ?? state.navigationRevision,
-    }, gesturePreviewOffset: null, pendingGestureRevision: null });
-  },
-
-  pageGestureMove(input, revision) {
-    const state = get();
-    const gesture = state.pageGesture;
-    if (!gesture || state.preferences.readingMode !== 'paginated' || revision !== gesture.inputRevision
-      || gesture.navigationRevision !== state.navigationRevision || state.paging.pages === null || state.paging.pages < 1) return;
-    const pages = state.paging.pages;
-    const displacement = Number.isFinite(input.displacement) ? input.displacement : gesture.displacement;
-    const crossDisplacement = Number.isFinite(input.crossDisplacement) ? input.crossDisplacement : gesture.crossDisplacement;
-    const width = Number.isFinite(input.width) && input.width > 0 ? input.width : gesture.width;
-    const crossAxis = Math.abs(crossDisplacement) > Math.abs(displacement) && Math.abs(crossDisplacement) > 12;
-    const previewPage = crossAxis ? gesture.originPage : clamp(gesture.originPage - Math.round(displacement / width), 1, pages);
+    const { paging, localTurn } = state;
+    if (revision !== state.navigationRevision || state.preferences.readingMode !== 'paginated'
+      || state.layoutPending || paging.pages === null || !paging.targetResolved
+      || !Number.isSafeInteger(page) || page < 1 || page > paging.pages
+      || !Number.isSafeInteger(turnId) || turnId < 1 || (phase !== 'start' && phase !== 'settled')) return;
+    if (localTurn && (turnId < localTurn.id || (turnId === localTurn.id
+      && (!localTurn.pending || phase !== 'settled' || page !== paging.page)))) return;
+    const next = reducePagingState(reducePagingState(paging, { type: 'interaction' }), { type: 'resolvedPage', page });
     set({
-      pageGesture: { ...gesture, displacement, crossDisplacement, width, velocity: input.velocity },
-      gesturePreviewOffset: state.preferences.pageTransition === 'slide'
-        ? clamp((gesture.originPage - 1) * width - (crossAxis ? 0 : displacement), 0, Math.max(0, (pages - 1) * width))
-        : null,
-      progress: { mode: 'paginated', page: previewPage, pages },
-    });
-  },
-
-  pageGestureEnd(input, revision) {
-    const state = get();
-    const gesture = state.pageGesture;
-    if (!gesture || state.preferences.readingMode !== 'paginated' || revision !== gesture.inputRevision
-      || gesture.navigationRevision !== state.navigationRevision || state.paging.pages === null || state.paging.pages < 1) return;
-    const displacement = Number.isFinite(input.displacement) ? input.displacement : gesture.displacement;
-    const crossDisplacement = Number.isFinite(input.crossDisplacement) ? input.crossDisplacement : gesture.crossDisplacement;
-    const width = Number.isFinite(input.width) && input.width > 0 ? input.width : gesture.width;
-    const velocity = Number.isFinite(input.velocity) ? input.velocity : gesture.velocity;
-    const velocityAgeMs = Number.isFinite(input.velocityAgeMs) ? Math.max(0, input.velocityAgeMs ?? 0) : 0;
-    const recentVelocity = velocityAgeMs < 100 ? velocity * (1 - velocityAgeMs / 100) : 0;
-    const crossAxis = Math.abs(crossDisplacement) > Math.abs(displacement) && Math.abs(crossDisplacement) > 12;
-    const velocityMomentum = !input.cancelled && !crossAxis ? clamp(-recentVelocity * width * 0.35, -width * 0.6, width * 0.6) : 0;
-    const travel = input.cancelled || crossAxis ? 0 : -displacement + velocityMomentum;
-    const stayed = input.cancelled || crossAxis
-      || (Math.abs(travel) < width * 0.2 && Math.abs(displacement) < width * 0.25);
-    const requestedPage = stayed ? gesture.originPage : gesture.originPage + (travel > 0 ? 1 : -1);
-    const page = Math.min(state.paging.pages, Math.max(1, requestedPage));
-    const turned = page !== gesture.originPage;
-    const paging = reducePagingState(reducePagingState(state.paging, { type: 'interaction' }), { type: 'resolvedPage', page });
-    set({
-      pageGesture: null,
-      gesturePreviewOffset: null,
-      pendingGestureRevision: turned ? gesture.inputRevision : null,
-      paging,
-      progress: pageProgress(paging),
-      pageRevision: bump(state.pageRevision),
-      navigationRevision: turned ? bump(state.navigationRevision) : state.navigationRevision,
-      turnKey: turned ? bump(state.turnKey) : state.turnKey,
-      turnDirection: turned ? (page > gesture.originPage ? 1 : -1) : state.turnDirection,
+      paging: next,
+      priorPage: phase === 'start' ? paging.page : page,
+      localTurn: { id: turnId, pending: phase === 'start' },
+      progress: pageProgress(next),
       offsetJump: null,
       imageJump: null,
       anchor: undefined,
@@ -532,6 +470,7 @@ export const useReader = create<ReaderState>((set, get) => ({
     const navigationRevision = legacy ? fractionOrRevision : revision;
     if (navigationRevision !== get().navigationRevision) return false;
     const state = get();
+    if (state.preferences.readingMode === 'paginated' && state.localTurn?.pending) return false;
     set({
       location,
       locationFraction: fraction,
@@ -552,20 +491,22 @@ export const useReader = create<ReaderState>((set, get) => ({
     const targetChapter = paging.entryTarget === 'anchor'
       ? state.anchorChapter ?? state.chapterIndex
       : state.offsetJump?.chapterIndex ?? state.chapterIndex;
+    const isChapterJump = paging.entryTarget === 'offset' && state.offsetJump?.snapshotTop;
+    const centerTarget = paging.entryTarget === 'anchor' || isChapterJump;
     let snapshotTop: number | null = null;
     if (snapshot && paging.entryTarget === 'start') snapshotTop = continuousChapterStart(snapshot, state.chapterIndex);
     else if (snapshot && paging.entryTarget === 'end') snapshotTop = snapshot.continuousScrollLimit;
     else if (snapshot && paging.entryTarget === 'anchor') {
       snapshotTop = (state.anchor ? continuousAnchorTop(snapshot, targetChapter, state.anchor) : null)
         ?? continuousChapterStart(snapshot, targetChapter);
-    } else if (snapshot && paging.entryTarget === 'offset' && state.offsetJump?.snapshotTop) {
+    } else if (snapshot && isChapterJump) {
       snapshotTop = continuousChapterStart(snapshot, targetChapter);
     }
     if (snapshotTop !== null && snapshotTop !== undefined) {
       const resolved = reducePagingState(paging, { type: 'resolved' });
       set({
         paging: resolved,
-        scrollCommand: { top: snapshotTop, revision: (state.scrollCommand?.revision ?? 0) + 1 },
+        scrollCommand: { top: snapshotTop, ...(centerTarget ? { alignment: 'center' as const } : {}), revision: (state.scrollCommand?.revision ?? 0) + 1 },
         visibleChapter: targetChapter,
         ...(state.layoutPending ? { layoutMeasured: true } : {}),
       });
@@ -626,11 +567,12 @@ export const useReader = create<ReaderState>((set, get) => ({
   },
 
   documentStarted() {
-    set({ fontReady: false, initialPositionApplied: false });
+    set({ fontReady: false, initialPositionApplied: false, localTurn: null });
   },
 
   initialPositionAppliedNow() {
-    set({ initialPositionApplied: true });
+    const state = get();
+    set({ initialPositionApplied: true, ...(state.preferences.readingMode === 'paginated' && !state.localTurn?.pending ? { priorPage: state.paging.page } : {}) });
   },
 
   gotoChapter(chapterIndex, fragment) {
@@ -687,14 +629,12 @@ export const useReader = create<ReaderState>((set, get) => ({
       imageJump: null,
       anchor,
       navigationRevision: bump(state.navigationRevision),
-      pendingGestureRevision: null,
+      localTurn: null,
       anchorChapter: chapterIndex,
       anchorJump: bump(state.anchorJump),
-      scrollCommand: continuousTop === null ? undefined : { top: continuousTop, revision: (state.scrollCommand?.revision ?? 0) + 1 },
+      scrollCommand: continuousTop === null ? undefined : { top: continuousTop, alignment: 'center', revision: (state.scrollCommand?.revision ?? 0) + 1 },
       offsetJump: null,
       ...(continuousTop === null ? {} : { visibleChapter: chapterIndex }),
-      pageGesture: null,
-      gesturePreviewOffset: null,
       resolveRevision: bump(get().resolveRevision),
     });
   },

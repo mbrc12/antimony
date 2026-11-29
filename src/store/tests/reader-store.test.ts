@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mock, test } from 'bun:test';
 import type { ReaderPreferences } from '@/reader/preferences';
 import type { LayoutMeasurement } from '@/reader/page-map';
+import { documentRuntime } from '@/reader/tests/document-runtime-fixture';
 
 // The store only needs the reading-mode default from preferences. Mock this
 // module before loading the store so tests do not evaluate its Expo/RN font
@@ -55,11 +56,11 @@ test('restores canonical image locations and resolves them to the measured page'
   assert.equal(useReader.getState().paging.page, 4, 'the canonical snapshot resolves the saved image identity and fraction');
 });
 
-test('restored text offsets carry center alignment while explicit TOC offsets stay top-aligned', () => {
+test('restored text offsets carry center alignment while direct digest links use the default', () => {
   useReader.getState().begin({ chapterIndex: 1, preferences: testPreferences, saved: { chapterIndex: 1, charOffset: 321 } });
   assert.equal(useReader.getState().offsetJump?.alignment, 'center');
   useReader.getState().gotoOffset(1, 321);
-  assert.equal(useReader.getState().offsetJump?.alignment, undefined, 'direct chapter/TOC targets use the runtime top default');
+  assert.equal(useReader.getState().offsetJump?.alignment, undefined, 'direct digest links use the runtime top default');
 });
 
 function resetReader(): void {
@@ -249,12 +250,11 @@ test('progress reports are gated by the current reading mode', () => {
   resetReader();
   useReader.getState().layout(map);
   const revision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, revision);
-  useReader.getState().pageGestureMove({ width: 375, displacement: -220, crossDisplacement: 0, velocity: -0.4 }, revision);
+  useReader.getState().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, revision);
   assert.deepEqual(useReader.getState().progress, { mode: 'paginated', page: 2, pages: 8 });
 
   useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().pageGestureMove({ width: 375, displacement: -300, crossDisplacement: 0, velocity: -1 }, revision);
+  useReader.getState().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, revision);
   useReader.getState().acceptProgress({ mode: 'paginated', page: 4, pages: 9 }, useReader.getState().navigationRevision);
   useReader.getState().acceptProgress({ mode: 'continuous', fraction: 0.5 }, useReader.getState().navigationRevision);
   assert.deepEqual(useReader.getState().progress, { mode: 'continuous', fraction: 0.5 });
@@ -358,11 +358,10 @@ test('new native navigation rejects delayed page and anchor results', () => {
   resetReader();
   useReader.getState().layout(map);
   const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, oldRevision);
+  useReader.getState().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, oldRevision);
   useReader.getState().goToPage(7, false);
   const pageRevision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -300, crossDisplacement: 0,
-    velocity: -1, velocityAgeMs: 0, cancelled: false }, oldRevision);
+  useReader.getState().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, oldRevision);
   assert.equal(useReader.getState().paging.page, 7);
   useReader.getState().goToPage(7, false);
   assert.ok(useReader.getState().navigationRevision > pageRevision, 'same-page jumps issue a new command');
@@ -431,8 +430,7 @@ test('progress from an earlier navigation cannot overwrite the current preview',
   resetReader();
   useReader.getState().layout(map);
   const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, oldRevision);
-  useReader.getState().pageGestureMove({ width: 375, displacement: -220, crossDisplacement: 0, velocity: -0.4 }, oldRevision);
+  useReader.getState().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, oldRevision);
   useReader.getState().goToPage(7, false);
   useReader.getState().acceptProgress({ mode: 'paginated', page: 2, pages: 8 }, oldRevision);
   assert.deepEqual(useReader.getState().progress, { mode: 'paginated', page: 7, pages: 8 });
@@ -496,10 +494,13 @@ test('continuous chapter and scoped anchor jumps use the current layout snapshot
   }, useReader.getState().layoutRevision);
   useReader.getState().gotoChapter(2);
   assert.equal(useReader.getState().scrollCommand?.top, 2400);
+  assert.equal(useReader.getState().scrollCommand?.alignment, 'center', 'a TOC entry without a fragment centers the chapter start');
   useReader.getState().gotoChapter(1, 'part');
   assert.equal(useReader.getState().scrollCommand?.top, 1450);
+  assert.equal(useReader.getState().scrollCommand?.alignment, 'center');
   useReader.getState().gotoChapter(2, 'part');
   assert.equal(useReader.getState().scrollCommand?.top, 2750);
+  assert.equal(useReader.getState().scrollCommand?.alignment, 'center');
   assert.deepEqual(useReader.getState().layoutSnapshot?.chapterLengths, [100, 200, 300]);
 });
 
@@ -563,13 +564,16 @@ test('continuous chapter jumps after a typography change wait for fresh layout m
   const measurementRevision = useReader.getState().layoutRevision;
   useReader.getState().reflowTarget(measurementRevision - 1);
   assert.equal(useReader.getState().layoutPending, true, 'stale metrics cannot release navigation');
+  useReader.getState().continuousLayout({
+    chapterStarts: [0, 600, 1200], chapterLengths: [100, 200, 300], anchors: [], scrollTop: 0, scrollLimit: 1800,
+  }, measurementRevision);
   useReader.getState().reflowTarget(measurementRevision);
   assert.equal(useReader.getState().layoutPending, true, 'measurement prepares navigation but keeps the spinner visible');
   assert.equal(useReader.getState().layoutMeasured, true);
   assert.equal(useReader.getState().offsetJump?.chapterIndex, 2, 'measurement preserves the new chapter target');
   const revision = useReader.getState().navigationRevision;
-  useReader.getState().settleScroll('offset', 1200, revision);
-  assert.equal(useReader.getState().scrollCommand?.top, 1200, 'measurement allows the necessary resolution command');
+  assert.equal(useReader.getState().scrollCommand?.top, 1200, 'use the chapter start from the fresh snapshot');
+  assert.equal(useReader.getState().scrollCommand?.alignment, 'center');
   useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision, revision, measurementRevision);
   assert.equal(useReader.getState().layoutPending, false, 'the completed scroll releases the spinner without deadlock');
 });
@@ -703,96 +707,79 @@ test('paginated layout messages cannot mutate a continuous session', () => {
   assert.equal(useReader.getState().pageRevision, before.pageRevision);
 });
 
-test('Zustand computes gesture preview, progress, and committed page', () => {
+test('a swipe updates the current page before settling the prior page without a native command', () => {
   resetReader();
   useReader.getState().layout(map);
-  useReader.getState().setPreferences({ pageTransition: 'slide' });
   const before = useReader.getState();
-  useReader.getState().pageGestureStart(375, before.navigationRevision);
-  useReader.getState().pageGestureMove({ width: 375, displacement: -220, crossDisplacement: 0, velocity: -0.4 }, before.navigationRevision);
-  const preview = useReader.getState().progress;
-  assert.equal(preview?.mode === 'paginated' ? preview.page : undefined, 2, 'React Native can preview the adjacent page from raw displacement');
-  assert.equal(useReader.getState().paging.page, 1, 'preview does not alter the committed page');
-  assert.equal(useReader.getState().gesturePreviewOffset, 220, 'Slide position is chosen by Zustand and sent as a bridge command');
-
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -220, crossDisplacement: 0,
-    velocity: -0.4, velocityAgeMs: 0, cancelled: false }, before.navigationRevision);
-  const committed = useReader.getState();
-  assert.equal(committed.paging.page, 2);
-  assert.deepEqual(committed.progress, { mode: 'paginated', page: 2, pages: 8 });
-  assert.equal(committed.pageGesture, null);
-  assert.equal(committed.navigationRevision, before.navigationRevision + 1);
-  assert.equal(committed.turnKey, before.turnKey + 1);
+  before.acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, before.navigationRevision);
+  const turning = useReader.getState();
+  assert.equal(turning.paging.page, 2);
+  assert.equal(turning.priorPage, 1);
+  assert.equal(turning.pageRevision, before.pageRevision);
+  assert.equal(turning.navigationRevision, before.navigationRevision);
+  assert.equal(turning.turnKey, before.turnKey);
+  assert.deepEqual(turning.progress, { mode: 'paginated', page: 2, pages: 8 });
+  const location = { kind: 'text' as const, chapterIndex: 0, charOffset: 950 };
+  assert.equal(turning.reportLocation(location, 0.5, before.navigationRevision), false, 'transient positions cannot replace saved progress');
+  before.acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, before.navigationRevision);
+  assert.equal(useReader.getState().priorPage, 2);
+  assert.equal(turning.reportLocation(location, 0.5, before.navigationRevision), true);
 });
 
-test('the accepted short flick boundary commits a page from its measured velocity', () => {
+test('a release-only flick updates the store without any return command from React Native', () => {
   resetReader();
   useReader.getState().layout(map);
-  const revision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, revision);
-  useReader.getState().pageGestureEnd({
-    width: 375, displacement: -7, crossDisplacement: 0,
-    velocity: -0.53846, velocityAgeMs: 0, cancelled: false,
-  }, revision);
-  assert.equal(useReader.getState().paging.page, 2,
-    'the native reducer accepts this flick even though displacement is below the distance threshold');
-});
-
-test('a second ordered gesture can start before React renders the prior turn command', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const webViewRevision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, webViewRevision);
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -220, crossDisplacement: 0,
-    velocity: 0, velocityAgeMs: 0, cancelled: false }, webViewRevision);
+  const before = useReader.getState();
+  const doc = documentRuntime('paginated', 'slide');
+  doc.window.__reader.showPage(before.paging.page, before.turnKey, before.turnDirection, before.navigationRevision);
+  const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 200 });
+  const relayReports = () => {
+    for (const message of doc.messages.splice(0)) {
+      if (message.type !== 'pageTurn') continue;
+      const { phase, page, turnId, navigationRevision } = message;
+      assert.ok(phase && page !== undefined && turnId !== undefined);
+      before.acceptPageTurn({ phase, page, turnId }, navigationRevision);
+    }
+  };
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.frame(10);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(220)] }));
+  relayReports();
   assert.equal(useReader.getState().paging.page, 2);
-  assert.equal(useReader.getState().navigationRevision, webViewRevision + 1);
-
-  useReader.getState().pageGestureStart(375, webViewRevision);
-  useReader.getState().pageGestureMove({ width: 375, displacement: -220, crossDisplacement: 0, velocity: 0 }, webViewRevision);
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -220, crossDisplacement: 0,
-    velocity: 0, velocityAgeMs: 0, cancelled: false }, webViewRevision);
-  assert.equal(useReader.getState().paging.page, 3, 'serialized WebView gesture input is accepted in order');
-  assert.equal(useReader.getState().navigationRevision, webViewRevision + 2);
+  assert.equal(useReader.getState().priorPage, 1);
+  doc.frame(70);
+  assert.ok(doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125);
+  doc.frame(1000);
+  relayReports();
+  assert.equal(useReader.getState().priorPage, 2);
 });
 
-test('cancelled and cross-axis gestures restore progress without committing a page', () => {
+test('rapid swipes promote the last target to prior and ignore stale settlement', () => {
   resetReader();
   useReader.getState().layout(map);
-  const revision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, revision);
-  useReader.getState().pageGestureMove({ width: 375, displacement: -150, crossDisplacement: 180, velocity: -0.5 }, revision);
-  const crossAxisPreview = useReader.getState().progress;
-  assert.equal(crossAxisPreview?.mode === 'paginated' ? crossAxisPreview.page : undefined, 1, 'a dominant cross-axis movement is not previewed as a page turn');
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -150, crossDisplacement: 180,
-    velocity: -0.5, velocityAgeMs: 0, cancelled: false }, revision);
-  assert.equal(useReader.getState().paging.page, 1);
-  assert.deepEqual(useReader.getState().progress, { mode: 'paginated', page: 1, pages: 8 });
-  assert.equal(useReader.getState().navigationRevision, revision, 'a no-turn gesture does not create a navigation revision');
-
-  useReader.getState().pageGestureStart(375, revision);
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -300, crossDisplacement: 0,
-    velocity: -1, velocityAgeMs: 0, cancelled: true }, revision);
-  assert.equal(useReader.getState().paging.page, 1, 'cancellation overrides distance and velocity');
+  const { acceptPageTurn, navigationRevision } = useReader.getState();
+  acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, navigationRevision);
+  acceptPageTurn({ phase: 'start', page: 3, turnId: 2 }, navigationRevision);
+  acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, navigationRevision);
+  assert.equal(useReader.getState().paging.page, 3);
+  assert.equal(useReader.getState().priorPage, 2);
+  acceptPageTurn({ phase: 'settled', page: 3, turnId: 2 }, navigationRevision);
+  assert.equal(useReader.getState().priorPage, 3);
 });
 
-test('stale gestures and continuous mode cannot commit paginated pages', () => {
+test('a settled drag updates both pages and late paginated reports cannot affect continuous mode', () => {
   resetReader();
   useReader.getState().layout(map);
-  const staleRevision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, staleRevision);
-  useReader.getState().goToPage(4);
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -300, crossDisplacement: 0,
-    velocity: -1, velocityAgeMs: 0, cancelled: false }, staleRevision);
-  assert.equal(useReader.getState().paging.page, 4, 'newer native navigation fences delayed gesture input');
-
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  const continuousRevision = useReader.getState().navigationRevision;
-  useReader.getState().pageGestureStart(375, continuousRevision);
-  useReader.getState().pageGestureMove({ width: 375, displacement: -300, crossDisplacement: 0, velocity: -1 }, continuousRevision);
-  useReader.getState().pageGestureEnd({ width: 375, displacement: -300, crossDisplacement: 0,
-    velocity: -1, velocityAgeMs: 0, cancelled: false }, continuousRevision);
-  assert.equal(useReader.getState().paging.page, 4);
+  const before = useReader.getState();
+  before.acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, before.navigationRevision);
+  assert.equal(useReader.getState().paging.page, 2);
+  assert.equal(useReader.getState().priorPage, 2);
+  before.acceptPageTurn({ phase: 'start', page: 3, turnId: 1 }, before.navigationRevision);
+  assert.equal(useReader.getState().paging.page, 2, 'a duplicate id cannot reopen a settled turn');
+  before.setPreferences({ readingMode: 'continuous' });
+  const continuous = useReader.getState();
+  continuous.acceptPageTurn({ phase: 'settled', page: 3, turnId: 2 }, continuous.navigationRevision);
+  assert.equal(useReader.getState().paging, continuous.paging);
 });
 
 test('a page turn requests an animation while a direct jump does not', () => {

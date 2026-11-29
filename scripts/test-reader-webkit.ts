@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readingRuntime } from '../src/reader/reading-runtime';
+import { readingRuntime } from './reader-browser-test';
 
 if (process.platform !== 'darwin') {
   throw new Error('The real-WebKit reader check requires macOS WKWebView.');

@@ -1,6 +1,10 @@
 import config from '@/theme/config.json';
 import type { ReadingFlow } from './preferences';
-import { readingRuntime } from './reading-runtime';
+import { browserRuntime, readerRuntimeOptions, type BrowserModule } from './reading-runtime';
+
+// Metro compiles browser-only TypeScript to a dependency graph of source strings.
+const { browserModule } = require('./web-runtime/runtime') as { browserModule: BrowserModule };
+const readingRuntime = browserRuntime(browserModule);
 
 export function buildReaderDocument(
   body: string,
@@ -100,7 +104,7 @@ html[data-page-transition="fade"]::view-transition-new(reader-page) {
   </defs>
 </svg>
 <div id="reader-scroll"><div id="reader-content">${body}</div></div>
-<script>${readingRuntime(flow, documentId)}</script>
+<script>${readingRuntime(readerRuntimeOptions(flow.pageDirection, documentId))}</script>
 </body>
 </html>`;
 }
