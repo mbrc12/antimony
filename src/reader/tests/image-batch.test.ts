@@ -124,6 +124,22 @@ test('prioritizes the current chapter before its neighbours even when they appea
   assert.deepEqual(chapterImageBatch({ ...data, chapters: imageWindow(4, 1), cap: 1 }).map(({ path }) => path), [paths[1]]);
 });
 
+test('imageWindow follows readable spine neighbors across gaps with radius two', () => {
+  const readable = [2, 5, 8, 11, 14];
+  assert.deepEqual(imageWindow(8, 2, readable), [8, 11, 5, 14, 2]);
+});
+
+test('imageWindow limits readable neighbors at either edge', () => {
+  const readable = [2, 5, 8];
+  assert.deepEqual(imageWindow(2, 2, readable), [2, 5, 8]);
+  assert.deepEqual(imageWindow(8, 2, readable), [8, 5, 2]);
+});
+
+test('imageWindow keeps current chapter first, then alternates next and previous by priority', () => {
+  const readable = [1, 4, 7, 10, 13];
+  assert.deepEqual(imageWindow(7, 2, readable), [7, 10, 4, 13, 1]);
+});
+
 test('chapterImageBatch returns no entries for a non-positive cap', () => {
   const data = fixture(['images/a.png']);
   assert.deepEqual(chapterImageBatch({ ...data, chapters: [4], cap: 0 }), []);

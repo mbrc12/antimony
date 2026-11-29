@@ -172,6 +172,7 @@ export function documentRuntime(
       }) => void;
       capturePosition: (identity: { layoutRevision: number; navigationRevision: number }) => void;
       requestObservation: (request: { requestId: number }) => void;
+      finishMotion: (request: { requestId: number }) => void;
       measure: () => void;
       resolveOffset: (
         offset: number,
@@ -310,7 +311,17 @@ export function documentRuntime(
     removeAttribute: (name: string) => imageAttributes.delete(name),
     getBoundingClientRect: () => imageRect,
   });
-  const documentImages: EventTarget[] = [image];
+  const windowImageAttributes = new Map([['data-src', 'images/window.svg']]);
+  const windowImage = Object.assign(new EventTarget(), {
+    nodeType: 1, tagName: 'IMG', parentNode: section2 as unknown,
+    getAttribute: (name: string) => windowImageAttributes.get(name) ?? null,
+    setAttribute: (name: string, value: string) => windowImageAttributes.set(name, value),
+    removeAttribute: (name: string) => windowImageAttributes.delete(name),
+    getBoundingClientRect: () => imageRect,
+    getClientRects: () => imageRect.width || imageRect.height ? [imageRect] : [],
+  });
+  chapterImages[1].push(windowImage);
+  const documentImages: EventTarget[] = [image, windowImage];
   const content = {
     style: contentStyle,
     nodeType: 1,
@@ -476,6 +487,8 @@ export function documentRuntime(
     contentStyle,
     image,
     imageAttributes,
+    windowImage,
+    windowImageAttributes,
     setImageRect(rect: typeof imageRect) {
       imageRect = rect;
     },

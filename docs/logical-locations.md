@@ -12,7 +12,13 @@
 - Save and load validate the discriminated shape. A text row with a null digest offset is invalid and returns `null`; it is never coerced to offset zero. Saves reject malformed locations.
 - AI digest offsets remain text offsets; they are not converted to or stored as image locations.
 - Zustand stores one canonical `LogicalLocation`. The WebView reports the location at the visible viewport midpoint; image locations use a chapter-scoped element ID or ordinal and normalized vertical position.
-- Paginated navigation and image identity lookup use one `LayoutSnapshot`. The WebView supplies measured page and chapter-scoped anchor geometry; Zustand is the lookup authority and does not retain a parallel page map.
+- Paginated navigation and image identity lookup use one `LayoutSnapshot`. The WebView supplies measured pages and chapter-scoped anchors. Zustand owns the snapshot.
+- The paginated snapshot covers a window of readable spine items: the current item and its immediate readable neighbors. A spine item is an EPUB reading-order document, not necessarily a table-of-contents chapter.
+- The WebView keeps all sections in the document but excludes sections outside the window from paginated layout. Continuous mode displays all sections.
+- Each paginated section keeps its margins within its own formatting context. This prevents collapsing margins from shifting the chapter when its window position changes.
+- After a turn crosses a spine-item boundary, the WebView shifts the window and preserves the visible page position. It sends the new snapshot and page to Zustand after the turn settles.
+- A jump outside the current window selects and measures the target window before the reader resolves the target. Contents jumps stay instant.
+- The toolbar reports the page number and page count within the current spine item. Its separate book percentage uses the visible text end and digest lengths across the book.
 - Continuous layout measurements place absolute chapter starts, chapter-scoped ID/name anchors, chapter digest lengths, current scroll position, and scroll limit in the same `LayoutSnapshot`. Contents navigation centers either the chapter start or the measured fragment anchor, within the scroll bounds. Zustand chooses the target; the WebView applies the requested alignment.
 - A reflow captures the current midpoint, measures a new snapshot, and restores the captured location or latest explicit target. The settings drawer stays open while this happens.
 - `src/reader/transaction.ts` owns the pending semantic target and the capture, measurement, and application phases. Document, layout, and navigation identities reject stale results.
@@ -26,5 +32,9 @@
 - The WebView handles paginated touch gestures and animations without waiting for React Native. Zustand records the current target page and the prior settled page.
   - A swipe reports the new target before animation and settles the prior page afterward. An interrupted swipe settles at its committed target before another turn begins.
   - A drag follows the finger and settles in the WebView. Zustand updates both pages when it receives the settled result.
+  - Slide-mode swipes and drags move the actual page strip. They do not use a snapshot animation.
+  - If a destination is not ready, the WebView holds the current page and queues the turn. It resumes after image loading and any required reflow.
+  - Image batch acknowledgment does not mean image loading is complete. The WebView waits for each relevant image to load, fail, or be marked unavailable.
+  - React Native requests motion completion before it opens reader controls or follows links. An unstarted waiting turn is canceled.
   - React Native still commands explicit jumps and layout restoration. A navigation revision rejects reports from gestures that an explicit jump superseded.
 - The viewport's trailing text position is reported separately from the midpoint. The library computes book percentage from that end position, including when it belongs to a later chapter. AI spoiler visibility follows the same reported end.

@@ -31,7 +31,8 @@ test('paginated vertical margin is a live CSS variable for both edges and images
   assert.match(css, /html\[data-reading-mode="continuous"\] body\s*\{\s*padding-bottom: 0/);
   assert.match(css, /html body\s*\{[^}]*margin: 0;[^}]*width: 100%;/);
   assert.match(css, /column-width: var\(--page-width, 100vw\)/);
-  assert.match(css, /\[data-chapter\] ~ \[data-chapter\]\s*\{\s*break-before: column/);
+  assert.match(css, /\[data-window-visible\] ~ \[data-window-visible\]\s*\{\s*break-before: column/);
+  assert.match(css, /\[data-chapter\]\[hidden\]\s*\{\s*display: none/);
   assert.doesNotMatch(css, /\[data-reading-mode="continuous"\][^{]*\[data-chapter\][^{]*\{\s*break-before/);
   assert.doesNotMatch(css, /content-visibility\s*:\s*auto/, 'offscreen chapters must retain their real scroll geometry');
   assert.match(css, /@property --reader-image-angle/);

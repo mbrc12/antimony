@@ -110,9 +110,17 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     padding-left: var(--page-pad-x);
     padding-right: var(--page-pad-x);
   }
+  /* Keep chapter margins inside their own formatting context. Otherwise the
+     first visible chapter can start lower than it does after a window shift. */
+  html[data-reading-mode="paginated"] #reader-content > [data-chapter] {
+    display: flow-root;
+  }
   /* Every chapter starts a fresh page. */
-  html[data-reading-mode="paginated"] #reader-content > [data-chapter] ~ [data-chapter] {
+  html[data-reading-mode="paginated"] #reader-content > [data-window-visible] ~ [data-window-visible] {
     break-before: column;
+  }
+  html[data-reading-mode="paginated"] #reader-content > [data-chapter][hidden] {
+    display: none !important;
   }
 
   html[data-reading-mode="paginated"] #reader-scroll {

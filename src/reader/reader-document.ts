@@ -51,33 +51,9 @@ html[data-page-transition="fade"]::view-transition-group(reader-page) {
   animation-duration: ${config.pagination.crossfadeMs}ms;
   animation-timing-function: ease-in-out;
 }
-html[data-page-transition="slide"]::view-transition-group(reader-page) {
-  animation-duration: ${config.pagination.slideMs}ms;
-  animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
-}
 ::view-transition-old(reader-page),
 ::view-transition-new(reader-page) {
   background: var(--page-bg);
-}
-/* Slide: the old page travels out over the new one, which stays put. */
-@keyframes page-slide-forward {
-  from { transform: translateX(0); }
-  to { transform: translateX(-100%); }
-}
-@keyframes page-slide-backward {
-  from { transform: translateX(0); }
-  to { transform: translateX(100%); }
-}
-html[data-page-transition="slide"]::view-transition-old(reader-page) {
-  z-index: 2;
-  animation: page-slide-forward ${config.pagination.slideMs}ms cubic-bezier(0.22, 0.61, 0.36, 1);
-  box-shadow: 0 0 12px rgb(0 0 0 / 0.18);
-}
-html[data-page-transition="slide"][data-turn-direction="backward"]::view-transition-old(reader-page) {
-  animation-name: page-slide-backward;
-}
-html[data-page-transition="slide"]::view-transition-new(reader-page) {
-  animation: none;
 }
 /* Fast fade: the old page stays opaque underneath while the new one dissolves
    in above it. Fading both at once shows the paper through the middle. */

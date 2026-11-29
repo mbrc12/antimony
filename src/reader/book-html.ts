@@ -5,9 +5,9 @@
  * strip, so a chapter boundary is an ordinary page boundary: the reader can
  * drag across it like any other turn.
  *
- * Images are NOT inlined. Each `<img>` keeps its zip path and its intrinsic
- * size, so layout reserves the exact box before any bytes arrive; the reader
- * fills in the source when the image's chapter comes near the visible page.
+ * Images are NOT inlined. Each `<img>` keeps its zip path and dimension hints;
+ * the browser may still change its rendered box once image data arrives. The
+ * reader fills in the source when the image's chapter comes near the viewport.
  */
 import type { BookMeta } from '@/epub/types';
 import type { ReadEntry } from './content';
@@ -105,7 +105,7 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Replace image sources with a path and an exact box; bytes arrive later. */
+/** Replace image sources with a path and available size hints; bytes arrive later. */
 function reserveImages(
   markup: string,
   context: {

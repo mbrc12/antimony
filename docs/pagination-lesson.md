@@ -6,19 +6,19 @@
 
 ## 1. How can one document represent a whole book?
 
-**Problem.** A reader needs book-wide page numbers, chapter links, and a saved position. If every chapter is a separate document, crossing a chapter boundary also requires replacing the document and reconciling two sets of page numbers.
+**Problem.** A reader needs chapter-local page numbers, chapter links, and a saved position. If every chapter uses a separate WebView, crossing a boundary requires coordination between views.
 
 **Try.** Choose between making each chapter a separate WebView and placing the chapters in one document. What information would the reader need to keep chapter navigation working in the second design?
 
 1. Antimony reads the EPUB's spine, the ordered list of content files. It prepares each readable chapter as HTML.
 2. It wraps each chapter in a section with a chapter index. These indices preserve the relationship between rendered content and the EPUB's reading order.
-3. It combines the sections into a single HTML document. The WebView can therefore lay out and measure the book as a whole.
-4. Image references are retained as paths for later delivery. Where dimensions are known, the document also reserves an image box before the image arrives. This helps keep page boundaries stable.
+3. It combines the sections into one HTML document. Paginated mode lays out the current section and its readable neighbors. Continuous mode lays out all sections.
+4. Image references are retained as paths for later delivery. Known dimensions provide layout hints, but an image can still change its box when it loads.
 5. The selected reader font and layout settings determine how the document should be rendered. A different font or viewport can change the page boundaries without changing the book's text.
 
 **Test.** Consider a chapter that begins with an illustration and has no text until the following page. A page map based only on text would miss the chapter's visual start. Chapter section geometry is also needed.
 
-**Verdict.** A single document provides one book-wide layout. Chapter indices and section boundaries retain the information needed to navigate within it.
+**Verdict.** A single document holds the book. Chapter indices and section boundaries let the reader select a smaller layout window for pagination.
 
 **Carry.** Keep content identity separate from its page number. A chapter and text position can remain meaningful when a change in layout gives them a different page number.
 
@@ -34,7 +34,7 @@
 2. CSS multi-column layout flows the content into columns. Each column is one viewport wide, with no gap between columns.
 3. The browser performs the typesetting: it places lines and images, and continues overflowing content into the next column. Each chapter starts in a new column.
 4. The columns form a horizontal strip. The reader viewport clips that strip so that one page-width is visible at a time.
-5. The runtime measures the viewport width and the strip's total scrollable width. It divides the latter by the former and rounds up, with a one-pixel tolerance for rounding. The result is the book-wide page count.
+5. The runtime measures the viewport width and the window's scrollable strip width. It divides the latter by the former and rounds up, with a one-pixel tolerance. The result counts pages in that window, not the whole book.
 
 **Test.** In a hypothetical layout with a 400-pixel viewport and a 4,000-pixel content strip, the division gives 10 pages. If a font change increases the strip width, the count can change even though the EPUB has not.
 
@@ -75,12 +75,12 @@
 2. The initial document receives the chosen font and layout. The browser must have the relevant font available before its geometry is treated as authoritative.
 3. The WebView measures the layout and sends its page map. React Native's reader store resolves the requested chapter or saved text position against that map.
 4. React Native sends the chosen page to the WebView. The WebView moves the strip and reports the applied page. Startup should complete only after the intended position has been applied.
-5. A normal page turn changes the visible column and progress; it does not inherently require rebuilding the whole map.
+5. A turn within a spine item changes the visible column. A turn across an item boundary also shifts and measures the window.
 6. A genuine geometry change, such as a viewport resize or a change in font size, invalidates the old map. The reader must measure again and resolve the content position against the new map. An image without a correctly reserved size can also alter geometry when it loads.
 
 **Test.** If a browser measures before the selected font loads, then loads a font with different metrics, the first map can disagree with the final layout. Waiting only until the font is selected is insufficient. Conversely, turning from one already measured column to the next changes the visible page but does not itself change the column geometry.
 
-**Verdict.** The browser must have the font available for layout before the initial map is authoritative. Position application is a separate step after measurement. Later remeasurement is warranted by geometry changes, not merely by a change in the current page.
+**Verdict.** The browser must have the font available for layout before measurement. Position application is a separate step. A geometry change or a shifted chapter window requires a new map.
 
 **Carry.** Treat startup as a sequence: prepare content and layout inputs, establish browser geometry, measure, resolve the target, then apply it. Keep navigation changes distinct from layout invalidation.
 

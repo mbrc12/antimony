@@ -72,7 +72,8 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "test:webkit": "bun scripts/test-reader-webkit.ts"
+    "test:webkit": "bun scripts/test-reader-webkit.ts",
+    "test:webkit:window": "bun scripts/test-reader-window-webkit.ts"
   },
   "private": true
 }

@@ -20,8 +20,9 @@
 - Floating controls show back, progress, and a disabled AI placeholder at the top. Contents and settings sit at the bottom. A center tap fades the controls without resizing the viewport. The controls use an opaque themed fill.
 - Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
-  - Page turn: Fast fade blends the outgoing page into the incoming page where View Transitions are available. Instant skips the animation. Reduce Motion skips page-turn animation.
-- The reader loads the whole book into one browser document. Chapter and anchor navigation use chapter-scoped coordinates from the accepted layout snapshot.
+  - Page turn: Slide moves the page strip. Fast fade blends the outgoing page into the incoming page where View Transitions are available. Instant skips the animation. Reduce Motion skips page-turn animation.
+- The reader loads the whole book into one browser document. Paginated mode lays out the current readable spine item and its neighbors. Continuous mode lays out the whole document.
+- The toolbar shows the page number within the current spine item and a separate percentage for the book. Chapter and anchor navigation use chapter-scoped coordinates.
 - In continuous mode, the browser scrolls through chapter boundaries.
 - The toolbar's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
 - Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.

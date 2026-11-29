@@ -13,9 +13,9 @@ import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
 export type ReaderHtmlMessage =
   | { type: 'documentStarting' }
+  | { type: 'documentFailed'; documentId: string }
   | { type: 'imagesApplied'; documentId: string; batchId: string; paths: string[] }
   | { type: 'imagesFailed'; documentId: string; batchId: string; paths: string[]; error: string }
-  | { type: 'visibleImages'; documentId: string; layoutRevision: number; navigationRevision: number; paths: string[] }
   | (ReaderMessage & { documentId: string; navigationRevision: number; layoutRevision: number });
 
 let nextDocumentId = 0;
@@ -35,6 +35,8 @@ interface ReaderHtmlProps {
   appliedReadingMode: ReaderPreferences['readingMode'];
   appliedHyphenate: boolean;
   observationRequestId: number | null;
+  finishMotionRequestId?: number | null;
+  windowChapter: number;
   onMessage(message: ReaderHtmlMessage): void;
 }
 
@@ -52,6 +54,8 @@ export function ReaderHtml({
   appliedReadingMode,
   appliedHyphenate,
   observationRequestId,
+  finishMotionRequestId,
+  windowChapter,
   onMessage,
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
@@ -254,6 +258,15 @@ export function ReaderHtml({
   // Transaction phase is the only source of browser commands. Capture always
   // precedes loading/applying a new font or changing flow/layout variables.
   useEffect(() => {
+    if (!documentReady || finishMotionRequestId == null) return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader && typeof window.__reader.finishMotion === \'function\') window.__reader.finishMotion({requestId:' +
+        JSON.stringify(finishMotionRequestId) +
+        '}); true;',
+    );
+  }, [documentReady, document?.id, finishMotionRequestId]);
+
+  useEffect(() => {
     if (!documentReady || observationRequestId === null) return;
     webRef.current?.injectJavaScript(
       'if (window.__reader) window.__reader.requestObservation({requestId:' +
@@ -308,6 +321,11 @@ export function ReaderHtml({
         const command = {
           layoutRevision: transaction.layoutId,
           navigationRevision: transaction.navigationId,
+          windowChapter: transaction.target.kind === 'location'
+            ? transaction.target.location.chapterIndex
+            : transaction.target.kind === 'page'
+              ? windowChapter
+              : transaction.target.chapterIndex,
           flow: { readingMode, pageDirection, pageTransition },
           vars: textLayoutVars({
             fontSize,
@@ -332,6 +350,7 @@ export function ReaderHtml({
     document?.id,
     identityKey,
     transaction.phase,
+    windowChapter,
     font,
     fontSize,
     lineHeight,
@@ -396,9 +415,19 @@ export function ReaderHtml({
     );
   }
 
+  const recoverDocument = (): void => {
+    if (!document) return;
+    setReadyDocumentId(null);
+    onMessage({ type: 'documentFailed', documentId: document.id });
+    setDocument(null);
+  };
+
   return (
     <TypedWebView
+      key={document?.id ?? 'loading'}
       ref={webRef}
+      onContentProcessDidTerminate={recoverDocument}
+      onRenderProcessGone={recoverDocument}
       source={document?.source ?? { html: '<!doctype html><html></html>' }}
       originWhitelist={['*']}
       javaScriptEnabled

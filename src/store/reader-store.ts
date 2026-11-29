@@ -91,6 +91,7 @@ interface ReaderState {
     identity: Identity,
     measurement: LayoutMeasurement | ContinuousLayoutMeasurement,
   ): void;
+  acceptPageWindow(identity: Identity, measurement: LayoutMeasurement, currentPage: number): boolean;
   acknowledgeApplied(
     identity: Identity,
     observation: ReaderObservation | null,
@@ -286,6 +287,33 @@ function sameObservation(
   );
 }
 
+function measurementSnapshot(measurement: LayoutMeasurement | ContinuousLayoutMeasurement): LayoutSnapshot {
+  if ('scrollLimit' in measurement) return createLayoutSnapshot({
+    pages: [], chapterStarts: [], chapterLengths: measurement.chapterLengths,
+    continuousChapterStarts: measurement.chapterStarts, continuousAnchors: measurement.anchors,
+    continuousScrollTop: measurement.scrollTop, continuousScrollLimit: measurement.scrollLimit,
+  });
+  return createLayoutSnapshot({
+    pages: measurement.measuredPages ?? measurement.chapters.map((chapter, index) => ({
+      owner: { chapterIndex: chapter, offset: measurement.offsets[index] ?? 0 },
+      textRanges: measurement.textPages?.[index] === false ? [] : [{
+        chapterIndex: chapter, startOffset: measurement.offsets[index] ?? 0,
+        endOffset: measurement.chapterLengths[chapter] ?? Number.MAX_SAFE_INTEGER,
+      }],
+    })),
+    pageChapters: measurement.chapters, pageOffsets: measurement.offsets,
+    anchors: measurement.anchors, chapterStarts: measurement.chapterFirstPage,
+    chapterLengths: measurement.chapterLengths,
+  });
+}
+
+function validPageMeasurement(measurement: LayoutMeasurement): boolean {
+  return Number.isSafeInteger(measurement.pages) && measurement.pages > 0
+    && Array.isArray(measurement.chapters) && measurement.chapters.length === measurement.pages
+    && Array.isArray(measurement.offsets) && measurement.offsets.length === measurement.pages
+    && Array.isArray(measurement.chapterFirstPage) && Array.isArray(measurement.chapterLengths);
+}
+
 export function matchesIdentity(state: Identity, identity: Identity): boolean {
   return (
     state.documentId === identity.documentId &&
@@ -319,9 +347,14 @@ const layoutKeys: (keyof ReaderPreferences)[] = [
 export const useReader = create<ReaderState>((set, get) => {
   function navigate(target: SemanticTarget, animate = false, direction: 1 | -1 = 1) {
     const state = get();
+    const targetChapter = target.kind === 'chapter-start' || target.kind === 'anchor'
+      ? target.chapterIndex
+      : target.kind === 'location' ? target.location.chapterIndex : null;
+    const chapterMeasured = targetChapter === null || state.appliedPreferences.readingMode !== 'paginated'
+      || (state.layoutSnapshot !== null && state.layoutSnapshot.chapterStarts[targetChapter] != null);
     const snapshotReady =
       (state.transaction.phase === 'following' || state.transaction.phase === 'applying') &&
-      state.layoutSnapshot !== null;
+      state.layoutSnapshot !== null && chapterMeasured;
     const destination = snapshotReady
       ? transactionDestination(target, state.layoutSnapshot!, state.appliedPreferences.readingMode)
       : null;
@@ -527,38 +560,7 @@ export const useReader = create<ReaderState>((set, get) => {
       if (transaction === state.transaction || transaction.phase !== 'applying') return;
       const continuous = 'scrollLimit' in measurement;
       if (continuous !== (state.appliedPreferences.readingMode === 'continuous')) return;
-      const snapshot = continuous
-        ? createLayoutSnapshot({
-            pages: [],
-            chapterStarts: [],
-            chapterLengths: measurement.chapterLengths,
-            continuousChapterStarts: measurement.chapterStarts,
-            continuousAnchors: measurement.anchors,
-            continuousScrollTop: measurement.scrollTop,
-            continuousScrollLimit: measurement.scrollLimit,
-          })
-        : createLayoutSnapshot({
-            pages:
-              measurement.measuredPages ??
-              measurement.chapters.map((chapter, index) => ({
-                owner: { chapterIndex: chapter, offset: measurement.offsets[index] ?? 0 },
-                textRanges:
-                  measurement.textPages?.[index] === false
-                    ? []
-                    : [
-                        {
-                          chapterIndex: chapter,
-                          startOffset: measurement.offsets[index] ?? 0,
-                          endOffset: measurement.chapterLengths[chapter] ?? Number.MAX_SAFE_INTEGER,
-                        },
-                      ],
-              })),
-            pageChapters: measurement.chapters,
-            pageOffsets: measurement.offsets,
-            anchors: measurement.anchors,
-            chapterStarts: measurement.chapterFirstPage,
-            chapterLengths: measurement.chapterLengths,
-          });
+      const snapshot = measurementSnapshot(measurement);
       const destination = transactionDestination(
         transaction.target,
         snapshot,
@@ -583,6 +585,21 @@ export const useReader = create<ReaderState>((set, get) => {
             }
           : {}),
       });
+    },
+    acceptPageWindow(identity, measurement, currentPage) {
+      const state = get();
+      if (!matchesIdentity(state.transaction, identity) || state.transaction.phase !== 'following'
+        || state.appliedPreferences.readingMode !== 'paginated' || state.localTurn?.pending
+        || !validPageMeasurement(measurement)) return false;
+      const snapshot = measurementSnapshot(measurement);
+      if (!Number.isSafeInteger(currentPage) || currentPage < 1 || currentPage > snapshot.pages.length) return false;
+      set({
+        layoutSnapshot: snapshot,
+        paging: { page: currentPage, pages: snapshot.pages.length },
+        priorPage: currentPage,
+        progress: { mode: 'paginated', page: currentPage, pages: snapshot.pages.length },
+      });
+      return true;
     },
     acceptObservation(identity, observation) {
       const state = get();

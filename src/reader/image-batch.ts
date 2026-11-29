@@ -1,9 +1,9 @@
 /**
  * Image data for one neighbourhood of the book.
  *
- * The document reserves an exact box for every `<img data-src>`; bytes are
- * handed over only when their chapter is near the visible page, so an
- * illustrated book never has its whole artwork in memory.
+ * The document uses available dimension hints for `<img data-src>` elements.
+ * Bytes are delivered near the visible page; image load or error, not the
+ * batch acknowledgment, determines when their layout has settled.
  */
 import { fromByteArray } from 'base64-js';
 import type { BookMeta } from '@/epub/types';
@@ -155,9 +155,27 @@ export class ImageBatchDelivery {
   }
 }
 
-/** Chapters whose images should be ready for `chapter`: it and its neighbours. */
-export function imageWindow(chapter: number, radius = 1): number[] {
+/** Readable chapters whose images should be ready, ordered by priority. */
+export function imageWindow(
+  chapter: number,
+  radius = 1,
+  readableSpineIndices?: readonly number[],
+): number[] {
+  if (!readableSpineIndices) {
+    const chapters = [chapter];
+    for (let offset = 1; offset <= radius; offset++) chapters.push(chapter + offset, chapter - offset);
+    return chapters;
+  }
+
+  const currentPosition = readableSpineIndices.indexOf(chapter);
+  if (currentPosition < 0) return [chapter];
+
   const chapters = [chapter];
-  for (let offset = 1; offset <= radius; offset++) chapters.push(chapter + offset, chapter - offset);
+  for (let offset = 1; offset <= radius; offset++) {
+    const next = readableSpineIndices[currentPosition + offset];
+    const previous = readableSpineIndices[currentPosition - offset];
+    if (next !== undefined) chapters.push(next);
+    if (previous !== undefined) chapters.push(previous);
+  }
   return chapters;
 }

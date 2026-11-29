@@ -205,6 +205,55 @@ test('remeasurement preserves an exact image occurrence rather than guessing fro
   assert.equal(state().paging.page, 4);
 });
 
+test('page-window rebase atomically replaces snapshot and page reports without changing location or identity', () => {
+  resetReader();
+  settle();
+  const beforeIdentity = identity();
+  const beforeLocation = state().location;
+  const window: LayoutMeasurement = {
+    ...map, pages: 2, chapters: [2, 2], offsets: [1200, 1800],
+    chapterFirstPage: Object.assign([], { 2: 1 }),
+    measuredPages: [
+      { textRanges: [{ chapterIndex: 2, startOffset: 1200, endOffset: 1800 }] },
+      { textRanges: [{ chapterIndex: 2, startOffset: 1800, endOffset: 2400 }] },
+    ],
+  };
+  assert.equal(state().acceptPageWindow(beforeIdentity, window, 2), true);
+  assert.deepEqual(identity(), beforeIdentity);
+  assert.equal(state().paging.page, 2);
+  assert.equal(state().paging.pages, 2);
+  assert.equal(state().priorPage, 2);
+  assert.deepEqual(state().progress, { mode: 'paginated', page: 2, pages: 2 });
+  assert.deepEqual(state().location, beforeLocation);
+  assert.equal(state().layoutSnapshot?.pages.length, 2);
+});
+
+test('page-window rebase rejects stale identities, pending turns and invalid pages', () => {
+  resetReader(); settle();
+  const current = identity();
+  assert.equal(state().acceptPageWindow({ ...current, layoutId: -1 }, map, 1), false);
+  state().acceptPageTurn({ phase: 'start', page: 2, turnId: 5 }, current);
+  assert.equal(state().acceptPageWindow(current, map, 1), false);
+  state().acceptPageTurn({ phase: 'settled', page: 2, turnId: 5, observation: observation() }, current);
+  assert.equal(state().acceptPageWindow(current, map, 0), false);
+  assert.equal(state().acceptPageWindow(current, { ...map, pages: Number.NaN }, 1), false);
+});
+
+test('paginated semantic targets outside the measured window wait for a target-window measurement', () => {
+  const window: LayoutMeasurement = {
+    ...map, pages: 3, chapters: [0, 0, 0], offsets: [0, 900, 1800],
+    chapterFirstPage: Object.assign([], { 0: 1 }),
+    measuredPages: map.measuredPages!.slice(0, 3),
+  };
+  for (const navigate of [() => state().gotoChapter(2), () => state().gotoAnchor('target-id', 2),
+    () => state().gotoOffset(2, 120)]) {
+    resetReader(); settle();
+    assert.equal(state().acceptPageWindow(identity(), window, 1), true);
+    navigate();
+    assert.equal(state().transaction.phase, 'measuring');
+  }
+});
+
 test('chapter entry preserves opening image pages while normal offset jumps prefer text', () => {
   resetReader();
   const imageThenText: LayoutMeasurement = {
