@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -18,6 +18,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
+import { Input } from '@/components/ui/input';
+import { Separator } from '@/components/ui/separator';
+import { errorDetail, useErrorDialog } from '@/components/error-dialog';
 import type { BookCover as CoverData } from '@/reader/cover';
 import { pageThemes, uiThemes } from '@/theme/colors';
 import config from '@/theme/config.json';
@@ -33,6 +36,12 @@ export type LibraryHomeBook = {
 
 export type AppMode = 'light' | 'dark' | 'system';
 
+export type AIProfileTemplate = 'openai' | 'opencode' | 'anthropic' | 'manual';
+export type AIProfileSummary = { id: string; name: string; provider: string; baseUrl: string; model?: string; models?: string[]; template?: AIProfileTemplate; protocol?: AIProfileProtocol };
+export type AIModelOption = { id: string; name?: string };
+export type AIProfileProtocol = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages';
+export type AIProfileInput = { name?: string; template: AIProfileTemplate; apiKey?: string; baseUrl?: string; model?: string; protocol?: AIProfileProtocol };
+
 export type LibraryHomeProps = {
   books: LibraryHomeBook[];
   onAddBook: () => void;
@@ -44,6 +53,14 @@ export type LibraryHomeProps = {
   disableAI?: boolean;
   onDisableAIChange?: (disabled: boolean) => void;
   loading?: boolean;
+  aiProfiles?: AIProfileSummary[];
+  activeAIProfileId?: string;
+  onAddAIProfile?: (profile: AIProfileInput) => Promise<void>;
+  onEditAIProfile?: (profileId: string, patch: AIProfileInput) => Promise<void>;
+  onRemoveAIProfile?: (profileId: string) => Promise<void>;
+  onSelectAIProfile?: (profileId: string) => Promise<void>;
+  onFetchAIModels?: (profileId: string) => Promise<AIModelOption[]>;
+  onSelectAIModel?: (profileId: string, modelId: string) => Promise<void>;
 };
 
 type HomeTab = 'library' | 'statistics' | 'settings';
@@ -63,6 +80,8 @@ export function LibraryHome({
   disableAI = false,
   onDisableAIChange,
   loading = false,
+  aiProfiles = [], activeAIProfileId,
+  onAddAIProfile, onEditAIProfile, onRemoveAIProfile, onSelectAIProfile, onFetchAIModels, onSelectAIModel,
 }: LibraryHomeProps) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -73,6 +92,38 @@ export function LibraryHome({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmClearReadingData, setConfirmClearReadingData] = useState(false);
   const [clearingReadingData, setClearingReadingData] = useState(false);
+  const [profileDialog, setProfileDialog] = useState(false);
+  const [profileStep, setProfileStep] = useState<'template' | 'details'>('template');
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [profileProtocol, setProfileProtocol] = useState<AIProfileProtocol>('openai-responses');
+  const [profileToDelete, setProfileToDelete] = useState<AIProfileSummary | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [profileModelsVersion, setProfileModelsVersion] = useState(0);
+  const modelsRequestId = useRef(0);
+  const [profileTemplate, setProfileTemplate] = useState<AIProfileTemplate>('openai');
+  const [profileName, setProfileName] = useState('');
+  const [profileUrl, setProfileUrl] = useState('');
+  const [profileKey, setProfileKey] = useState('');
+  const [profileModel, setProfileModel] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const showError = useErrorDialog();
+  useEffect(() => {
+    if (tab !== 'settings') return;
+    if (!activeAIProfileId) return;
+    let current = true;
+    const requestId = ++modelsRequestId.current;
+    setModelsLoading(true);
+    void Promise.resolve(onFetchAIModels?.(activeAIProfileId)).catch((error) => {
+      if (current && requestId === modelsRequestId.current) showError({ title: 'Could not fetch models', message: errorDetail(error) });
+    }).finally(() => { if (current && requestId === modelsRequestId.current) setModelsLoading(false); });
+    return () => {
+      current = false;
+      if (requestId === modelsRequestId.current) {
+        modelsRequestId.current += 1;
+        setModelsLoading(false);
+      }
+    };
+  }, [tab, activeAIProfileId, onFetchAIModels, profileModelsVersion, showError]);
   const { theme: appTheme } = useUniwind();
   const coverWidth = Math.max(
     1,
@@ -88,6 +139,21 @@ export function LibraryHome({
   const palette = settingsTheme;
   const placeholderColor = palette.switchOff;
 
+  const clearProfileForm = () => {
+    setEditingProfileId(null); setProfileName(''); setProfileUrl(''); setProfileKey(''); setProfileModel('');
+    setProfileProtocol('openai-responses'); setProfileTemplate('openai');
+  };
+  const openEditProfile = (profile: AIProfileSummary) => {
+    clearProfileForm();
+    setEditingProfileId(profile.id);
+    setProfileName(profile.name);
+    setProfileUrl(profile.baseUrl);
+    setProfileModel(profile.model ?? '');
+    setProfileTemplate(profile.template ?? 'manual');
+    setProfileProtocol(profile.protocol ?? 'openai-responses');
+    setProfileStep('details');
+    setProfileDialog(true);
+  };
   const toggleBook = (id: string) => setSelectedBooks((previous) => {
     const next = new Set(previous);
     if (next.has(id)) next.delete(id);
@@ -127,12 +193,12 @@ export function LibraryHome({
           {tab === 'library' && (
             <View style={styles.headerActions}>
               <View style={[styles.addButton, { backgroundColor: palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
-                <IconButton icon={Plus} label="Add book" onPress={onAddBook} color={palette.ink} disabled={deleteMode || deleting}
+                <IconButton icon={Trash2} label={deleteMode ? `Delete ${selectedBooks.size} selected books` : 'Select books to delete'}
+                  onPress={toggleDeleteMode} color={deleteMode ? uiThemes[appTheme === 'dark' ? 'dark' : 'light'].destructive : palette.ink} disabled={deleting}
                   pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
               </View>
               <View style={[styles.addButton, { backgroundColor: palette.toolbarFill, borderColor: palette.toolbarBorder }]}>
-                <IconButton icon={Trash2} label={deleteMode ? `Delete ${selectedBooks.size} selected books` : 'Select books to delete'}
-                  onPress={toggleDeleteMode} color={deleteMode ? uiThemes[appTheme === 'dark' ? 'dark' : 'light'].destructive : palette.ink} disabled={deleting}
+                <IconButton icon={Plus} label="Add book" onPress={onAddBook} color={palette.ink} disabled={deleteMode || deleting}
                   pressedColor={palette.pressed} feedbackRadius={22} strokeWidth={config.readerControls.toolbarIconStrokeWidth} />
               </View>
             </View>
@@ -229,7 +295,7 @@ export function LibraryHome({
                   <Icon as={ChevronDown} color={settingsTheme.ink} size={18} />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="bottom" sideOffset={4} align="end"
-                  style={{ minWidth: config.readerControls.fontMenuMinWidth, backgroundColor: settingsTheme.background, borderColor: settingsTheme.border }}>
+                  style={{ backgroundColor: settingsTheme.background, borderColor: settingsTheme.border }}>
                   {(['light', 'dark', 'system'] as const).map((mode) => (
                     <DropdownMenuItem key={mode} unstyled textValue={mode} accessibilityState={{ selected: appMode === mode }}
                       onPress={() => onAppModeChange?.(mode)} style={styles.dropdownRow}>
@@ -240,6 +306,54 @@ export function LibraryHome({
                 </DropdownMenuContent>
               </DropdownMenu>
           </View>
+          <Separator style={{ backgroundColor: settingsTheme.border }} />
+          <View style={styles.aiHeadingRow}>
+            <Text accessibilityRole="header" style={{ color: settingsTheme.ink, fontWeight: '600' }}>Model configuration</Text>
+            <IconButton icon={Plus} label="Add AI profile" color={settingsTheme.ink} pressedColor={settingsTheme.pressed}
+              onPress={() => { clearProfileForm(); setProfileStep('template'); setProfileDialog(true); }} />
+          </View>
+          {aiProfiles.length === 0 ? <Text className="text-muted-foreground text-sm">No model configurations yet.</Text> : aiProfiles.map((profile) => (
+            <View key={profile.id} style={[styles.profileCard, { borderColor: settingsTheme.border }] }>
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ color: settingsTheme.ink, fontWeight: '500' }}>{profile.name}</Text>
+                <Text className="text-muted-foreground text-xs">{profile.provider} · {profile.baseUrl}</Text>
+              </View>
+              <IconButton icon={Settings} label={`Edit ${profile.name}`} color={settingsTheme.ink} pressedColor={settingsTheme.pressed}
+                onPress={() => openEditProfile(profile)} />
+              <IconButton icon={Trash2} label={`Remove ${profile.name}`} color={settingsTheme.ink} pressedColor={settingsTheme.pressed}
+                onPress={() => setProfileToDelete(profile)} />
+            </View>
+          ))}
+          {aiProfiles.length > 0 && <View style={styles.settingRow}>
+            <Text style={{ color: settingsTheme.ink }}>Active profile</Text>
+            <DropdownMenu>
+              <DropdownMenuTrigger accessibilityLabel="Choose AI profile" style={styles.dropdownRow}>
+                <Text style={{ color: settingsTheme.ink }}>{aiProfiles.find((p) => p.id === activeAIProfileId)?.name ?? 'Choose'}</Text>
+                <Icon as={ChevronDown} color={settingsTheme.ink} size={18} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="bottom" sideOffset={4} align="end" style={{ backgroundColor: settingsTheme.background, borderColor: settingsTheme.border }}>
+                {aiProfiles.map((profile) => <DropdownMenuItem key={profile.id} unstyled textValue={profile.name}
+                  onPress={() => { void Promise.resolve(onSelectAIProfile?.(profile.id)).catch((error) => showError({ title: 'Could not select profile', message: errorDetail(error) })); }} style={styles.dropdownRow}>
+                  <Text style={{ color: settingsTheme.ink }}>{profile.name}</Text>{profile.id === activeAIProfileId && <Icon as={Check} color={settingsTheme.ink} size={18} />}
+                </DropdownMenuItem>)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </View>}
+          {activeAIProfileId && <View style={styles.settingRow}>
+            <Text style={{ color: settingsTheme.ink }}>Model</Text>
+            <DropdownMenu>
+              <DropdownMenuTrigger accessibilityLabel="Choose AI model" style={styles.dropdownRow}>
+                <Text numberOfLines={1} style={{ color: settingsTheme.ink, maxWidth: 180 }}>{modelsLoading ? 'Loading…' : (aiProfiles.find((profile) => profile.id === activeAIProfileId)?.model || 'Choose model')}</Text>
+                <Icon as={ChevronDown} color={settingsTheme.ink} size={18} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="bottom" sideOffset={4} align="end" style={{ backgroundColor: settingsTheme.background, borderColor: settingsTheme.border }}>
+                <DropdownMenuItem unstyled textValue="Refresh models" onPress={() => { const requestId = ++modelsRequestId.current; setModelsLoading(true); void Promise.resolve(onFetchAIModels?.(activeAIProfileId)).catch((error) => { if (requestId === modelsRequestId.current) showError({ title: 'Could not fetch models', message: errorDetail(error) }); }).finally(() => { if (requestId === modelsRequestId.current) setModelsLoading(false); }); }}  style={styles.dropdownRow}><Text style={{ color: settingsTheme.ink }}>{modelsLoading ? 'Loading…' : 'Refresh models'}</Text></DropdownMenuItem>
+                {(aiProfiles.find((profile) => profile.id === activeAIProfileId)?.models ?? []).map((model) => <DropdownMenuItem key={model} unstyled textValue={model} onPress={() => { void Promise.resolve(onSelectAIModel?.(activeAIProfileId, model)).catch((error) => showError({ title: 'Could not select model', message: errorDetail(error) })); }} style={styles.dropdownRow}>
+                  <Text style={{ color: settingsTheme.ink }}>{model}</Text>
+                </DropdownMenuItem>)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </View>}
           <View style={styles.settingRow}>
               <Text style={{ color: settingsTheme.ink }}>Disable AI</Text>
               <Switch accessibilityLabel="Disable AI" checked={disableAI} onCheckedChange={(value) => onDisableAIChange?.(value)}
@@ -251,6 +365,63 @@ export function LibraryHome({
           </Button>
         </ScrollView>
       ) : null}
+
+      <Dialog open={profileDialog} onOpenChange={(open) => { if (!profileBusy) { setProfileDialog(open); if (!open) clearProfileForm(); } }}>
+        <DialogContent>
+          <DialogTitle>{profileStep === 'template' ? 'Add AI profile' : editingProfileId ? 'Edit AI profile' : profileTemplate === 'manual' ? 'Manual configuration' : `Configure ${profileTemplateLabel(profileTemplate)}`}</DialogTitle>
+          {profileStep === 'template' ? <DropdownMenu>
+            <DropdownMenuTrigger accessibilityLabel="Choose provider" style={styles.dropdownRow}>
+              <Text style={{ color: settingsTheme.ink }}>{profileTemplateLabel(profileTemplate)}</Text>
+              <Icon as={ChevronDown} color={settingsTheme.ink} size={18} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="bottom" sideOffset={4} align="start" style={{ backgroundColor: settingsTheme.background, borderColor: settingsTheme.border }}>
+              {(['openai', 'opencode', 'anthropic', 'manual'] as const).map((template) => <DropdownMenuItem key={template} unstyled textValue={profileTemplateLabel(template)} accessibilityState={{ selected: profileTemplate === template }} onPress={() => setProfileTemplate(template)} style={styles.dropdownRow}><Text style={{ color: settingsTheme.ink }}>{profileTemplateLabel(template)}</Text>{profileTemplate === template && <Icon as={Check} color={settingsTheme.ink} size={18} />}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu> : <View style={{ gap: 10 }}>
+            {profileTemplate === 'manual' ? <>
+              <Input accessibilityLabel="Profile name" placeholder="Profile name (optional)" value={profileName} onChangeText={setProfileName} />
+              <Input accessibilityLabel="Base URL" placeholder="Base URL" autoCapitalize="none" keyboardType="url" value={profileUrl} onChangeText={setProfileUrl} />
+              <View style={{ gap: 4 }}><Text style={{ color: settingsTheme.ink }}>API protocol</Text>
+                <DropdownMenu><DropdownMenuTrigger accessibilityLabel="Choose API protocol" style={styles.dropdownRow}><Text style={{ color: settingsTheme.ink }}>{protocolLabel(profileProtocol)}</Text><Icon as={ChevronDown} color={settingsTheme.ink} size={18} /></DropdownMenuTrigger>
+                  <DropdownMenuContent side="bottom" sideOffset={4} align="start" style={{ backgroundColor: settingsTheme.background, borderColor: settingsTheme.border }}>
+                    {(['openai-responses', 'openai-chat-completions', 'anthropic-messages'] as const).map((protocol) => <DropdownMenuItem key={protocol} unstyled textValue={protocolLabel(protocol)} onPress={() => setProfileProtocol(protocol)} style={styles.dropdownRow}><Text style={{ color: settingsTheme.ink }}>{protocolLabel(protocol)}</Text></DropdownMenuItem>)}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </View>
+              <Input accessibilityLabel="API key" placeholder={editingProfileId ? 'API key (leave blank to keep current)' : 'API key'} secureTextEntry autoCapitalize="none" value={profileKey} onChangeText={setProfileKey} />
+              <Input accessibilityLabel="Model ID" placeholder="Model ID (optional)" autoCapitalize="none" value={profileModel} onChangeText={setProfileModel} />
+            </> : <Input accessibilityLabel="API key" placeholder={editingProfileId ? 'API key (leave blank to keep current)' : 'API key'} secureTextEntry autoCapitalize="none" value={profileKey} onChangeText={setProfileKey} />}
+          </View>}
+          <DialogFooter>
+            <Button variant="outline" disabled={profileBusy} onPress={() => { if (profileStep === 'details' && !editingProfileId) setProfileStep('template'); else { setProfileDialog(false); clearProfileForm(); } }}><Text>{profileStep === 'details' && !editingProfileId ? 'Back' : 'Cancel'}</Text></Button>
+            {profileStep === 'template' ? <Button onPress={() => setProfileStep('details')}><Text>Next</Text></Button> : <Button disabled={profileBusy || (profileTemplate === 'manual' ? !profileUrl.trim() || (!editingProfileId && !profileKey.trim()) : !editingProfileId && !profileKey.trim())} onPress={() => {
+              const templateName = profileTemplate === 'openai' ? 'OpenAI' : profileTemplate === 'opencode' ? 'OpenCode' : profileTemplate === 'anthropic' ? 'Anthropic' : undefined;
+              const input: AIProfileInput = { name: profileTemplate === 'manual' ? profileName.trim() || undefined : templateName, template: profileTemplate, apiKey: profileKey || undefined, baseUrl: profileTemplate === 'manual' ? profileUrl.trim() : undefined, model: profileTemplate === 'manual' ? profileModel.trim() || undefined : undefined, protocol: profileTemplate === 'manual' ? profileProtocol : undefined };
+              setProfileBusy(true);
+              const save = editingProfileId ? onEditAIProfile?.(editingProfileId, input) : onAddAIProfile?.(input);
+              void Promise.resolve(save).then(() => {
+                if (editingProfileId && editingProfileId === activeAIProfileId) {
+                  modelsRequestId.current += 1;
+                  setProfileModelsVersion((version) => version + 1);
+                }
+                setProfileDialog(false);
+                clearProfileForm();
+              }).catch((error) => showError({ title: `Could not ${editingProfileId ? 'update' : 'add'} profile`, message: errorDetail(error) })).finally(() => setProfileBusy(false));
+            }}><Text>{profileBusy ? 'Saving…' : editingProfileId ? 'Save changes' : 'Save profile'}</Text></Button>}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={profileToDelete !== null} onOpenChange={(open) => { if (!open) setProfileToDelete(null); }}>
+        <DialogContent>
+          <DialogTitle>Remove AI profile?</DialogTitle>
+          <DialogDescription>Remove {profileToDelete?.name ?? 'this profile'} from Antimony?</DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" onPress={() => setProfileToDelete(null)}><Text>Cancel</Text></Button>
+            <Button variant="destructive" onPress={() => { const profile = profileToDelete; setProfileToDelete(null); if (profile) void Promise.resolve(onRemoveAIProfile?.(profile.id)).catch((error) => showError({ title: 'Could not remove profile', message: errorDetail(error) })); }}><Text>Remove</Text></Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmClearReadingData} onOpenChange={(open) => { if (!clearingReadingData) setConfirmClearReadingData(open); }}>
         <DialogContent>
@@ -293,6 +464,23 @@ export function LibraryHome({
       </View>
     </View>
   );
+}
+
+function profileTemplateLabel(template: AIProfileTemplate): string {
+  switch (template) {
+    case 'openai': return 'OpenAI';
+    case 'opencode': return 'OpenCode';
+    case 'anthropic': return 'Anthropic';
+    case 'manual': return 'Manual';
+  }
+}
+
+function protocolLabel(protocol: AIProfileProtocol): string {
+  switch (protocol) {
+    case 'openai-responses': return 'OpenAI Responses';
+    case 'openai-chat-completions': return 'OpenAI Chat Completions';
+    case 'anthropic-messages': return 'Anthropic Messages';
+  }
 }
 
 function TabButton({
@@ -353,6 +541,8 @@ const styles = StyleSheet.create({
   fallbackTitle: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', padding: 8 },
   libraryContent: { paddingHorizontal: horizontalPadding, paddingTop: 12 },
   settingsContent: { paddingHorizontal: horizontalPadding, paddingTop: 12, gap: 16 },
+  aiHeadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  profileCard: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 10 },
   settingRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
   dropdownRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 8, borderRadius: 8 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: gridGap, rowGap: 24 },

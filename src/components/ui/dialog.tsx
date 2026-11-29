@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils';
 import * as DialogPrimitive from '@rn-primitives/dialog';
 import { X } from 'lucide-react-native';
 import * as React from 'react';
-import { Platform, Text, View, type GestureResponderEvent, type ViewProps } from 'react-native';
+import { Platform, StyleSheet, Text, useWindowDimensions, View, type GestureResponderEvent, type ViewProps } from 'react-native';
 import { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
 import { FullWindowOverlay as RNFullWindowOverlay } from 'react-native-screens';
 
@@ -66,10 +66,12 @@ function DialogContent({
   className,
   portalHost,
   children,
+  style,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   portalHost?: string;
 }) {
+  const { width } = useWindowDimensions();
   return (
     <DialogPortal hostName={portalHost}>
       <DialogOverlay>
@@ -81,7 +83,8 @@ function DialogContent({
             }),
             className
           )}
-          {...props}>
+          {...props}
+          style={{ ...StyleSheet.flatten(style), width: Math.min(Math.max(0, width - 16), 512) }}>
           <>{children}</>
           <DialogPrimitive.Close
             className={cn(

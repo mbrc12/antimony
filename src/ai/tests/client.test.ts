@@ -110,3 +110,56 @@ test('history items are replayed verbatim', async () => {
   assert.equal(input[1].content[0].type, 'output_text');
   assert.equal(input[2].content[0].text, 'next');
 });
+
+test('provider errors do not expose the selected API key', async () => {
+  const secret = 'private-test-api-key';
+  await assert.rejects(runConversation({
+    config: { baseUrl: 'https://x/v1', apiKey: secret, model: 'm', sessionId: 's' },
+    instructions: 'system', history: [], userContent: 'hi',
+    toolkit: { readRanges: () => [], listImages: () => [], getImage: () => null },
+    transport: async () => { throw new Error(`Provider echoed ${secret}`); },
+    onDelta: () => {}, onStatus: () => {},
+  }), (error: Error) => !error.message.includes(secret));
+});
+
+test('the OpenCode session header is only sent for OpenCode profiles', async () => {
+  for (const opencodeSession of [false, true]) {
+    let seen: Record<string, string> = {};
+    await runConversation({
+      config: { baseUrl: 'https://x/v1', apiKey: 'secret', model: 'm', sessionId: 'book', opencodeSession },
+      instructions: 'system', history: [], userContent: 'hi',
+      toolkit: { readRanges: () => [], listImages: () => [], getImage: () => null },
+      transport: async (_url, headers) => { seen = headers; }, onDelta: () => {}, onStatus: () => {},
+    });
+    assert.equal(seen['x-opencode-session'], opencodeSession ? 'book' : undefined);
+  }
+});
+
+test('Responses reasoning items are replayed before tool outputs', async () => {
+  const requests: string[] = [];
+  const reasoning = { type: 'reasoning', id: 'rs_1', summary: [] };
+  const call = { type: 'function_call', call_id: 'c1', name: 'list_images', arguments: '{"chapter":0}' };
+  const first = sse('response.output_item.done', JSON.stringify({ item: reasoning }))
+    + sse('response.output_item.done', JSON.stringify({ item: call }))
+    + sse('response.completed', '{}');
+  await runConversation({
+    config: { baseUrl: 'https://x/v1', apiKey: 'k', model: 'm', sessionId: 's' },
+    instructions: 'system', history: [], userContent: 'hi',
+    toolkit: { readRanges: () => [], listImages: () => [], getImage: () => null },
+    transport: transportWith([first, sse('response.completed', '{}')], requests), onDelta: () => {}, onStatus: () => {},
+  });
+  const input = JSON.parse(requests[1]).input;
+  const index = input.findIndex((item: { type: string }) => item.type === 'reasoning');
+  assert.deepEqual(input[index], reasoning);
+  assert.equal(input[index + 1].type, 'function_call');
+  assert.equal(input[index + 2].type, 'function_call_output');
+});
+
+test('Responses incomplete events fail rather than returning partial output', async () => {
+  await assert.rejects(runConversation({
+    config: { baseUrl: 'https://x/v1', apiKey: 'k', model: 'm', sessionId: 's' },
+    instructions: 'system', history: [], userContent: 'hi',
+    toolkit: { readRanges: () => [], listImages: () => [], getImage: () => null },
+    transport: transportWith([sse('response.incomplete', '{}')]), onDelta: () => {}, onStatus: () => {},
+  }), /incomplete/);
+});

@@ -1,9 +1,16 @@
 import { useCallback } from 'react';
 import { router, Stack, useFocusEffect } from 'expo-router';
-import { LibraryHome, type LibraryHomeBook } from '@/components/library-home';
+import { LibraryHome, type AIProfileInput, type AIProfileProtocol, type LibraryHomeBook } from '@/components/library-home';
+import type { AiProtocol } from '@/ai/profiles';
 import { errorDetail, useErrorDialog } from '@/components/error-dialog';
 import { useLibrary } from '@/store/library-store';
 import { useAppSettings } from '@/store/settings-store';
+import { useAi } from '@/store/ai-store';
+
+const toProviderProtocol = (protocol: AIProfileProtocol): AiProtocol => protocol === 'openai-responses'
+  ? 'responses' : protocol === 'openai-chat-completions' ? 'chat-completions' : 'anthropic-messages';
+const toUiProtocol = (protocol: AiProtocol): AIProfileProtocol => protocol === 'responses'
+  ? 'openai-responses' : protocol === 'chat-completions' ? 'openai-chat-completions' : 'anthropic-messages';
 
 export default function Home() {
   const { mode, disableAi, setMode, setDisableAi } = useAppSettings();
@@ -15,6 +22,21 @@ export default function Home() {
   const remove = useLibrary((state) => state.remove);
   const clearReadingData = useLibrary((state) => state.clearReadingData);
   const open = useLibrary((state) => state.open);
+  const aiProfiles = useAi((state) => state.aiProfiles);
+
+  const addAiProfile = useCallback(async (input: AIProfileInput) => {
+    await useAi.getState().saveAiProfile({ ...input, protocol: input.protocol ? toProviderProtocol(input.protocol) : undefined });
+  }, []);
+
+  const editAiProfile = useCallback(async (id: string, input: AIProfileInput) => {
+    await useAi.getState().saveAiProfile({ ...input, protocol: input.protocol ? toProviderProtocol(input.protocol) : undefined }, id);
+  }, []);
+
+  const fetchAiModels = useCallback(async (id: string) =>
+    (await useAi.getState().fetchAiModels(id)).map((model) => ({ id: model })), []);
+  const selectAiProfile = useCallback(async (id: string) => { useAi.getState().selectAiProfile(id); }, []);
+  const removeAiProfile = useCallback(async (id: string) => { await useAi.getState().removeAiProfile(id); }, []);
+  const selectAiModel = useCallback(async (id: string, model: string) => { useAi.getState().selectAiModel(id, model); }, []);
 
   const reload = useCallback(async () => {
     const error = await refresh();
@@ -61,6 +83,14 @@ export default function Home() {
       onOpenBook={(book) => { void openBook(book); }}
       onDeleteBooks={deleteBooks}
       onClearReadingData={clearData}
+      aiProfiles={aiProfiles.profiles.map((profile) => ({ ...profile, provider: profile.template, protocol: toUiProtocol(profile.protocol) }))}
+      activeAIProfileId={aiProfiles.selectedId ?? undefined}
+      onAddAIProfile={addAiProfile}
+      onEditAIProfile={editAiProfile}
+      onRemoveAIProfile={removeAiProfile}
+      onSelectAIProfile={selectAiProfile}
+      onFetchAIModels={fetchAiModels}
+      onSelectAIModel={selectAiModel}
       loading={loading}
     />
   </>;

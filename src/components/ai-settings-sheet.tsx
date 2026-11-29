@@ -101,7 +101,7 @@ export const AiSettingsSheet = forwardRef<ComponentRef<typeof BottomSheetModal>,
                 side="top"
                 sideOffset={4}
                 align="end"
-                style={{ minWidth: 200, backgroundColor: theme.background, borderColor: theme.border }}
+                style={{ backgroundColor: theme.background, borderColor: theme.border }}
               >
                 {readerFonts.map((font) => {
                   const selected = font.id === value.font;

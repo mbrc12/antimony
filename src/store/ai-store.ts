@@ -1,6 +1,6 @@
 /** AI session and conversation state. SQLite remains the persistence layer. */
 import { create } from 'zustand';
-import { AI_PROVIDER } from '@/ai/config';
+import { createProfile, deleteProfileKey, fetchModels, loadProfileKey, loadProfiles, saveProfileKey, saveProfiles, type AiProfile, type AiProfileInput, type AiProfilesData } from '@/ai/profiles';
 import { runConversation, type BookToolkit, type ConversationItem, type RangeRequest, type StreamTransport } from '@/ai/client';
 import { buildChapterDigest, digestImageDataUrl, type ChapterDigest } from '@/ai/digest';
 import { defaultAiAppearance, type AiAppearance } from '@/ai/appearance';
@@ -29,6 +29,16 @@ interface AiState {
   inspect: { title: string; json: string } | null;
   copied: number | null;
   requestRevision: number;
+  aiProfiles: AiProfilesData;
+  saveAiProfile: (input: AiProfileInput, id?: string) => Promise<void>;
+  addAiProfile: (template: import('@/ai/profiles').AiTemplate, name: string) => AiProfile;
+  updateAiProfile: (profile: AiProfile) => void;
+  removeAiProfile: (id: string) => Promise<void>;
+  selectAiProfile: (id: string | null) => void;
+  selectAiModel: (id: string, model: string) => void;
+  setAiProfileKey: (id: string, key: string) => Promise<void>;
+  getAiProfileKey: (id: string) => Promise<string | null>;
+  fetchAiModels: (id: string) => Promise<string[]>;
   setBook: (book: AiBook) => void;
   setPendingContext: (context: PendingContext) => void;
   setPendingJump: (jump: PendingJump) => void;
@@ -68,6 +78,84 @@ export const useAi = create<AiState>((set, get) => ({
   inspect: null,
   copied: null,
   requestRevision: 0,
+  aiProfiles: loadProfiles(),
+  async saveAiProfile(input, id) {
+    const existing = id ? get().aiProfiles.profiles.find((profile) => profile.id === id) : undefined;
+    if (id && !existing) throw new Error('AI profile not found.');
+    const profile = existing ?? createProfile(input.template, input.name ?? input.template);
+    const connectionChanged = input.apiKey !== undefined
+      || (input.baseUrl !== undefined && input.baseUrl !== profile.baseUrl)
+      || (input.protocol !== undefined && input.protocol !== profile.protocol);
+    const next: AiProfile = { ...profile, name: input.name ?? profile.name,
+      ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.protocol !== undefined ? { protocol: input.protocol } : {}),
+      ...(connectionChanged ? { models: [] } : {}),
+    };
+    const previousKey = existing && input.apiKey !== undefined ? await loadProfileKey(profile.id) : null;
+    if (input.apiKey !== undefined) await saveProfileKey(profile.id, input.apiKey);
+    const current = get().aiProfiles;
+    const aiProfiles = existing
+      ? { ...current, profiles: current.profiles.map((item) => item.id === id ? next : item) }
+      : { profiles: [...current.profiles, next], selectedId: next.id };
+    try {
+      saveProfiles(aiProfiles);
+      set({ aiProfiles });
+    } catch (error) {
+      if (input.apiKey !== undefined) {
+        if (previousKey === null) await deleteProfileKey(profile.id);
+        else await saveProfileKey(profile.id, previousKey);
+      }
+      throw error;
+    }
+  },
+  addAiProfile(template, name) {
+    const profile = createProfile(template, name);
+    const aiProfiles = { ...get().aiProfiles, profiles: [...get().aiProfiles.profiles, profile] };
+    saveProfiles(aiProfiles); set({ aiProfiles }); return profile;
+  },
+  updateAiProfile(profile) {
+    const aiProfiles = { ...get().aiProfiles, profiles: get().aiProfiles.profiles.map((item) => item.id === profile.id ? profile : item) };
+    saveProfiles(aiProfiles); set({ aiProfiles });
+  },
+  async removeAiProfile(id) {
+    const previous = get().aiProfiles;
+    const key = await loadProfileKey(id);
+    const aiProfiles = { profiles: previous.profiles.filter((profile) => profile.id !== id), selectedId: previous.selectedId === id ? null : previous.selectedId };
+    saveProfiles(aiProfiles);
+    set({ aiProfiles });
+    try {
+      await deleteProfileKey(id);
+    } catch (error) {
+      saveProfiles(previous);
+      set({ aiProfiles: previous });
+      if (key) await saveProfileKey(id, key);
+      throw error;
+    }
+  },
+  selectAiProfile(id) {
+    const aiProfiles = { ...get().aiProfiles, selectedId: id };
+    saveProfiles(aiProfiles); set({ aiProfiles });
+  },
+  selectAiModel(id, model) {
+    const profile = get().aiProfiles.profiles.find((item) => item.id === id);
+    if (!profile) throw new Error('AI profile not found.');
+    get().updateAiProfile({ ...profile, model });
+  },
+  setAiProfileKey: saveProfileKey,
+  getAiProfileKey: loadProfileKey,
+  async fetchAiModels(id) {
+    const profile = get().aiProfiles.profiles.find((item) => item.id === id);
+    if (!profile) throw new Error('AI profile not found');
+    const key = await loadProfileKey(id) ?? '';
+    const models = await fetchModels(profile, key);
+    const current = get().aiProfiles.profiles.find((item) => item.id === id);
+    // A model-list request must not overwrite edits made while it was in flight.
+    if (!current || current.baseUrl !== profile.baseUrl || current.protocol !== profile.protocol
+      || (await loadProfileKey(id) ?? '') !== key) return [];
+    get().updateAiProfile({ ...current, models });
+    return models;
+  },
 
   setBook(book) {
     if (get().book?.meta === book.meta) {
@@ -212,7 +300,16 @@ export const useAi = create<AiState>((set, get) => ({
     const { input, book, bookId, streaming, messages } = get();
     const question = input.trim();
     if (!question || !book || !bookId || useSettings.getState().disableAi || streaming !== null) return null;
+    const revision = get().requestRevision + 1;
+    const active = () => get().requestRevision === revision && get().book?.meta === book.meta;
+    set({ streaming: '', status: { kind: 'thinking' }, requestRevision: revision });
     try {
+      const selected = get().aiProfiles.profiles.find((profile) => profile.id === get().aiProfiles.selectedId);
+      if (!selected) throw new Error('Select an AI profile before sending a message.');
+      if (!selected.model.trim()) throw new Error('Choose a model for the selected AI profile.');
+      const apiKey = await loadProfileKey(selected.id);
+      if (!active()) return null;
+      if (!apiKey?.trim()) throw new Error('This AI profile has no API key.');
       get().buildOutline();
       const context = get().buildContext();
       const userContent = buildUserContent(context, question);
@@ -221,10 +318,8 @@ export const useAi = create<AiState>((set, get) => ({
         type: 'message', role: message.role,
         content: [{ type: message.role === 'user' ? 'input_text' : 'output_text', text: message.content }],
       }));
-      const revision = get().requestRevision + 1;
-      set({ messages: [...messages, user], input: '', context: null, streaming: '', status: { kind: 'thinking' }, requestRevision: revision });
+      set({ messages: [...messages, user], input: '', context: null });
       appendMessage(bookId, user);
-      const active = () => get().requestRevision === revision && get().book?.meta === book.meta;
       const toolkit: BookToolkit = {
         readRanges: (ranges: RangeRequest[]) => ranges.map((range) => {
           if (!active()) return { chapter: range.chapter, start: 0, end: 0, text: '', charCount: 0, error: 'session_changed' };
@@ -251,7 +346,8 @@ export const useAi = create<AiState>((set, get) => ({
       };
       const limit = get().boundary();
       const result = await runConversation({
-        config: { ...AI_PROVIDER, sessionId: bookId },
+        config: { baseUrl: selected.baseUrl, model: selected.model, apiKey, sessionId: bookId,
+          protocol: selected.protocol, opencodeSession: selected.template === 'opencode' },
         instructions: buildSystemPrompt(bookIdentity(book.meta), get().outline, limit),
         history, userContent, toolkit,
         spoilerLimit: limit ? { chapterLimit: limit.chapterLimit, charOffset: limit.charOffset } : undefined,
@@ -267,7 +363,7 @@ export const useAi = create<AiState>((set, get) => ({
       if (active()) set({ streaming: null, status: null });
       return null;
     } catch (error) {
-      if (get().book?.meta === book.meta) set({ streaming: null, status: null });
+      if (active()) set({ streaming: null, status: null });
       return error;
     }
   },

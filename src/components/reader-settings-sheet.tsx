@@ -222,7 +222,6 @@ function SettingsDropdown<T extends string>({
           sideOffset={4}
           align="end"
           style={{
-            minWidth: controls.fontMenuMinWidth,
             backgroundColor: theme.background,
             borderColor: theme.border,
           }}
@@ -301,7 +300,6 @@ function FontDropdown({ value, theme, onChange, fontsReady, fontError }: Setting
           align="end"
           insets={insets}
           style={{
-            minWidth: controls.fontMenuMinWidth,
             backgroundColor: theme.background,
             borderColor: theme.border,
           }}

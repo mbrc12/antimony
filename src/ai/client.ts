@@ -5,13 +5,16 @@
  * where `fetch` cannot stream incrementally.
  */
 import { MAX_TOOL_ROUNDS, READ_RANGE_CAP } from './config';
+import { dispatchBookTool, providerToolSchemas, statusForBookTool, type ToolCall } from './tools';
 
 export interface ProviderConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
-  /** stable per conversation; the Go gateway requires it */
+  /** Stable per conversation; the OpenCode gateway requires it. */
   sessionId: string;
+  opencodeSession?: boolean;
+  protocol?: 'responses' | 'chat-completions' | 'anthropic-messages';
 }
 
 export type ConversationItem =
@@ -141,8 +144,12 @@ export const streamViaXhr: StreamTransport = (url, headers, body, onEvent) =>
     const pump = () => {
       if (typeof xhr.responseText !== 'string') return;
       if (xhr.responseText.length > cursor) {
-        parser(xhr.responseText.slice(cursor));
-        cursor = xhr.responseText.length;
+        try {
+          parser(xhr.responseText.slice(cursor));
+          cursor = xhr.responseText.length;
+        } catch (error) {
+          if (!settled) { settled = true; xhr.abort(); reject(error); }
+        }
       }
     };
     xhr.onreadystatechange = () => {
@@ -164,95 +171,6 @@ export const streamViaXhr: StreamTransport = (url, headers, body, onEvent) =>
     xhr.send(body);
   });
 
-// ─────────────────────────────────────── tool definitions
-
-const TOOL_DEFINITIONS = [
-  {
-    type: 'function',
-    name: 'read_ranges',
-    description: 'Read the book\u2019s text. Each range returns plain text from one chapter, capped at 12000 characters and clamped to the chapter bounds; the response echoes the effective range.',
-    parameters: {
-      type: 'object',
-      properties: {
-        ranges: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              chapter: { type: 'number' },
-              start: { type: 'number' },
-              end: { type: 'number' },
-            },
-            required: ['chapter', 'start', 'end'],
-          },
-        },
-      },
-      required: ['ranges'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'list_images',
-    description: 'List a chapter\u2019s images in document order with their positions and captions.',
-    parameters: {
-      type: 'object',
-      properties: { chapter: { type: 'number' } },
-      required: ['chapter'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'get_image',
-    description: 'Attach one chapter image to the conversation by its 0-based index.',
-    parameters: {
-      type: 'object',
-      properties: { chapter: { type: 'number' }, index: { type: 'number' } },
-      required: ['chapter', 'index'],
-    },
-  },
-] as const;
-
-interface ToolCall { call_id: string; name: string; arguments: string }
-
-function runTool(call: ToolCall, toolkit: BookToolkit): { output: string; image?: { dataUrl: string; note: string } } {
-  let args: Record<string, unknown> = {};
-  try {
-    args = call.arguments ? JSON.parse(call.arguments) : {};
-  } catch {
-    return { output: JSON.stringify({ error: 'arguments are not valid JSON' }) };
-  }
-  if (call.name === 'read_ranges') {
-    const ranges = Array.isArray(args.ranges) ? (args.ranges as RangeRequest[]) : [];
-    return { output: JSON.stringify(toolkit.readRanges(ranges)) };
-  }
-  if (call.name === 'list_images') {
-    return { output: JSON.stringify(toolkit.listImages(Number(args.chapter))) };
-  }
-  if (call.name === 'get_image') {
-    const image = toolkit.getImage(Number(args.chapter), Number(args.index));
-    if (!image) return { output: JSON.stringify({ error: 'no such image' }) };
-    return {
-      output: JSON.stringify({ chapter: Number(args.chapter), index: Number(args.index), attached: true }),
-      image,
-    };
-  }
-  return { output: JSON.stringify({ error: `unknown tool ${call.name}` }) };
-}
-
-function statusForCall(call: ToolCall): { status: StatusKind; detail?: string } {
-  let args: Record<string, unknown> = {};
-  try { args = call.arguments ? JSON.parse(call.arguments) : {}; } catch { /* reported by runTool */ }
-  if (call.name === 'read_ranges') {
-    const chapters = Array.isArray(args.ranges)
-      ? (args.ranges as RangeRequest[]).map((range) => range.chapter).filter((chapter) => Number.isFinite(chapter))
-      : [];
-    return { status: 'reading', detail: chapters.length ? `chapter ${Math.min(...chapters)}` : undefined };
-  }
-  if (call.name === 'list_images') return { status: 'images' };
-  if (call.name === 'get_image') return { status: 'image' };
-  return { status: 'thinking' };
-}
-
 /** Clamp and cap one range against the toolkit's digest text. */
 export function executeRange(request: RangeRequest, textOf: (chapter: number) => { text: string } | undefined) {
   const digest = textOf(request.chapter);
@@ -271,23 +189,39 @@ export async function runConversation(options: RunOptions): Promise<{ text: stri
     ...history,
     { type: 'message', role: 'user', content: [{ type: 'input_text', text: userContent }] },
   ];
-  if (!config.apiKey.trim()) {
-    throw new Error('No API key. Set EXPO_PUBLIC_AI_API_KEY in .env, then restart the dev server.');
-  }
-  const url = `${config.baseUrl}/responses`;
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${config.apiKey}`,
-    'x-opencode-session': config.sessionId,
+  if (!config.apiKey.trim()) throw new Error('No API key is configured for the selected AI profile.');
+  if (!config.model.trim()) throw new Error('Choose a model for the selected AI profile.');
+  const safeTransport: StreamTransport = async (url, headers, body, onEvent) => {
+    try { await options.transport(url, headers, body, onEvent); }
+    catch (error) {
+      const raw = error instanceof Error ? error.message : String(error);
+      const safe = raw.split(config.apiKey).join('[redacted]').split(`Bearer ${config.apiKey}`).join('Bearer [redacted]');
+      throw new Error(safe);
+    }
   };
+  const protocol = config.protocol ?? 'responses';
+  const base = config.baseUrl.replace(/\/+$/, '');
+  const url = protocol === 'responses' ? `${base}/responses`
+    : protocol === 'chat-completions' ? `${base}/chat/completions` : `${base}/messages`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (protocol === 'anthropic-messages') {
+    headers['x-api-key'] = config.apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+  } else headers.Authorization = `Bearer ${config.apiKey}`;
+  if (config.opencodeSession) headers['x-opencode-session'] = config.sessionId;
   let text = '';
+  if (protocol !== 'responses') {
+    const { runCompatibleConversation } = await import('./compatible-client');
+    return runCompatibleConversation({ ...options, config, protocol, url, headers, toolkit, items, transport: safeTransport });
+  }
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     onStatus('thinking');
-    const body = JSON.stringify({ model: config.model, instructions, input: items, tools: TOOL_DEFINITIONS, stream: true });
+    const body = JSON.stringify({ model: config.model, instructions, input: items, tools: providerToolSchemas('responses'), stream: true });
     const calls: ToolCall[] = [];
+    const outputItems: Record<string, unknown>[] = [];
 
-    await transport(url, headers, body, (event, data) => {
+    await safeTransport(url, headers, body, (event, data) => {
       if (event === 'response.output_text.delta') {
         try {
           const delta = JSON.parse(data).delta;
@@ -299,10 +233,15 @@ export async function runConversation(options: RunOptions): Promise<{ text: stri
       } else if (event === 'response.output_item.done') {
         try {
           const item = JSON.parse(data).item;
-          if (item?.type === 'function_call' && item.call_id) {
-            calls.push({ call_id: item.call_id, name: item.name, arguments: item.arguments ?? '' });
+          if (item && typeof item === 'object' && typeof item.type === 'string') {
+            outputItems.push(item);
+            if (item.type === 'function_call' && item.call_id) {
+              calls.push({ call_id: item.call_id, name: item.name, arguments: item.arguments ?? '' });
+            }
           }
         } catch { /* ignore malformed frames */ }
+      } else if (event === 'response.incomplete') {
+        throw new Error('The AI response was incomplete.');
       } else if (event === 'response.failed' || event === 'error') {
         let message = event;
         try {
@@ -313,25 +252,25 @@ export async function runConversation(options: RunOptions): Promise<{ text: stri
       }
     });
 
-    if (calls.length === 0 || round === MAX_TOOL_ROUNDS) return { text };
-
+    if (calls.length === 0) return { text };
+    if (round === MAX_TOOL_ROUNDS) throw new Error('The AI exceeded the tool-call limit.');
+    // Responses reasoning models require their output items in the next input.
+    items.push(...outputItems as unknown as ConversationItem[]);
+    const attachedImages: { dataUrl: string; note: string }[] = [];
     for (const call of calls) {
-      const { status, detail } = statusForCall(call);
+      const { status, detail } = statusForBookTool(call);
       onStatus(status, detail);
-      const result = runTool(call, toolkit);
-      items.push({ type: 'function_call', call_id: call.call_id, name: call.name, arguments: call.arguments });
+      const result = dispatchBookTool(call, toolkit);
       items.push({ type: 'function_call_output', call_id: call.call_id, output: result.output });
-      if (result.image) {
-        items.push({
-          type: 'message',
-          role: 'user',
-          content: [
-            { type: 'input_text', text: result.image.note },
-            { type: 'input_image', image_url: result.image.dataUrl },
-          ],
-        });
-      }
+      if (result.image) attachedImages.push(result.image);
     }
+    if (attachedImages.length) items.push({
+      type: 'message', role: 'user',
+      content: attachedImages.flatMap((image) => [
+        { type: 'input_text' as const, text: image.note },
+        { type: 'input_image' as const, image_url: image.dataUrl },
+      ]),
+    });
   }
   return { text };
 }

@@ -2,6 +2,7 @@ import { Icon } from '@/components/ui/icon';
 import { NativeOnlyAnimatedView } from '@/components/ui/native-only-animated-view';
 import { TextClassContext } from '@/components/ui/text';
 import { cn } from '@/lib/utils';
+import config from '@/theme/config.json';
 import * as DropdownMenuPrimitive from '@rn-primitives/dropdown-menu';
 import { Check, ChevronDown, ChevronRight, ChevronUp } from 'lucide-react-native';
 import * as React from 'react';
@@ -92,6 +93,7 @@ function DropdownMenuContent({
   overlayClassName,
   overlayStyle,
   portalHost,
+  style,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> & {
     overlayStyle?: StyleProp<ViewStyle>;
@@ -128,6 +130,7 @@ function DropdownMenuContent({
                   className
                 )}
                 {...props}
+                style={{ ...style, width: config.readerControls.dropdownMenuWidth }}
               />
             </TextClassContext.Provider>
           </NativeOnlyAnimatedView>

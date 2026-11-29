@@ -7,17 +7,20 @@ import type { ChatMessage } from '@/ai/persistence';
 
 const chats = new Map<string, ChatMessage[]>();
 const settings = new Map<string, string>();
+const secrets = new Map<string, string>();
 let disableAi = false;
+let failSettingsWrite = false;
+let secureReadGate: Promise<void> | undefined;
+mock.module('expo-secure-store', () => ({ setItemAsync: async (key: string, value: string) => { secrets.set(key, value); }, getItemAsync: async (key: string) => { await secureReadGate; return secrets.get(key) ?? null; }, deleteItemAsync: async (key: string) => { secrets.delete(key); } }));
 mock.module('@/store/settings-store', () => ({ useSettings: { getState: () => ({ disableAi }) } }));
 mock.module('@/ai/persistence', () => ({
   loadChat: (id: string) => [...(chats.get(id) ?? [])],
   appendMessage: (id: string, message: ChatMessage) => chats.set(id, [...(chats.get(id) ?? []), message]),
   clearChat: (id: string) => chats.delete(id),
   getAiSetting: (key: string) => settings.get(key) ?? null,
-  setAiSetting: (key: string, value: string) => settings.set(key, value),
+  setAiSetting: (key: string, value: string) => { if (failSettingsWrite) throw new Error('write failed'); settings.set(key, value); },
 }));
 const { useAi } = await import('../ai-store');
-const { AI_PROVIDER } = await import('@/ai/config');
 
 function book(title: string): AiBook {
   const item: SpineItem = {
@@ -63,14 +66,97 @@ test('appearance and chat changes flow through store actions and persistence', (
   assert.deepEqual(useAi.getState().messages, []);
 });
 
+test('profile creation, editing, and model selection stay in the store', async () => {
+  await useAi.getState().saveAiProfile({ template: 'openai', name: 'OpenAI test', apiKey: 'private-test-key' });
+  const id = useAi.getState().aiProfiles.selectedId!;
+  assert.equal(await useAi.getState().getAiProfileKey(id), 'private-test-key');
+  assert.ok(!JSON.stringify(useAi.getState().aiProfiles).includes('private-test-key'));
+  await useAi.getState().saveAiProfile({ template: 'openai', name: 'Renamed' }, id);
+  assert.equal(await useAi.getState().getAiProfileKey(id), 'private-test-key', 'omitting a key keeps it');
+  useAi.getState().selectAiModel(id, 'example-model');
+  assert.equal(useAi.getState().aiProfiles.profiles.find((profile) => profile.id === id)?.model, 'example-model');
+  await useAi.getState().removeAiProfile(id);
+});
+
+test('failed profile edit restores its prior API key', async () => {
+  await useAi.getState().saveAiProfile({ template: 'manual', name: 'Endpoint', baseUrl: 'https://old.example/v1', apiKey: 'old-key' });
+  const id = useAi.getState().aiProfiles.selectedId!;
+  failSettingsWrite = true;
+  try {
+    await assert.rejects(useAi.getState().saveAiProfile({ template: 'manual', baseUrl: 'https://new.example/v1', apiKey: 'new-key' }, id), /write failed/);
+    assert.equal(await useAi.getState().getAiProfileKey(id), 'old-key');
+    assert.equal(useAi.getState().aiProfiles.profiles.find((profile) => profile.id === id)?.baseUrl, 'https://old.example/v1');
+  } finally {
+    failSettingsWrite = false;
+    await useAi.getState().removeAiProfile(id);
+  }
+});
+
+test('model discovery preserves a model selected while the request is in flight', async () => {
+  await useAi.getState().saveAiProfile({ template: 'openai', name: 'Discovery', apiKey: 'discovery-key' });
+  const id = useAi.getState().aiProfiles.selectedId!;
+  const originalFetch = globalThis.fetch;
+  let reply!: (response: Response) => void;
+  let requested!: () => void;
+  const started = new Promise<void>((resolve) => { requested = resolve; });
+  globalThis.fetch = (() => { requested(); return new Promise<Response>((resolve) => { reply = resolve; }); }) as typeof fetch;
+  try {
+    const pending = useAi.getState().fetchAiModels(id);
+    await started;
+    useAi.getState().selectAiModel(id, 'chosen-model');
+    reply(new Response(JSON.stringify({ data: [{ id: 'available-model' }] }), { status: 200 }));
+    assert.deepEqual(await pending, ['available-model']);
+    const profile = useAi.getState().aiProfiles.profiles.find((item) => item.id === id);
+    assert.equal(profile?.model, 'chosen-model');
+    assert.deepEqual(profile?.models, ['available-model']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await useAi.getState().removeAiProfile(id);
+  }
+});
+
+test('missing profile leaves the draft and chat unchanged', async () => {
+  useAi.getState().setBook(book('Unconfigured'));
+  useAi.getState().open('literata');
+  useAi.getState().selectAiProfile(null);
+  useAi.getState().setInput('Keep this draft');
+  const error = await useAi.getState().send(async () => {});
+  assert.match(String(error), /Select an AI profile/);
+  assert.equal(useAi.getState().input, 'Keep this draft');
+  assert.deepEqual(useAi.getState().messages, []);
+});
+
+test('pending key lookup reserves the send and cannot cross into another book', async () => {
+  useAi.getState().setBook(book('Before key'));
+  useAi.getState().open('literata');
+  await useAi.getState().saveAiProfile({ template: 'openai', apiKey: 'key', model: 'model' });
+  useAi.getState().setInput('Question');
+  let release!: () => void;
+  secureReadGate = new Promise<void>((resolve) => { release = resolve; });
+  let requests = 0;
+  const transport = async () => { requests++; };
+  const first = useAi.getState().send(transport);
+  const second = useAi.getState().send(transport);
+  assert.equal(useAi.getState().streaming, '');
+  useAi.getState().setBook(book('After key'));
+  release();
+  await Promise.all([first, second]);
+  secureReadGate = undefined;
+  assert.equal(requests, 0);
+  assert.equal(useAi.getState().bookId, 'After key — Author');
+  assert.deepEqual(useAi.getState().messages, []);
+  assert.equal(useAi.getState().streaming, null);
+});
+
 test('send streams and persists a conversation through the store', async () => {
   chats.clear(); settings.clear();
   useAi.getState().setBook(book('Conversation'));
   useAi.getState().open('literata');
   useAi.getState().setInput('Question?');
-  const provider = AI_PROVIDER as { apiKey: string };
-  const oldKey = provider.apiKey;
-  provider.apiKey = 'test-key';
+  const profile = useAi.getState().addAiProfile('opencode', 'Test');
+  useAi.getState().updateAiProfile({ ...profile, model: 'model' });
+  useAi.getState().selectAiProfile(profile.id);
+  await useAi.getState().setAiProfileKey(profile.id, 'test-key');
   try {
     const error = await useAi.getState().send(async (_url, _headers, _body, onEvent) => {
       assert.equal(useAi.getState().streaming, '');
@@ -82,7 +168,7 @@ test('send streams and persists a conversation through the store', async () => {
     assert.deepEqual(useAi.getState().messages.map((message) => message.role), ['user', 'assistant']);
     assert.equal(chats.get(useAi.getState().bookId!)?.[1].content, 'Answer.');
   } finally {
-    provider.apiKey = oldKey;
+    useAi.getState().selectAiProfile(null);
   }
 });
 
@@ -91,15 +177,19 @@ test('a response from a previous book cannot change the current session', async 
   useAi.getState().setBook(book('Old'));
   useAi.getState().open('literata');
   useAi.getState().setInput('Question?');
-  const provider = AI_PROVIDER as { apiKey: string };
-  const oldKey = provider.apiKey;
-  provider.apiKey = 'test-key';
+  const profile = useAi.getState().addAiProfile('opencode', 'Test');
+  useAi.getState().updateAiProfile({ ...profile, model: 'model' });
+  useAi.getState().selectAiProfile(profile.id);
+  await useAi.getState().setAiProfileKey(profile.id, 'test-key');
   let release: (() => void) | undefined;
+  let signalEntered!: () => void;
+  const entered = new Promise<void>((resolve) => { signalEntered = resolve; });
   try {
     const pending = useAi.getState().send(async (_url, _headers, _body, onEvent) => {
-      await new Promise<void>((resolve) => { release = resolve; });
+      await new Promise<void>((resolve) => { release = resolve; signalEntered(); });
       onEvent('response.output_text.delta', JSON.stringify({ delta: 'Old answer' }));
     });
+    await entered;
     assert.ok(release);
     useAi.getState().setBook(book('New'));
     release();
@@ -108,7 +198,7 @@ test('a response from a previous book cannot change the current session', async 
     assert.deepEqual(useAi.getState().messages, []);
     assert.equal(useAi.getState().streaming, null);
   } finally {
-    provider.apiKey = oldKey;
+    useAi.getState().selectAiProfile(null);
   }
 });
 

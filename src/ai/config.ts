@@ -1,20 +1,3 @@
-/**
- * Provider configuration, read from the environment.
- *
- * The default provider is the OpenCode Go gateway, which speaks the OpenAI
- * Responses API. Every provider that accepts Responses works by changing
- * these three values.
- *
- * Values live in `.env` (git-ignored). Expo inlines `EXPO_PUBLIC_*` variables
- * into the bundle at build time, so restart the dev server after editing it.
- */
-export const AI_PROVIDER = {
-  /** Responses endpoint: POST {baseUrl}/responses */
-  baseUrl: process.env.EXPO_PUBLIC_AI_BASE_URL ?? 'https://opencode.ai/inference/go/openai/v1',
-  model: process.env.EXPO_PUBLIC_AI_MODEL ?? 'deepseek-v4.1-flash',
-  apiKey: process.env.EXPO_PUBLIC_AI_API_KEY ?? '',
-} as const;
-
 /** Characters returned per `read_ranges` entry. */
 export const READ_RANGE_CAP = 12_000;
 

@@ -1,13 +1,10 @@
 # AI assistant — design
 
-Scope: talk to the AI about the open book, from the whole-book level or from a
-selected passage. One conversation per book, clearable. Nothing here is
-implemented yet; every visual value is a placeholder for the user to direct.
+Scope: talk to the AI about the open book or a selected passage. Each book has one clearable conversation.
 
 ## Pieces
 
-- **Provider client** — OpenAI *Responses*-compatible API, called directly from
-  the app (BYOK). No server of ours.
+- **Provider client** — The app calls the user's selected provider directly. The app does not use an Antimony server.
 - **Book digest** — the book as plain text with stable character offsets, so
   any scroll position or selection can be named as `chapter + char range`.
 - **Location reporting** — the WebView runtime reports where the reader is and
@@ -19,16 +16,11 @@ implemented yet; every visual value is a placeholder for the user to direct.
 
 ## Provider client
 
-- Pure TS, no React Native imports, so it stays testable under Bun:
-  `src/ai/client.ts`.
-- Provider settings (key, base URL, model) are **hardcoded for now**;
-  they move to app settings later.
-- Request shape: `POST {baseUrl}/responses` with `{ model, input, stream: true }`;
-  system message first, then the conversation.
-- Response: SSE stream; we consume `response.output_text.delta` events and
-  keep the final assembled message. Errors surface as a failed message bubble
-  with the status and body text.
-- Usage meter (optional, later): `GET …/go/v1/usage` to show remaining quota.
+- The provider clients use TypeScript without React Native imports. Bun tests the request and tool-call logic.
+- Profiles select the Responses, Chat Completions, or Anthropic Messages protocol.
+- The selected protocol determines the request format, endpoint, and streaming events.
+- Each client streams text and executes the same book tools. Provider errors reach the shared error dialog.
+- Model discovery requests `{baseUrl}/models`. Anthropic model discovery follows its paginated response.
 
 ## Book digest
 
@@ -81,10 +73,9 @@ The WebView runtime learns two things:
 - **Chat list** — user and assistant bubbles; placeholders until directed.
 - **Composer** — multiline input, send button, stop control while streaming.
 - **Clear chat** — destroys the conversation for this book only.
-- **Provider config from the environment** — `EXPO_PUBLIC_AI_BASE_URL`,
-  `EXPO_PUBLIC_AI_MODEL` and `EXPO_PUBLIC_AI_API_KEY` in `.env` (git-ignored,
-  see `.env.example`). The key never enters git; restart the dev server after
-  editing it. Moving to app settings is still open.
+- **AI profiles** — App settings hold multiple provider profiles and the active profile. Each profile has a protocol, base URL, and selected model.
+- **API keys** — `expo-secure-store` holds each profile's key. SQLite holds non-secret profile metadata. The app does not read provider credentials from `EXPO_PUBLIC_*` variables.
+- **Model selection** — Settings requests models from the active profile's endpoint. The user chooses the model for that profile.
 
 ## Tools the model can call
 
@@ -111,8 +102,8 @@ each batch locally, until the model stops calling tools.
 - SQLite (`expo-sqlite`) table `ai_messages`:
   `id, book_id, role ('user'|'assistant'), content, context_json NULL,
   created_at`.
-- Provider config read from `.env` for now; moves to app
-  settings later. Includes the `x-opencode-session` value (the chat id).
+- The selected profile supplies the provider, endpoint, model, and API key.
+- The OpenCode Responses gateway receives the `x-opencode-session` value (the chat id).
 
 ### System prompt (one message, built per book)
 
@@ -217,7 +208,9 @@ to it. This replaces the earlier `[chapter N, chars a–b]` citation format.
 
 ## File map (planned)
 
-- `src/ai/client.ts` — Responses client, streaming, provider errors.
+- `src/ai/client.ts` — Provider dispatch, Responses streaming, and provider errors.
+- `src/ai/compatible-client.ts` — Chat Completions and Anthropic Messages adapters.
+- `src/ai/profiles.ts` — Profile metadata, secure keys, and model discovery.
 - `src/ai/digest.ts` — digest builder, window slicing, chapter image index
   (pure TS, parse5).
 - `src/store/ai-store.ts` — Zustand AI session, conversation, and actions.
@@ -231,8 +224,7 @@ to it. This replaces the earlier `[chapter N, chars a–b]` citation format.
 
 1. Digest builder + window slicing + chapter image index (pure TS, tested
    under Bun against the sample book).
-2. Provider client with the tool-call loop and streaming (hardcoded config;
-   exercised with the Go key against the sample book's digest).
+2. Provider clients with the tool-call loop and streaming.
 3. Runtime selection + viewport anchor reporting; unit-test offsets against
    the digest builder.
 4. AI page shell: chat list, composer, streaming, persistence, clear,
@@ -243,11 +235,11 @@ to it. This replaces the earlier `[chapter N, chars a–b]` citation format.
 
 Implemented (v1):
 
-- `src/ai/config.ts` — Go gateway, model and key from `EXPO_PUBLIC_*` env.
+- `src/ai/config.ts` — Shared AI limits and reading-boundary types.
+- `src/ai/profiles.ts` — Provider profiles, model discovery, and secure-key access.
 - `src/ai/digest.ts` + tests — digest builder, image index, windows.
 - `src/ai/prompt.ts` + tests — system prompt, reading context, user turn.
-- `src/ai/client.ts` + tests — Responses SSE client, `read_ranges`/
-  `list_images`/`get_image`, streaming, tool loop; fetch + XHR transports.
+- `src/ai/client.ts` and `src/ai/compatible-client.ts` — Responses, Chat Completions, and Anthropic Messages streaming and tool loops.
 - `src/store/ai-store.ts` — AI session, conversation, and reader hand-off.
 - `src/ai/persistence.ts` — per-book chat and AI settings in SQLite.
 - `src/reader/reading-runtime.ts` — selection and viewport reporting in

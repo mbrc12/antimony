@@ -260,7 +260,7 @@
     "toolbarShadowOffsetY": 0,
     "toolbarShadowElevation": 2,
     "toolbarProgressPadding": 12,
-    "fontMenuMinWidth": 224,
+    "dropdownMenuWidth": 224,
     "fontMenuMaxHeight": 264,
     "iconButton": { "targetSize": 44, "iconSize": 21, "cornerRadius": 12 },
     "switch": { "width": 56, "height": 32, "thumbSize": 24, "inset": 4 }
