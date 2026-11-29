@@ -15,6 +15,7 @@ export type ReaderHtmlMessage =
   | { type: 'documentStarting' }
   | { type: 'imagesApplied'; documentId: string; batchId: string; paths: string[] }
   | { type: 'imagesFailed'; documentId: string; batchId: string; paths: string[]; error: string }
+  | { type: 'visibleImages'; documentId: string; layoutRevision: number; navigationRevision: number; paths: string[] }
   | (ReaderMessage & { documentId: string; navigationRevision: number; layoutRevision: number });
 
 let nextDocumentId = 0;
@@ -25,6 +26,7 @@ interface ReaderHtmlProps {
   documentKey: string | number;
   language: string | undefined;
   imageBatch?: { id: string; entries: { path: string; dataUrl: string }[] };
+  unavailablePaths?: string[];
   transaction: TransactionState;
   destination: Destination | null;
   turnKey: number;
@@ -41,6 +43,7 @@ export function ReaderHtml({
   documentKey,
   language,
   imageBatch,
+  unavailablePaths = [],
   transaction,
   destination,
   turnKey,
@@ -197,6 +200,18 @@ export function ReaderHtml({
     document && document.contentKey === contentKey && readyDocumentId === document.id && initialFont !== null,
   );
 
+  // Forward unavailable paths after each document becomes ready. Keeping the
+  // paths in React state avoids losing them while font/document setup is async.
+  useEffect(() => {
+    if (!documentReady || !document || !unavailablePaths.length) return;
+    webRef.current?.injectJavaScript(`
+      if (window.__reader && typeof window.__reader.markImagesUnavailable === 'function') {
+        window.__reader.markImagesUnavailable(${JSON.stringify(unavailablePaths)});
+      }
+      true;
+    `);
+  }, [documentReady, document?.id, unavailablePaths]);
+
   // Give the batch a chance to decode, without blocking the queue on an image.
   useEffect(() => {
     if (!documentReady || !document || !imageBatch?.entries.length) return;
@@ -216,6 +231,9 @@ export function ReaderHtml({
           Promise.race([window.__reader.setImages(entries), deadline]).then(function() {
             clearTimeout(timer);
             window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesApplied', batchId: ${batchId}, paths: paths, documentId: ${documentId} }));
+          }, function(error) {
+            clearTimeout(timer);
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesFailed', batchId: ${batchId}, paths: paths, error: String(error), documentId: ${documentId} }));
           });
         } catch (error) {
           window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesFailed', batchId: ${batchId}, paths: paths, error: String(error), documentId: ${documentId} }));

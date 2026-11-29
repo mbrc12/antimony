@@ -47,7 +47,7 @@
   - A result must match all three identities before it can change native state.
   - `layoutCapture` echoes its requested capture identity. Repeated preference changes request a fresh capture before applying the latest layout.
 - Native sends `capturePosition({ layoutRevision, navigationRevision })` before it changes applied preferences.
-  - If capture fails, the current page's measured text or image is used. If no page measurement exists, the last accepted logical location is used.
+  - If capture fails while entering or using continuous mode, the last accepted logical location is used. Paginated reflow may use the current page's measured text or image.
   - New explicit navigation supersedes an outstanding capture.
 - Native sends `prepareLayout({ layoutRevision, navigationRevision, flow, vars, font })` only in `measuring`.
   - Browser font completion and measurements must retain the identity of their operation.
@@ -57,7 +57,8 @@
   - Continuous coordinates use `showScroll(top, navigationRevision, navigationRevision, alignment)`.
   - Continuous text and images use `resolveOffset` or `resolveImage`, then apply the matching returned coordinate with `showScroll`.
   - `pageApplied` or `scrollApplied` carries the midpoint and visible end and consumes the target. `scrollApplied.commandRevision` must equal `navigationRevision`.
-  - When no viewport sample is available, the reader uses a target-specific fallback with a conservative spoiler boundary.
+  - Continuous placement also reports the actual scroll fraction after clamping, so the toolbar can show progress before the first user scroll.
+  - Without a viewport sample, continuous placement retains the last observed position and a conservative spoiler boundary. Paginated placement currently uses a target-specific fallback.
 - The browser owns swipe, drag, reversal, and settlement. Native records current and prior pages without issuing a return placement command.
 - `geometryChanged` starts another capture-and-layout transaction. It never creates a second pending target.
-- Saved midpoint location and visible endpoint remain separate. The visible endpoint supplies progress and spoiler limits, not reflow placement.
+- Saved midpoint location and visible endpoint remain separate. The visible text endpoint supplies saved book percentage and spoiler limits, not reflow placement. The continuous toolbar reports the current scroll fraction.

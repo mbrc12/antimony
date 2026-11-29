@@ -1,7 +1,87 @@
 import { runInNewContext } from 'node:vm';
 import { readingRuntime } from '../../../scripts/reader-browser-test';
 
-type Message = { type: string; documentId?: string; pendingDragPage?: number; requestId?: number; observation?: { location: { kind: 'text' | 'image'; chapterIndex: number; charOffset?: number; image?: { kind: string; id?: string; ordinal?: number }; imagePosition?: number }; viewportEnd: { kind: 'text' | 'image'; chapterIndex: number; charOffset?: number; image?: { kind: string; id?: string; ordinal?: number }; imagePosition?: number }; visibleEndChapter: number; visibleEnd: number; fraction: number } | null; phase?: 'start' | 'settled'; turnId?: number; cancelled?: boolean; displacement?: number; crossDisplacement?: number; width?: number; velocity?: number; velocityAgeMs?: number; href?: string; navigationRevision?: number; layoutRevision?: number; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; measuredPages?: { textRanges: { chapterIndex: number; startOffset: number; endOffset: number }[]; imageOccurrences: { chapterIndex: number; identity: { kind: string; id?: string; ordinal?: number }; startFraction: number; endFraction: number }[] }[]; anchors?: { chapterIndex: number; name: string; page: number }[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; visibleEndChapter?: number; location?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; viewportEnd?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; progress?: { mode: string; fraction?: number }; measurement?: { chapterStarts: (number | null)[]; chapterLengths: number[]; anchors: { chapterIndex: number; name: string; top: number }[]; scrollTop: number; scrollLimit: number } };
+type Message = {
+  type: string;
+  commandRevision?: number;
+  documentId?: string;
+  pendingDragPage?: number;
+  requestId?: number;
+  observation?: {
+    location: {
+      kind: 'text' | 'image';
+      chapterIndex: number;
+      charOffset?: number;
+      image?: { kind: string; id?: string; ordinal?: number };
+      imagePosition?: number;
+    };
+    viewportEnd: {
+      kind: 'text' | 'image';
+      chapterIndex: number;
+      charOffset?: number;
+      image?: { kind: string; id?: string; ordinal?: number };
+      imagePosition?: number;
+    };
+    visibleEndChapter: number;
+    visibleEnd: number;
+    fraction: number;
+  } | null;
+  phase?: 'start' | 'settled';
+  turnId?: number;
+  cancelled?: boolean;
+  displacement?: number;
+  crossDisplacement?: number;
+  width?: number;
+  velocity?: number;
+  velocityAgeMs?: number;
+  href?: string;
+  navigationRevision?: number;
+  layoutRevision?: number;
+  pages?: number;
+  page?: number;
+  top?: number;
+  chapters?: number[];
+  offsets?: number[];
+  measuredPages?: {
+    textRanges: { chapterIndex: number; startOffset: number; endOffset: number }[];
+    imageOccurrences: {
+      chapterIndex: number;
+      identity: { kind: string; id?: string; ordinal?: number };
+      startFraction: number;
+      endFraction: number;
+    }[];
+  }[];
+  anchors?: { chapterIndex: number; name: string; page: number }[];
+  chapterFirstPage?: number[];
+  textPages?: boolean[];
+  chapter?: number;
+  charOffset?: number;
+  visibleEnd?: number;
+  visibleEndChapter?: number;
+  location?: {
+    kind: string;
+    chapterIndex: number;
+    charOffset?: number;
+    imagePosition?: number;
+    image?: { kind: string; id?: string; ordinal?: number };
+  };
+  viewportEnd?: {
+    kind: string;
+    chapterIndex: number;
+    charOffset?: number;
+    imagePosition?: number;
+    image?: { kind: string; id?: string; ordinal?: number };
+  };
+  progress?: { mode: string; fraction?: number };
+  paths?: string[];
+  measurement?: {
+    chapterStarts: (number | null)[];
+    chapterLengths: number[];
+    anchors: { chapterIndex: number; name: string; top: number }[];
+    scrollTop: number;
+    scrollLimit: number;
+  };
+};
 
 /** A minimal DOM for testing the document's stateless measurement and commands. */
 export function documentRuntime(
@@ -21,6 +101,8 @@ export function documentRuntime(
   let paddingTop = 0;
   let textRectTop = 850;
   let textRectHeight = 20;
+  type TextBox = { left: number; right: number; top: number; bottom: number; width: number; height: number };
+  let textGeometry: ((node: unknown, start: number, end: number) => TextBox[]) | undefined;
   let position = 0;
   let caretNode: unknown = null;
   let caretOffset = 0;
@@ -28,16 +110,31 @@ export function documentRuntime(
   let endCaretOffset = 0;
   const caretPoints: { x: number; y: number }[] = [];
   const viewport = {
-    get scrollWidth() { return scrollWidth; },
-    get clientHeight() { return visibleHeight; },
-    getBoundingClientRect: () => ({ width, left: 0, right: width, top: viewportTop, bottom: viewportTop + visibleHeight }),
-    get scrollLeft() { return position; },
-    set scrollLeft(value: number) { position = Math.max(0, Math.min(value, scrollWidth - width)); },
+    get scrollWidth() {
+      return scrollWidth;
+    },
+    get clientHeight() {
+      return visibleHeight;
+    },
+    getBoundingClientRect: () => ({
+      width,
+      left: 0,
+      right: width,
+      top: viewportTop,
+      bottom: viewportTop + visibleHeight,
+    }),
+    get scrollLeft() {
+      return position;
+    },
+    set scrollLeft(value: number) {
+      position = Math.max(0, Math.min(value, scrollWidth - width));
+    },
   };
   const scroller = { scrollTop: 0, scrollHeight: 1900, clientHeight: 700 };
   const vars = new Map<string, string>();
   const messages: Message[] = [];
   let rangeQueries = 0;
+  const measuredTextNodes: unknown[] = [];
   let now = 0;
   let reducedMotion = false;
   let nextFrame = 0;
@@ -49,11 +146,52 @@ export function documentRuntime(
     style: { setProperty: (key: string, value: string) => vars.set(key, value) },
   };
   const window = Object.assign(new EventTarget(), {
-    matchMedia: () => ({ get matches() { return reducedMotion; } }),
+    matchMedia: () => ({
+      get matches() {
+        return reducedMotion;
+      },
+    }),
     innerWidth: 377,
     getSelection: () => null,
     ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
-  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void; showScroll: (top: number, revision?: number, commandRevision?: number, alignment?: 'center') => void; syncNavigation: (revision: number) => void; prepareLayout: (command: { layoutRevision: number; navigationRevision: number; flow: { readingMode: 'continuous' | 'paginated'; pageDirection: 'horizontal' | 'vertical'; pageTransition: 'instant' | 'slide' | 'fade' }; vars: Record<string, string>; font: { faces: string; stack: string } }) => void; capturePosition: (identity: { layoutRevision: number; navigationRevision: number }) => void; requestObservation: (request: { requestId: number }) => void; measure: () => void; resolveOffset: (offset: number, chapter: number, revision?: number, alignment?: 'top' | 'center') => boolean; resolveImage: (location: { kind: 'image'; chapterIndex: number; image: { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number }; imagePosition: number }, revision?: number) => boolean } };
+  }) as unknown as EventTarget & {
+    __reader: {
+      showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void;
+      showScroll: (top: number, revision?: number, commandRevision?: number, alignment?: 'center') => void;
+      syncNavigation: (revision: number) => void;
+      prepareLayout: (command: {
+        layoutRevision: number;
+        navigationRevision: number;
+        flow: {
+          readingMode: 'continuous' | 'paginated';
+          pageDirection: 'horizontal' | 'vertical';
+          pageTransition: 'instant' | 'slide' | 'fade';
+        };
+        vars: Record<string, string>;
+        font: { faces: string; stack: string };
+      }) => void;
+      capturePosition: (identity: { layoutRevision: number; navigationRevision: number }) => void;
+      requestObservation: (request: { requestId: number }) => void;
+      measure: () => void;
+      resolveOffset: (
+        offset: number,
+        chapter: number,
+        revision?: number,
+        alignment?: 'top' | 'center',
+      ) => boolean;
+      markImagesUnavailable: (paths: string[]) => void;
+      setImages: (entries: { path: string; dataUrl: string }[]) => Promise<void[]>;
+      resolveImage: (
+        location: {
+          kind: 'image';
+          chapterIndex: number;
+          image: { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number };
+          imagePosition: number;
+        },
+        revision?: number,
+      ) => boolean;
+    };
+  };
   Object.defineProperty(window, 'innerHeight', { get: () => screenHeight });
   // Text positions are modeled per character so tests can cover a node that
   // spans pages, as browser Range geometry does in the actual reader.
@@ -81,8 +219,8 @@ export function documentRuntime(
     tagName: 'SECTION',
     dataset: { chapter: '0' },
     childNodes: [paragraph] as unknown[],
-    getClientRects: () => root.dataset.readingMode === 'continuous' ? [sectionBounds[0]] : chapterRects,
-    querySelectorAll: (selector: string) => selector === 'img' ? chapterImages[0] : chapterAnchors[0],
+    getClientRects: () => (root.dataset.readingMode === 'continuous' ? [sectionBounds[0]] : chapterRects),
+    querySelectorAll: (selector: string) => (selector === 'img' ? chapterImages[0] : chapterAnchors[0]),
     getBoundingClientRect: () => sectionBounds[0],
     parentNode: null as unknown,
   };
@@ -91,8 +229,20 @@ export function documentRuntime(
     tagName: 'SECTION',
     dataset: { chapter: '1' },
     childNodes: [paragraph2] as unknown[],
-    getClientRects: () => root.dataset.readingMode === 'continuous' ? [sectionBounds[1]] : [{ left: laterChapterPage * width, right: (laterChapterPage + 1) * width, width, top: 0, bottom: 700, height: 700 }],
-    querySelectorAll: (selector: string) => selector === 'img' ? chapterImages[1] : chapterAnchors[1],
+    getClientRects: () =>
+      root.dataset.readingMode === 'continuous'
+        ? [sectionBounds[1]]
+        : [
+            {
+              left: laterChapterPage * width,
+              right: (laterChapterPage + 1) * width,
+              width,
+              top: 0,
+              bottom: 700,
+              height: 700,
+            },
+          ],
+    querySelectorAll: (selector: string) => (selector === 'img' ? chapterImages[1] : chapterAnchors[1]),
     getBoundingClientRect: () => sectionBounds[1],
     parentNode: null as unknown,
   };
@@ -101,8 +251,20 @@ export function documentRuntime(
     tagName: 'SECTION',
     dataset: { chapter: '2' },
     childNodes: [],
-    getClientRects: () => root.dataset.readingMode === 'continuous' ? [sectionBounds[2]] : [{ left: imageChapterPage * width, right: (imageChapterPage + 1) * width, width, top: 0, bottom: 700, height: 700 }],
-    querySelectorAll: (selector: string) => selector === 'img' ? chapterImages[2] : chapterAnchors[2],
+    getClientRects: () =>
+      root.dataset.readingMode === 'continuous'
+        ? [sectionBounds[2]]
+        : [
+            {
+              left: imageChapterPage * width,
+              right: (imageChapterPage + 1) * width,
+              width,
+              top: 0,
+              bottom: 700,
+              height: 700,
+            },
+          ],
+    querySelectorAll: (selector: string) => (selector === 'img' ? chapterImages[2] : chapterAnchors[2]),
     getBoundingClientRect: () => sectionBounds[2],
     parentNode: null as unknown,
   };
@@ -115,8 +277,9 @@ export function documentRuntime(
     dataset: {},
     childNodes: [],
     parentNode: section,
-    getAttribute: (name: string) => name === 'id' ? 'duplicate' : name === 'href' ? '../next.xhtml#part' : null,
-    closest: (selector: string) => selector === 'a' ? anchor : null,
+    getAttribute: (name: string) =>
+      name === 'id' ? 'duplicate' : name === 'href' ? '../next.xhtml#part' : null,
+    closest: (selector: string) => (selector === 'a' ? anchor : null),
     getBoundingClientRect: () => ({ left: 10, right: 20, width: 10, top: 0, bottom: 20, height: 20 }),
     getClientRects: () => [{ left: 10, right: 20, width: 10, top: 0, bottom: 20, height: 20 }],
   };
@@ -131,31 +294,56 @@ export function documentRuntime(
   const contentStyle = {
     _opacity: '1',
     transition: '',
-    get opacity() { return this._opacity; },
-    set opacity(value: string) { this._opacity = value; opacityChanges.push(value); },
+    get opacity() {
+      return this._opacity;
+    },
+    set opacity(value: string) {
+      this._opacity = value;
+      opacityChanges.push(value);
+    },
   };
-  const imageAttributes = new Map([['data-src', 'images/test.svg']]);
+  const imageAttributes = new Map([['data-src', 'images/test.svg'], ['data-image-loading', 'true']]);
+  let imageRect = { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 };
   const image = Object.assign(new EventTarget(), {
     getAttribute: (name: string) => imageAttributes.get(name) ?? null,
     setAttribute: (name: string, value: string) => imageAttributes.set(name, value),
+    removeAttribute: (name: string) => imageAttributes.delete(name),
+    getBoundingClientRect: () => imageRect,
   });
+  const documentImages: EventTarget[] = [image];
   const content = {
     style: contentStyle,
     nodeType: 1,
     tagName: 'DIV',
     childNodes: [section, section2, imageSection],
-    querySelectorAll: (selector: string) => selector === 'img'
-      ? [...chapterImages[0], ...chapterImages[1], ...chapterImages[2]]
-      : [section, section2, imageSection],
+    querySelectorAll: (selector: string) =>
+      selector === 'img'
+        ? [...chapterImages[0], ...chapterImages[1], ...chapterImages[2]]
+        : [section, section2, imageSection],
     contains: () => true,
     getBoundingClientRect: () => ({ width: 377.28125, left: 0, top: 0, bottom: 700 }),
   };
   const fontSheet = { textContent: '' };
   const document = Object.assign(new EventTarget(), {
-    fonts: { ready: { then(callback: () => void) { (fontReady ?? ((ready) => ready()))(callback); } } },
+    fonts: {
+      ready: {
+        then(callback: () => void) {
+          (fontReady ?? ((ready) => ready()))(callback);
+        },
+      },
+    },
     documentElement: root,
     scrollingElement: scroller,
-    getElementById: (id: string) => id === 'reader-scroll' ? viewport : id === 'reader-content' ? content : id === 'reader-font' ? fontSheet : id === 'duplicate' ? anchor : null,
+    getElementById: (id: string) =>
+      id === 'reader-scroll'
+        ? viewport
+        : id === 'reader-content'
+          ? content
+          : id === 'reader-font'
+            ? fontSheet
+            : id === 'duplicate'
+              ? anchor
+              : null,
     getElementsByName: () => [],
     caretRangeFromPoint: (x: number, y: number) => {
       caretPoints.push({ x, y });
@@ -169,12 +357,30 @@ export function documentRuntime(
       let startNode: unknown;
       let allNode: typeof text | typeof text2 | null = null;
       return {
-        selectNodeContents(node: typeof text | typeof text2) { allNode = node; startNode = node; },
-        setStart(node: unknown, offset: number) { allNode = null; startNode = node; start = offset; },
-        setEnd(_node: unknown, offset: number) { end = offset; },
+        selectNodeContents(node: typeof text | typeof text2) {
+          allNode = node;
+          startNode = node;
+        },
+        setStart(node: unknown, offset: number) {
+          allNode = null;
+          startNode = node;
+          start = offset;
+        },
+        setEnd(_node: unknown, offset: number) {
+          end = offset;
+        },
         collapse() {},
         getClientRects: () => {
           rangeQueries++;
+          if (root.dataset.readingMode === 'continuous') {
+            measuredTextNodes.push(startNode);
+            if (textGeometry)
+              return textGeometry(startNode, allNode ? 0 : start, allNode ? allNode.nodeValue.length : end);
+            const top = startNode === text2 ? textRectTop : 20;
+            return [
+              { left: 0, right: 100, top, bottom: top + textRectHeight, width: 100, height: textRectHeight },
+            ];
+          }
           const base = startNode === text2 ? laterChapterPage : 0;
           if (allNode) {
             const node = allNode;
@@ -194,25 +400,59 @@ export function documentRuntime(
           const left = index * width + (start % 40);
           return [{ left, right: left + 1, top: 0, bottom: 20, width: 1, height: 20 }];
         },
-        getBoundingClientRect: () => ({ left: 0, top: startNode === text2 ? textRectTop : 20, right: 100, bottom: (startNode === text2 ? textRectTop : 20) + textRectHeight, width: 100, height: textRectHeight }),
+        getBoundingClientRect: () =>
+          textGeometry
+            ? (textGeometry(startNode, start, end)[0] ?? {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: 0,
+                height: 0,
+              })
+            : {
+                left: 0,
+                top: startNode === text2 ? textRectTop : 20,
+                right: 100,
+                bottom: (startNode === text2 ? textRectTop : 20) + textRectHeight,
+                width: 100,
+                height: textRectHeight,
+              },
       };
     },
-    images: [image],
+    images: documentImages,
   });
-  runInNewContext(readingRuntime({ readingMode: mode, pageDirection: direction, pageTransition: transition }, documentId), {
-    document, window, Element: Object, performance: { now: () => now },
-    setTimeout: (callback: () => void, delay = 0) => {
-      const id = ++nextTimer;
-      if (deferTimers) timers.set(id, { callback, delay });
-      else callback();
-      return id;
+  runInNewContext(
+    readingRuntime({ readingMode: mode, pageDirection: direction, pageTransition: transition }, documentId),
+    {
+      document,
+      window,
+      Element: Object,
+      performance: { now: () => now },
+      setTimeout: (callback: () => void, delay = 0) => {
+        const id = ++nextTimer;
+        if (deferTimers) timers.set(id, { callback, delay });
+        else callback();
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        timers.delete(id);
+      },
+      innerWidth: 377,
+      get innerHeight() {
+        return screenHeight;
+      },
+      getComputedStyle: () => ({ paddingTop: paddingTop + 'px' }),
+      requestAnimationFrame: (callback: (time: number) => void) => {
+        const id = ++nextFrame;
+        frames.set(id, callback);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        frames.delete(id);
+      },
     },
-    clearTimeout: (id: number) => { timers.delete(id); },
-    innerWidth: 377, get innerHeight() { return screenHeight; },
-    getComputedStyle: () => ({ paddingTop: paddingTop + 'px' }),
-    requestAnimationFrame: (callback: (time: number) => void) => { const id = ++nextFrame; frames.set(id, callback); return id; },
-    cancelAnimationFrame: (id: number) => { frames.delete(id); },
-  });
+  );
   if (autoStart) {
     window.__reader.prepareLayout({
       layoutRevision: 0,
@@ -226,7 +466,34 @@ export function documentRuntime(
     for (const callback of pending) callback(0);
   }
   return {
-    window, document, messages, viewport, scroller, vars, opacityChanges, contentStyle, image, caretPoints,
+    window,
+    document,
+    messages,
+    viewport,
+    scroller,
+    vars,
+    opacityChanges,
+    contentStyle,
+    image,
+    imageAttributes,
+    setImageRect(rect: typeof imageRect) {
+      imageRect = rect;
+    },
+    addVisibleImage(path: string, rect: typeof imageRect, loading = true) {
+      const attributes = new Map<string, string>([['data-src', path]]);
+      if (loading) attributes.set('data-image-loading', 'true');
+      const extra = Object.assign(new EventTarget(), {
+        getAttribute: (name: string) => attributes.get(name) ?? null,
+        setAttribute: (name: string, value: string) => attributes.set(name, value),
+        removeAttribute: (name: string) => attributes.delete(name),
+        getBoundingClientRect: () => rect,
+      });
+      documentImages.push(extra);
+      return extra;
+    },
+    caretPoints,
+    measuredTextNodes,
+    root,
     resize(nextWidth: number, nextScrollWidth: number) {
       width = nextWidth;
       scrollWidth = nextScrollWidth;
@@ -236,21 +503,60 @@ export function documentRuntime(
       characterPage = nextPage;
       chapterRects = rects;
     },
-    setLaterPages(chapter: number, image: number) { laterChapterPage = chapter; imageChapterPage = image; },
+    setLaterPages(chapter: number, image: number) {
+      laterChapterPage = chapter;
+      imageChapterPage = image;
+    },
     clickLink(x = 1, y = 1) {
       const event = new Event('click');
-      Object.defineProperties(event, { target: { value: anchor }, clientX: { value: x }, clientY: { value: y } });
+      Object.defineProperties(event, {
+        target: { value: anchor },
+        clientX: { value: x },
+        clientY: { value: y },
+      });
       document.dispatchEvent(event);
     },
-    setScrollLeft(value: number) { position = value; },
-    setReducedMotion(value: boolean) { reducedMotion = value; },
-    setTime(value: number) { now = value; },
-    setVisibleHeight(value: number) { visibleHeight = value; },
-    setVisibleDimensions(viewportHeight: number, screen: number, top = 0) { visibleHeight = viewportHeight; screenHeight = screen; viewportTop = top; },
-    setPaddingTop(value: number) { paddingTop = value; },
-    setTextRect(top: number, height = 20) { textRectTop = top; textRectHeight = height; },
-    frame(time: number) { now = time; const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(time); },
-    runTimers() { const pending = [...timers.values()]; timers.clear(); for (const timer of pending) timer.callback(); },
+    setScrollLeft(value: number) {
+      position = value;
+    },
+    setReducedMotion(value: boolean) {
+      reducedMotion = value;
+    },
+    setTime(value: number) {
+      now = value;
+    },
+    setVisibleHeight(value: number) {
+      visibleHeight = value;
+    },
+    setVisibleDimensions(viewportHeight: number, screen: number, top = 0) {
+      visibleHeight = viewportHeight;
+      screenHeight = screen;
+      viewportTop = top;
+    },
+    setPaddingTop(value: number) {
+      paddingTop = value;
+    },
+    setTextRect(top: number, height = 20) {
+      textRectTop = top;
+      textRectHeight = height;
+    },
+    setTextGeometry(geometry: typeof textGeometry) {
+      textGeometry = geometry;
+    },
+    disableCaretApi() {
+      Object.assign(document, { caretRangeFromPoint: undefined });
+    },
+    frame(time: number) {
+      now = time;
+      const pending = [...frames.values()];
+      frames.clear();
+      for (const callback of pending) callback(time);
+    },
+    runTimers() {
+      const pending = [...timers.values()];
+      timers.clear();
+      for (const timer of pending) timer.callback();
+    },
     runNextTimer() {
       const next = [...timers.entries()].sort((a, b) => a[1].delay - b[1].delay)[0];
       if (!next) return false;
@@ -258,10 +564,18 @@ export function documentRuntime(
       next[1].callback();
       return true;
     },
-    setCaret(node: unknown, offset = 0) { caretNode = node; caretOffset = offset; },
-    setEndCaret(node: unknown, offset = 0) { endCaretNode = node; endCaretOffset = offset; },
+    setCaret(node: unknown, offset = 0) {
+      caretNode = node;
+      caretOffset = offset;
+    },
+    setEndCaret(node: unknown, offset = 0) {
+      endCaretNode = node;
+      endCaretOffset = offset;
+    },
     textNodes: { first: text, second: text2 },
-    setSectionBounds(chapter: number, bounds: typeof sectionBounds[number]) { sectionBounds[chapter] = bounds; },
+    setSectionBounds(chapter: number, bounds: (typeof sectionBounds)[number]) {
+      sectionBounds[chapter] = bounds;
+    },
     appendImageToChapter(chapter: number, image: unknown) {
       const parent = [section, section2, imageSection][chapter];
       parent.childNodes.push(image);
@@ -273,6 +587,8 @@ export function documentRuntime(
       for (const item of images) (item as { parentNode?: unknown }).parentNode = parent;
       chapterAnchors[chapter] = anchors;
     },
-    get rangeQueries() { return rangeQueries; },
+    get rangeQueries() {
+      return rangeQueries;
+    },
   };
 }

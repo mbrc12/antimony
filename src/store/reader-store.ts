@@ -91,7 +91,12 @@ interface ReaderState {
     identity: Identity,
     measurement: LayoutMeasurement | ContinuousLayoutMeasurement,
   ): void;
-  acknowledgeApplied(identity: Identity, observation: ReaderObservation | null): boolean;
+  acknowledgeApplied(
+    identity: Identity,
+    observation: ReaderObservation | null,
+    progress?: Extract<ReadingProgress, { mode: 'continuous' }>,
+  ): boolean;
+  placementFailed(identity: Identity, progress?: Extract<ReadingProgress, { mode: 'continuous' }>): boolean;
   acceptObservation(identity: Identity, observation: ReaderObservation): boolean;
   acceptPageTurn(
     event: {
@@ -473,20 +478,23 @@ export const useReader = create<ReaderState>((set, get) => {
           : undefined;
       const image = page?.imageOccurrences[0];
       const text = page?.textRanges[0];
-      const fallback: LogicalLocation = image
-        ? {
-            kind: 'image',
-            chapterIndex: image.chapterIndex,
-            image: image.identity,
-            imagePosition: (image.startFraction + image.endFraction) / 2,
-          }
-        : text
-          ? {
-              kind: 'text',
-              chapterIndex: text.chapterIndex,
-              charOffset: Math.floor((text.startOffset + text.endOffset) / 2),
-            }
-          : state.location;
+      const fallback: LogicalLocation =
+        state.preferences.readingMode === 'continuous'
+          ? state.location
+          : image
+            ? {
+                kind: 'image',
+                chapterIndex: image.chapterIndex,
+                image: image.identity,
+                imagePosition: (image.startFraction + image.endFraction) / 2,
+              }
+            : text
+              ? {
+                  kind: 'text',
+                  chapterIndex: text.chapterIndex,
+                  charOffset: Math.floor((text.startOffset + text.endOffset) / 2),
+                }
+              : state.location;
       const transaction = reduceTransaction(state.transaction, {
         type: 'captured',
         ...identity,
@@ -586,10 +594,10 @@ export const useReader = create<ReaderState>((set, get) => {
         return false;
       const patch = observationPatch(observation);
       if (!patch) return false;
-      set(patch);
+      set({ ...patch, pendingAiLimit: null });
       return true;
     },
-    acknowledgeApplied(identity, observation) {
+    acknowledgeApplied(identity, observation, progress) {
       const state = get();
       if (
         !matchesIdentity(state.transaction, identity) ||
@@ -597,10 +605,14 @@ export const useReader = create<ReaderState>((set, get) => {
         !state.transaction.target
       )
         return false;
-      observation ??= fallbackObservation(state, state.transaction.target);
+      const continuousWithoutObservation =
+        state.appliedPreferences.readingMode === 'continuous' && !observation;
+      if (!observation && !continuousWithoutObservation) {
+        observation = fallbackObservation(state, state.transaction.target);
+      }
       const transaction = reduceTransaction(state.transaction, { type: 'applied', ...identity });
       if (transaction === state.transaction) return false;
-      const observed = observationPatch(observation);
+      const observed = observation ? observationPatch(observation) : {};
       if (!observed) return false;
       const destination = state.layoutSnapshot
         ? transactionDestination(
@@ -616,10 +628,11 @@ export const useReader = create<ReaderState>((set, get) => {
       set({
         ...observed,
         transaction,
-        pendingAiLimit: null,
+        pendingAiLimit: continuousWithoutObservation ? state.pendingAiLimit : null,
         deferPageUntilApplied: false,
         initialPositionApplied: true,
         paging,
+        ...(state.appliedPreferences.readingMode === 'continuous' && progress ? { progress } : {}),
         priorPage: destination?.kind === 'page' ? destination.page : state.paging.page,
         ...(destination?.kind === 'page'
           ? {
@@ -631,6 +644,14 @@ export const useReader = create<ReaderState>((set, get) => {
             }
           : {}),
       });
+      return true;
+    },
+    placementFailed(identity, progress) {
+      const state = get();
+      const transaction = reduceTransaction(state.transaction, { type: 'placement-failed', ...identity });
+      if (transaction === state.transaction) return false;
+      set({ transaction, initialPositionApplied: true,
+        ...(state.appliedPreferences.readingMode === 'continuous' && progress ? { progress } : {}) });
       return true;
     },
     acceptPageTurn({ phase, page, turnId, observation }, identity) {
@@ -688,7 +709,8 @@ export const useReader = create<ReaderState>((set, get) => {
         state.localTurn?.pending
       )
         return false;
-      if (sameObservation(state, { location, fraction, visibleEnd, visibleEndText })) return false;
+      if (!state.pendingAiLimit && sameObservation(state, { location, fraction, visibleEnd, visibleEndText }))
+        return false;
       set({
         location,
         locationFraction: fraction,

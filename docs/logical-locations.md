@@ -16,7 +16,11 @@
 - Continuous layout measurements place absolute chapter starts, chapter-scoped ID/name anchors, chapter digest lengths, current scroll position, and scroll limit in the same `LayoutSnapshot`. Contents navigation centers either the chapter start or the measured fragment anchor, within the scroll bounds. Zustand chooses the target; the WebView applies the requested alignment.
 - A reflow captures the current midpoint, measures a new snapshot, and restores the captured location or latest explicit target. The settings drawer stays open while this happens.
 - `src/reader/transaction.ts` owns the pending semantic target and the capture, measurement, and application phases. Document, layout, and navigation identities reject stale results.
-- The browser's application acknowledgment carries the midpoint and visible end together. Accepting it consumes the target and updates the position and AI boundary. If geometry cannot be sampled, the reader uses a target-specific fallback with a conservative text boundary.
+- The browser's application acknowledgment carries the midpoint and visible end together. Accepting it consumes the target and updates the position and AI boundary.
+- In continuous mode, the browser captures the image at the viewport midpoint, or a nearby visible text position. It restores a logical location by resolving it against the current document and centering it within scroll bounds.
+- An acknowledgment without a viewport sample completes continuous placement without replacing or saving the last observed position. The reader keeps a conservative AI boundary until a valid observation arrives.
+- If a continuous target cannot be resolved, the browser reports a failed resolution. The reader ends that operation without recording it as a successful placement.
+- Paginated mode currently uses a target-specific fallback when geometry cannot be sampled; its behavior is outside the continuous-mode redesign.
 - Opening AI requests an immediate viewport sample, including for selected text. If the sample is unavailable, stale, or times out, the spoiler boundary falls back to chapter 0, offset 0.
 - The reader document runs browser-neutral TypeScript from `src/reader/web-runtime/`. Metro compiles those modules into the inline browser script; no generated file or additional watcher is required.
 - The WebView handles paginated touch gestures and animations without waiting for React Native. Zustand records the current target page and the prior settled page.

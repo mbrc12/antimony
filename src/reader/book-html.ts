@@ -156,7 +156,7 @@ function reserveImages(
     }
     const addWidth = declaredWidth === undefined && dims ? ` width="${dims.width}"` : '';
     const addHeight = declaredHeight === undefined && dims ? ` height="${dims.height}"` : '';
-    return reservedAttrs.replace(/^<img\b/i, `<img data-src="${path}"${addWidth}${addHeight}`);
+    return reservedAttrs.replace(/^<img\b/i, `<img data-image-loading="true" data-src="${path}"${addWidth}${addHeight}`);
   });
 }
 

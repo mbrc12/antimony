@@ -27,6 +27,7 @@ test('image dimensions reserve aspect ratio without duplicating inline styles', 
   const html = '<html><body><img src="image.jpg" width="300" height="200" style="width: 100%; height: auto"></body></html>';
   const book = buildWholeBook({ meta, files: { 'a.xhtml': new TextEncoder().encode(html) } });
 
+  assert.match(book.body, /data-image-loading="true" data-src="image.jpg"/);
   assert.match(book.body, /width="300" height="200"/);
   assert.match(book.body, /style="width: 100%; height: auto; aspect-ratio: 300 \/ 200"/);
   assert.equal((book.body.match(/\sstyle=/g) ?? []).length, 1);

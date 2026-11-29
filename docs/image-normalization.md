@@ -1,7 +1,9 @@
 # Image pipeline
 
 - The reader reserves image space in the book HTML without embedding image bytes.
-- The reading WebView receives bounded batches of images for the current or pending chapter, then its neighbors. At startup, the loading screen gives the initial chapter's images a bounded time to decode.
+- The reading WebView reports visible pending images immediately after placement and when visibility changes. The delivery queue prioritizes them, then prefetches the current or pending chapter and its neighbors in bounded batches.
+- A spinner occupies each reserved image box until the image loads, fails, or is unavailable. A batch acknowledgment alone does not indicate that the image has loaded.
+- At startup, the loading screen gives the initial chapter's images a bounded time to decode.
 - For SVG illustrations, the reader uses cached PNGs when available and converts uncached SVGs before opening the book. Books without uncached SVGs do not wait for the conversion WebView.
 
 ## What each piece does

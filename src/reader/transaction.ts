@@ -27,10 +27,15 @@ export type NavigationEvent =
   | { type: 'layout-invalidated' }
   | ({ type: 'captured'; location: LogicalLocation } & Identity)
   | ({ type: 'measurement-ready' } & Identity)
-  | ({ type: 'applied' } & Identity);
+  | ({ type: 'applied' } & Identity)
+  | ({ type: 'placement-failed' } & Identity);
 
 export const initialTransactionState: TransactionState = {
-  phase: 'following', documentId: '', layoutId: 0, navigationId: 0, target: null,
+  phase: 'following',
+  documentId: '',
+  layoutId: 0,
+  navigationId: 0,
+  target: null,
 };
 
 /** Reduce navigation and asynchronous measurement/apply lifecycle events. */
@@ -62,15 +67,22 @@ export function reduceTransaction(state: TransactionState, event: NavigationEven
           };
     case 'layout-invalidated':
       return state.phase === 'following'
-        ? { ...state, layoutId: state.layoutId + 1, navigationId: state.navigationId + 1, phase: 'capturing', target: null, captureLayoutId: state.layoutId + 1 }
+        ? {
+            ...state,
+            layoutId: state.layoutId + 1,
+            navigationId: state.navigationId + 1,
+            phase: 'capturing',
+            target: null,
+            captureLayoutId: state.layoutId + 1,
+          }
         : state.phase === 'capturing'
           ? { ...state, layoutId: state.layoutId + 1, captureLayoutId: state.layoutId + 1 }
           : { ...state, layoutId: state.layoutId + 1, phase: 'measuring' };
     case 'captured':
-      return state.phase === 'capturing'
-        && state.documentId === event.documentId
-        && state.captureLayoutId === event.layoutId
-        && state.navigationId === event.navigationId
+      return state.phase === 'capturing' &&
+        state.documentId === event.documentId &&
+        state.captureLayoutId === event.layoutId &&
+        state.navigationId === event.navigationId
         ? {
             phase: 'measuring',
             documentId: state.documentId,
@@ -80,10 +92,9 @@ export function reduceTransaction(state: TransactionState, event: NavigationEven
           }
         : state;
     case 'measurement-ready':
-      return state.phase === 'measuring' && matches(state, event)
-        ? { ...state, phase: 'applying' }
-        : state;
+      return state.phase === 'measuring' && matches(state, event) ? { ...state, phase: 'applying' } : state;
     case 'applied':
+    case 'placement-failed':
       return state.phase === 'applying' && matches(state, event)
         ? { ...state, phase: 'following', target: null }
         : state;
@@ -91,7 +102,9 @@ export function reduceTransaction(state: TransactionState, event: NavigationEven
 }
 
 function matches(state: TransactionState, identity: Identity): boolean {
-  return state.documentId === identity.documentId
-    && state.layoutId === identity.layoutId
-    && state.navigationId === identity.navigationId;
+  return (
+    state.documentId === identity.documentId &&
+    state.layoutId === identity.layoutId &&
+    state.navigationId === identity.navigationId
+  );
 }

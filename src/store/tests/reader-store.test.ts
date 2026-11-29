@@ -471,6 +471,57 @@ test('placement acknowledgment atomically commits image midpoint and independent
   );
 });
 
+test('continuous startup publishes post-placement progress without a scroll event', () => {
+  resetReader('continuous', text);
+  measure();
+  const current = identity();
+  state().acceptProgress({ mode: 'continuous', fraction: 0 }, current);
+  assert.equal(state().progress, null, 'pre-placement progress is ignored');
+  const restoredProgress = { mode: 'continuous' as const, fraction: 0.7 };
+  assert.equal(state().acknowledgeApplied({ ...current, navigationId: current.navigationId - 1 }, null, restoredProgress), false);
+  assert.equal(state().progress, null, 'stale placement cannot update progress');
+  assert.equal(state().acknowledgeApplied(current, null, restoredProgress), true);
+  assert.deepEqual(state().progress, restoredProgress);
+  assert.deepEqual(state().location, text, 'progress does not fabricate a viewport observation');
+});
+
+test('continuous placement without a sample retains the last observation until a real report', () => {
+  resetReader('continuous', text);
+  settle();
+  const previous = observation();
+  state().gotoOffset(0, 100);
+  const limit = state().pendingAiLimit;
+  assert.equal(state().acknowledgeApplied(identity(), null), true);
+  assert.equal(state().transaction.phase, 'following');
+  assert.deepEqual(state().location, previous.location);
+  assert.deepEqual(state().visibleEndText, { chapterIndex: 1, charOffset: 950 });
+  assert.deepEqual(state().pendingAiLimit, limit);
+  assert.equal(
+    state().reportLocation(previous.location, previous.fraction, identity(), previous.viewportEnd, {
+      chapterIndex: previous.visibleEndChapter,
+      charOffset: previous.visibleEnd,
+    }),
+    true,
+  );
+  assert.equal(state().pendingAiLimit, null);
+});
+
+test('failed continuous target resolution ends the transaction without claiming a new observation', () => {
+  resetReader('continuous', text);
+  settle();
+  state().gotoOffset(0, 100);
+  const current = identity();
+  assert.equal(state().placementFailed({ ...current, navigationId: current.navigationId - 1 }), false);
+  assert.equal(state().transaction.phase, 'applying');
+  const limit = state().pendingAiLimit;
+  const progress = { mode: 'continuous' as const, fraction: 0.25 };
+  assert.equal(state().placementFailed(current, progress), true);
+  assert.equal(state().transaction.phase, 'following');
+  assert.deepEqual(state().location, text);
+  assert.deepEqual(state().pendingAiLimit, limit);
+  assert.deepEqual(state().progress, progress);
+});
+
 test('a same-chapter backward swipe limits AI to the target page start', () => {
   resetReader('paginated', { kind: 'text', chapterIndex: 1, charOffset: 1600 });
   settle();
@@ -899,6 +950,41 @@ test('runtime startup, placement and local turns carry the accepted transaction 
   assert.equal(state().paging.page, target.page + 1);
 });
 
+test('runtime resolution failure releases the matching continuous transaction without inventing a location', () => {
+  resetReader('continuous', image);
+  const doc = documentRuntime('continuous');
+  const current = identity();
+  doc.window.__reader.prepareLayout({
+    layoutRevision: current.layoutId,
+    navigationRevision: current.navigationId,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
+  measure();
+  const previous = state().location;
+  assert.equal(
+    doc.window.__reader.resolveImage(
+      { ...image, image: { kind: 'id', id: 'missing' } },
+      current.navigationId,
+    ),
+    false,
+  );
+  const failure = doc.messages.findLast((message) => message.type === 'resolutionFailed');
+  assert.ok(failure);
+  assert.equal(failure.commandRevision, current.navigationId);
+  assert.equal(
+    state().placementFailed({
+      documentId: failure.documentId!,
+      layoutId: failure.layoutRevision!,
+      navigationId: failure.navigationRevision!,
+    }),
+    true,
+  );
+  assert.equal(state().transaction.phase, 'following');
+  assert.deepEqual(state().location, previous);
+});
+
 test('runtime midpoint capture and atomic preparation feed the native transaction end to end', () => {
   resetReader();
   settle();
@@ -913,15 +999,8 @@ test('runtime midpoint capture and atomic preparation feed the native transactio
   const result = doc.messages.find((message) => message.type === 'layoutCapture');
   assert.ok(result);
   assert.equal(result.navigationRevision, current.navigationId);
-  assert.deepEqual(result.location, { kind: 'text', chapterIndex: 0, charOffset: 0 });
-  state().capturePosition(
-    { ...identity(), layoutId: current.captureLayoutId },
-    {
-      kind: 'text',
-      chapterIndex: result.location!.chapterIndex,
-      charOffset: result.location!.charOffset!,
-    },
-  );
+  assert.equal(result.location, null, 'an unsampleable viewport is not assigned a made-up position');
+  state().capturePosition({ ...identity(), layoutId: current.captureLayoutId }, result.location);
   measure();
-  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 0, offset: 0, alignment: 'center' });
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 1, offset: 850, alignment: 'center' });
 });

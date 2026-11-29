@@ -14,6 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
@@ -312,6 +313,12 @@ function ReaderScreen({
   } | null>(null);
   const isReaderFocused = useRef(true);
   const [observationRequestId, setObservationRequestId] = useState<number | null>(null);
+  const [continuousSwitchPending, setContinuousSwitchPending] = useState(false);
+  useEffect(() => {
+    if (transaction.phase === 'following' || preferences.readingMode !== 'continuous') {
+      setContinuousSwitchPending(false);
+    }
+  }, [transaction.phase, preferences.readingMode]);
   const webViewFrame = useRef({ x: 0, y: 0 });
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
@@ -483,24 +490,20 @@ function ReaderScreen({
     };
     useAi.getState().setVisibleEnd(boundary.chapterIndex, boundary.charOffset);
     if (payload.kind === 'selection') {
-      useAi
-        .getState()
-        .setPendingContext({
-          source: 'selection',
-          chapterIndex: payload.chapterIndex,
-          charStart: payload.charStart,
-          charEnd: payload.charEnd,
-          text: payload.text,
-        });
+      useAi.getState().setPendingContext({
+        source: 'selection',
+        chapterIndex: payload.chapterIndex,
+        charStart: payload.charStart,
+        charEnd: payload.charEnd,
+        text: payload.text,
+      });
     } else {
-      useAi
-        .getState()
-        .setPendingContext({
-          source: 'viewport',
-          chapterIndex: context.chapterIndex,
-          charOffset: context.charOffset,
-          fraction: accepted && observation ? observation.fraction : 0,
-        });
+      useAi.getState().setPendingContext({
+        source: 'viewport',
+        chapterIndex: context.chapterIndex,
+        charOffset: context.charOffset,
+        fraction: accepted && observation ? observation.fraction : 0,
+      });
     }
     router.push('/ai');
   };
@@ -608,6 +611,10 @@ function ReaderScreen({
       layoutId: message.layoutRevision,
       navigationId: message.navigationRevision,
     };
+    if (message.type === 'visibleImages') {
+      if (state.transaction.documentId === identity.documentId) imageDelivery.onVisibleImages(message.paths);
+      return;
+    }
     if (!matchesIdentity(state.transaction, identity)) return;
     if (message.type === 'geometryChanged') {
       state.invalidateLayout(identity, message.pendingDragPage);
@@ -632,13 +639,25 @@ function ReaderScreen({
       if (accepted && message.phase === 'settled') persistCommittedObservation(message.observation);
       return;
     }
+    if (message.type === 'resolutionFailed') {
+      if (message.commandRevision === identity.navigationId && state.placementFailed(identity, message.progress)) {
+        console.warn('Could not resolve the requested reader location.');
+      }
+      return;
+    }
     if (message.type === 'scrollApplied') {
       if (
         message.commandRevision === identity.navigationId &&
         state.appliedPreferences.readingMode === 'continuous' &&
-        state.acknowledgeApplied(identity, message.observation ?? null)
-      )
-        persistCommittedObservation(message.observation);
+        state.acknowledgeApplied(identity, message.observation ?? null, message.progress)
+      ) {
+        if (message.observation) {
+          persistObservation(message.observation);
+        } else {
+          const limit = useReader.getState().pendingAiLimit;
+          if (limit) useAi.getState().setVisibleEnd(limit.chapterIndex, limit.charOffset);
+        }
+      }
       return;
     }
     if (message.type === 'pageApplied') {
@@ -676,57 +695,21 @@ function ReaderScreen({
       );
     }
     if (message.type === 'location') {
+      if (!message.location || !message.viewportEnd) return;
       if (
-        !state.reportLocation(
-          message.location ?? { kind: 'text', chapterIndex: message.chapter, charOffset: message.charOffset },
-          message.fraction,
-          identity,
-          message.viewportEnd ?? {
-            kind: 'text',
-            chapterIndex: message.visibleEndChapter ?? message.chapter,
-            charOffset: message.visibleEnd,
-          },
-          { chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd },
-        )
+        !state.reportLocation(message.location, message.fraction, identity, message.viewportEnd, {
+          chapterIndex: message.visibleEndChapter,
+          charOffset: message.visibleEnd,
+        })
       )
         return;
-      const locationChapter = message.location?.chapterIndex ?? message.chapter;
-      const lengths = useReader.getState().layoutSnapshot?.chapterLengths ?? [];
-      const rawLocation = message.location ?? {
-        kind: 'text' as const,
-        chapterIndex: locationChapter,
-        charOffset: message.charOffset,
-      };
-      const position = normalizeLogicalLocation(rawLocation, meta.spine.length);
-      if (bookId && position) {
-        const progressChapter = message.visibleEndChapter ?? locationChapter;
-        const progressPosition = normalizeReadingPosition(
-          { chapterIndex: progressChapter, charOffset: message.visibleEnd ?? message.charOffset },
-          meta.spine.length,
-          lengths[progressChapter] || undefined,
-        );
-        void saveLogicalLocation(
-          bookId,
-          position,
-          progressPosition ? calculateBookProgress(progressPosition, lengths) : null,
-        )
-          .then(() => {
-            saveErrorShown.current = false;
-          })
-          .catch((error: unknown) => {
-            if (!saveErrorShown.current) {
-              saveErrorShown.current = true;
-              showError({
-                title: 'Could not save reading position',
-                message: `Your position may not be restored next time.\n\n${errorDetail(error)}`,
-              });
-            }
-          });
-      }
-      // Spoiler-free mode follows the current visible edge.
-      if (message.visibleEnd !== undefined) {
-        useAi.getState().setVisibleEnd(message.visibleEndChapter ?? locationChapter, message.visibleEnd);
-      }
+      persistObservation({
+        location: message.location,
+        viewportEnd: message.viewportEnd,
+        visibleEndChapter: message.visibleEndChapter,
+        visibleEnd: message.visibleEnd,
+        fraction: message.fraction,
+      });
     }
   };
 
@@ -768,6 +751,7 @@ function ReaderScreen({
             <ReaderHtml
               bodyHtml={documentHtml}
               imageBatch={imageDelivery.imageBatch}
+              unavailablePaths={imageDelivery.unavailablePaths}
               documentKey="book"
               language={meta.languages[0]}
               transaction={transaction}
@@ -782,6 +766,11 @@ function ReaderScreen({
             />
           </Animated.View>
         </GestureDetector>
+        {continuousSwitchPending && (
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.loading]}>
+            <ActivityIndicator />
+          </View>
+        )}
       </View>
 
       {!disableAi && aiSelection && (
@@ -840,6 +829,7 @@ function ReaderScreen({
         ref={settingsRef}
         value={preferences}
         onChange={(patch) => {
+          const previousMode = useReader.getState().preferences.readingMode;
           const error = setPreferences(patch);
           if (error) {
             showError({
@@ -847,6 +837,9 @@ function ReaderScreen({
               message: `The previous settings will remain active.\n\n${errorDetail(error)}`,
             });
             return;
+          }
+          if (patch.readingMode && patch.readingMode !== previousMode) {
+            setContinuousSwitchPending(patch.readingMode === 'continuous');
           }
         }}
       />

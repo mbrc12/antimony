@@ -191,9 +191,15 @@ export type ReaderMessage =
       navigationRevision: number;
       location: ReaderLocation | null;
     }
+  | {
+      type: 'resolutionFailed';
+      commandRevision: number;
+      progress: { mode: 'continuous'; fraction: number };
+    }
   | { type: 'geometryChanged'; layoutRevision: number; pendingDragPage?: number }
   | { type: 'observationRequested'; requestId: number; observation: ReaderObservation | null }
   | { type: 'progress'; progress: ReadingProgress }
+  | { type: 'visibleImages'; paths: string[] }
   | {
       type: 'pageTurn';
       phase: 'start' | 'settled';
@@ -234,6 +240,7 @@ export type ReaderMessage =
       commandRevision: number;
       layoutRevision: number;
       observation: ReaderObservation | null;
+      progress: { mode: 'continuous'; fraction: number };
     }
   | { type: 'link'; href: string; chapter: number }
   | { type: 'tap'; x: number; y: number };
@@ -245,6 +252,7 @@ export interface ReaderApi {
   measure(): void;
   showPage(number: number | string, animKey?: number | string, direction?: number, revision?: number): void;
   setImages(entries: ImageEntry[]): Promise<void[]>;
+  markImagesUnavailable(paths: string[]): void;
   resolveImage(location: ImageLocation, revision?: number): boolean;
   resolveOffset(
     target: number | string | null,
@@ -735,13 +743,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
     if (fontLayoutPending) return;
     measuring = true;
     if (!paginated()) {
-      const top = scrolling().scrollTop;
-      const limit = scrollLimit();
       measureContinuousLayout();
-      post({
-        type: 'progress',
-        progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 },
-      });
+      post({ type: 'progress', progress: continuousProgress() });
       measuring = false;
       initialMeasurementComplete = true;
       return;
@@ -803,6 +806,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
     else stableLocation = sampled?.observation.location ?? null;
     reveal();
     emitDeferredGeometryChanged();
+    emitVisibleImages();
+    scheduleVisibleImages();
     if (localId != null)
       post({
         type: 'pageTurn',
@@ -958,6 +963,40 @@ export function installReader(options: ReaderOptions): ReaderApi {
 
   let geometryFrame: number | null = null;
   let geometryDeferred = false;
+  let visibleImagesFrame: number | null = null;
+  let lastVisibleImagePaths: string | null = null;
+
+  function emitVisibleImages(): void {
+    const viewportRect = viewport.getBoundingClientRect();
+    const left = Math.max(0, viewportRect.left);
+    const right = Math.min(window.innerWidth, viewportRect.right);
+    const top = paginated() ? Math.max(0, viewportRect.top) : 0;
+    const bottom = paginated() ? Math.min(window.innerHeight, viewportRect.bottom) : window.innerHeight;
+    const paths: string[] = [];
+    const seen = new Set<string>();
+    for (const image of Array.from(document.images)) {
+      const path = image.getAttribute('data-src');
+      if (!path || image.getAttribute('data-image-loading') !== 'true' || seen.has(path)) continue;
+      const rect = image.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      if (rect.right <= left || rect.left >= right || rect.bottom <= top || rect.top >= bottom) continue;
+      seen.add(path);
+      paths.push(path);
+    }
+    const key = JSON.stringify([layoutRevision, navigationRevision, paths]);
+    if (key === lastVisibleImagePaths) return;
+    lastVisibleImagePaths = key;
+    post({ type: 'visibleImages', paths });
+  }
+
+  function scheduleVisibleImages(): void {
+    if (visibleImagesFrame != null) return;
+    visibleImagesFrame = requestAnimationFrame(() => {
+      visibleImagesFrame = null;
+      emitVisibleImages();
+    });
+  }
+
   function scheduleGeometryChanged(): void {
     if (measuring || !initialMeasurementComplete) return;
     if (!hasPlacedPage) {
@@ -1175,8 +1214,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
     );
   }
 
-  /** Digest offset at the viewport midpoint, or at the last visible text from the bottom edge. */
-  function viewportOffset(fromBottom = false): CaretLocation | null {
+  /** Paginated caret probing retains the column/page-map behavior. */
+  function pageViewportOffset(fromBottom = false): CaretLocation | null {
     if (!canProbeCaret()) return null;
     const box = viewport.getBoundingClientRect();
     const left = Math.max(0, box.left);
@@ -1213,8 +1252,187 @@ export function installReader(options: ReaderOptions): ReaderApi {
     return null;
   }
 
-  /** Digest offsets ignore soft hyphens; DOM offsets must skip them. */
-  /** Convert a digest offset into a page or continuous scroll coordinate. */
+  /** Pick visible text by line geometry, not by caret API search order. */
+  function viewportOffset(fromBottom = false): CaretLocation | null {
+    if (paginated() || fromBottom) return pageViewportOffset(fromBottom);
+    const box = viewport.getBoundingClientRect();
+    const left = Math.max(0, box.left);
+    const right = Math.min(window.innerWidth, box.right);
+    const bottom = window.innerHeight;
+    if (right <= left || bottom <= 0) return null;
+    const x = (left + right) / 2;
+    const y = fromBottom ? bottom - 1 : bottom / 2;
+    const visible = (rect: DOMRect): boolean =>
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.right > left &&
+      rect.left < right &&
+      rect.bottom > 0 &&
+      rect.top < bottom;
+    const distance = (rect: DOMRect): number => Math.abs((rect.top + rect.bottom) / 2 - y);
+    const horizontalDistance = (rect: DOMRect): number => Math.abs(clamp(x, rect.left, rect.right) - x);
+    const entries: { node: Text; chapter: number; start: number; rects: DOMRect[] }[] = [];
+    const entryByNode = new Map<Text, (typeof entries)[number]>();
+    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
+      const sectionRect = section.getBoundingClientRect();
+      if (!visible(sectionRect)) continue;
+      const state = digestState();
+      walkDigest(section, state, (node, st) => {
+        const value = cleanText(node.nodeValue ?? '');
+        if (value.trim()) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const rects = Array.from(range.getClientRects()).filter(visible);
+          if (rects.length) {
+            const entry = { node, chapter: Number(section.dataset.chapter), start: st.length, rects };
+            entries.push(entry);
+            entryByNode.set(node, entry);
+          }
+        }
+        st.add(value);
+      });
+    }
+    let best: CaretLocation | null = null;
+    let bestDistance = Infinity;
+    let bestHorizontal = Infinity;
+    const consider = (node: Text, offset: number, rects: DOMRect[]): void => {
+      const entry = entryByNode.get(node);
+      if (!entry) return;
+      for (const rect of rects.filter(visible)) {
+        const vertical = distance(rect);
+        const horizontal = horizontalDistance(rect);
+        if (vertical > bestDistance || (vertical === bestDistance && horizontal >= bestHorizontal)) continue;
+        bestDistance = vertical;
+        bestHorizontal = horizontal;
+        best = {
+          chapter: entry.chapter,
+          offset: entry.start + cleanText((node.nodeValue ?? '').slice(0, offset)).length,
+        };
+      }
+    };
+    const characterRects = (node: Text, offset: number): DOMRect[] => {
+      const raw = node.nodeValue ?? '';
+      let index = Math.min(offset, raw.length - 1);
+      // Use the same printable neighbor as digest-to-DOM restoration.
+      while (raw[index] === '\u00AD' && index + 1 < raw.length) index++;
+      while (index >= 0 && raw[index] === '\u00AD') index--;
+      if (index < 0) return [];
+      if (index > 0 && raw.charCodeAt(index) >= 0xdc00 && raw.charCodeAt(index) <= 0xdfff) index--;
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, Math.min(raw.length, index + (raw.codePointAt(index)! > 0xffff ? 2 : 1)));
+      return Array.from(range.getClientRects());
+    };
+    if (canProbeCaret()) {
+      const points = [{ x, y }];
+      const lines = entries
+        .flatMap((entry) => entry.rects)
+        .sort(
+          (a, b) =>
+            distance(a) - distance(b) ||
+            horizontalDistance(a) - horizontalDistance(b) ||
+            a.top - b.top ||
+            a.left - b.left,
+        );
+      // Probe only the two closest visible lines. For each, query the point
+      // nearest the viewport center and the line center to cover text wholly
+      // to either side of the center line.
+      for (const rect of lines.slice(0, 2)) {
+        const lineLeft = Math.max(left, rect.left);
+        const lineRight = Math.min(right, rect.right);
+        const lineY = clamp((rect.top + rect.bottom) / 2, 0, bottom - 1);
+        points.push({ x: clamp(x, lineLeft, lineRight - 0.5), y: lineY });
+        points.push({ x: (lineLeft + lineRight) / 2, y: lineY });
+      }
+      const seen = new Set<string>();
+      for (const point of points) {
+        const key = `${point.x}:${point.y}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const caret = caretRangeAt(point.x, point.y);
+        if (!caret || caret.startContainer.nodeType !== 3 || !content.contains(caret.startContainer))
+          continue;
+        const node = caret.startContainer as Text;
+        consider(node, caret.startOffset, characterRects(node, caret.startOffset));
+      }
+      // An available API that cannot identify visible text is not permission
+      // to invent a position from a section or an unrelated DOM node.
+      return best;
+    }
+    // Geometry-only fallback: split ranges to prune offscreen fragments and
+    // lines farther away than the best visible character.
+    for (const entry of entries) {
+      const raw = entry.node.nodeValue ?? '';
+      const visit = (start: number, end: number): void => {
+        if (end <= start) return;
+        const range = document.createRange();
+        range.setStart(entry.node, start);
+        range.setEnd(entry.node, end);
+        const rects = Array.from(range.getClientRects()).filter(visible);
+        if (
+          !rects.some(
+            (rect) =>
+              distance(rect) < bestDistance ||
+              (distance(rect) === bestDistance && horizontalDistance(rect) < bestHorizontal),
+          )
+        )
+          return;
+        if (end - start === 1) {
+          if (cleanText(raw[start]).trim()) consider(entry.node, start, rects);
+          return;
+        }
+        const middle = Math.floor((start + end) / 2);
+        visit(start, middle);
+        visit(middle, end);
+      };
+      visit(0, raw.length);
+    }
+    return best;
+  }
+
+  /** Resolve a digest offset to a printable DOM code point, skipping U+00AD. */
+  function printableDomOffset(value: string, offset: number): number {
+    if (!value.length) return -1;
+    let index = Math.min(domOffset(value, Math.max(0, offset)), value.length - 1);
+    if (value[index] === '\u00AD') {
+      let forward = index + 1;
+      while (forward < value.length && value[forward] === '\u00AD') forward++;
+      if (forward < value.length) index = forward;
+      else {
+        index--;
+        while (index >= 0 && value[index] === '\u00AD') index--;
+      }
+    }
+    if (index < 0) return -1;
+    if (index > 0 && value.charCodeAt(index) >= 0xdc00 && value.charCodeAt(index) <= 0xdfff) index--;
+    return index;
+  }
+
+  /** Return the current continuous scroll fraction using the normal report formula. */
+  function continuousProgress(): { mode: 'continuous'; fraction: number } {
+    const top = scrolling().scrollTop;
+    const limit = scrollLimit();
+    return { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 };
+  }
+
+  /** Report an unresolved target without claiming a successful placement. */
+  function postResolutionFailed(revision?: number): void {
+    // A failed initial target must reveal the document shell so it cannot stay
+    // on the pending blank state. This is not a placement acknowledgment.
+    pagePlaced = true;
+    hasPlacedPage = true;
+    reveal();
+    emitVisibleImages();
+    scheduleVisibleImages();
+    post({
+      type: 'resolutionFailed',
+      commandRevision: revision ?? navigationRevision,
+      progress: continuousProgress(),
+    });
+    postLocation();
+  }
+
+  /** Convert a digest offset into a continuous scroll coordinate. */
   function resolveOffset(
     offset: number,
     chapter: number | string,
@@ -1228,12 +1446,19 @@ export function installReader(options: ReaderOptions): ReaderApi {
     if (!acceptNavigation(revision)) return false;
     const targetChapter = Number(chapter);
     const section = chapterRoot(targetChapter);
-    if (!section) return false;
+    if (!section) {
+      postResolutionFailed(revision);
+      return false;
+    }
     cancelForExplicitResolution();
-    if (!paginated() && offset === 0) {
+    if (offset === 0 && alignment === 'top') {
       // Offset zero names the section start, including any opening artwork
       // before its first text node.
       const sectionRect = section.getBoundingClientRect();
+      if (!(sectionRect.width || sectionRect.height)) {
+        postResolutionFailed(revision);
+        return false;
+      }
       post({
         type: 'offsetScroll',
         top: scrolling().scrollTop + sectionRect.top - topPadding - alignmentOffset,
@@ -1244,17 +1469,36 @@ export function installReader(options: ReaderOptions): ReaderApi {
     const state = digestState();
     // The paragraph walk fills this holder; a holder keeps the assigned values
     // readable after the callback returns.
-    const probe: { rect: DOMRect | null; lastTextNode: Text | null } = { rect: null, lastTextNode: null };
+    const probe: {
+      rect: DOMRect | null;
+      lastTextNode: Text | null;
+      lastTextEnd: number;
+      attempted: boolean;
+    } = {
+      rect: null,
+      lastTextNode: null,
+      lastTextEnd: 0,
+      attempted: false,
+    };
     walkDigest(section, state, (node, st) => {
       const value = cleanText(node.nodeValue ?? '');
-      if (value.trim()) probe.lastTextNode = node;
-      if (!probe.rect && offset <= st.length + value.length) {
+      if (value.trim()) {
+        probe.lastTextNode = node;
+        probe.lastTextEnd = st.length + value.length;
+      }
+      if (value.trim() && !probe.attempted && offset < st.length + value.length) {
+        probe.attempted = true;
         const local = Math.max(0, offset - st.length);
         try {
           const range = document.createRange();
           const nodeText = node.nodeValue ?? '';
-          range.setStart(node, Math.min(domOffset(nodeText, local), nodeText.length));
-          range.collapse(true);
+          const index = printableDomOffset(nodeText, local);
+          if (index < 0) throw new Error('no printable character at digest offset');
+          range.setStart(node, index);
+          range.setEnd(
+            node,
+            Math.min(nodeText.length, index + (nodeText.codePointAt(index)! > 0xffff ? 2 : 1)),
+          );
           const candidate = range.getBoundingClientRect();
           if (candidate.height || candidate.width) probe.rect = candidate;
         } catch {
@@ -1266,21 +1510,30 @@ export function installReader(options: ReaderOptions): ReaderApi {
     let rect = probe.rect as DOMRect | null;
     if (!paginated()) {
       // Saved text offsets can outlive a changed chapter. Clamp past-end
-      // positions to its final text, or to the section for image-only chapters.
+      // positions to its final text. Missing text is not section geometry.
       const lastTextNode = probe.lastTextNode as Text | null;
-      if (!rect && lastTextNode) {
+      if (!rect && lastTextNode && offset >= probe.lastTextEnd) {
         const tail = lastTextNode;
         try {
           const range = document.createRange();
-          range.setStart(tail, Math.max(0, (tail.nodeValue ?? '').length - 1));
-          range.collapse(true);
+          const tailText = tail.nodeValue ?? '';
+          const index = printableDomOffset(tailText, cleanText(tailText).length - 1);
+          if (index < 0) throw new Error('no printable text at chapter end');
+          range.setStart(tail, index);
+          range.setEnd(
+            tail,
+            Math.min(tailText.length, index + (tailText.codePointAt(index)! > 0xffff ? 2 : 1)),
+          );
           const candidate = range.getBoundingClientRect();
           if (candidate.height || candidate.width) rect = candidate;
         } catch {
-          /* Fall back to the section. */
+          /* No usable target geometry. */
         }
       }
-      rect ??= section.getBoundingClientRect();
+      if (!rect) {
+        postResolutionFailed(revision);
+        return false;
+      }
       const targetY = alignment === 'center' && rect.height > 0 ? rect.top + rect.height / 2 : rect.top;
       post({
         type: 'offsetScroll',
@@ -1295,76 +1548,42 @@ export function installReader(options: ReaderOptions): ReaderApi {
   function resolveImage(location: ImageLocation, revision?: number): boolean {
     if (!acceptNavigation(revision) || paginated()) return false;
     const section = chapterRoot(location.chapterIndex);
-    if (!section) return false;
+    if (!section) {
+      postResolutionFailed(revision);
+      return false;
+    }
     const images = queryAll<HTMLImageElement>(section, 'img');
     const identity = location.image;
     const image =
       identity.kind === 'id'
         ? images.find((candidate) => candidate.id === identity.id)
         : images[identity.ordinal];
-    const postSectionStart = (): void => {
-      if (revision !== navigationRevision) return;
-      const rect = section.getBoundingClientRect();
-      post({
-        type: 'imageScroll',
-        top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop),
-      });
-    };
     if (!image) {
-      postSectionStart();
+      postResolutionFailed(revision);
       return false;
     }
-    const apply = (): void => {
-      if (revision !== navigationRevision) return;
-      const rect = image.getBoundingClientRect();
-      if (!(rect.height > 0)) {
-        postSectionStart();
-        return;
-      }
-      const rects = Array.from(image.getClientRects()).filter(
-        (fragment) => fragment.width || fragment.height,
-      );
-      const totalHeight = rects.reduce((sum, fragment) => sum + fragment.height, 0);
-      let targetY = clamp(location.imagePosition, 0, 1) * totalHeight;
-      let fragment = rects[rects.length - 1] || rect;
-      for (const candidate of rects) {
-        if (targetY <= candidate.height) {
-          fragment = candidate;
-          break;
-        }
-        targetY -= candidate.height;
-      }
-      const top = scrolling().scrollTop + fragment.top + targetY - visibleViewportMidpoint();
-      post({ type: 'imageScroll', top });
-    };
     const rect = image.getBoundingClientRect();
-    if (rect.height > 0) apply();
-    else {
-      image.addEventListener('load', apply, { once: true });
-      image.addEventListener('error', apply, { once: true });
+    if (!(rect.width > 0 && rect.height > 0)) {
+      postResolutionFailed(revision);
+      return false;
     }
-    return true;
-  }
-
-  function visibleSectionLocation(): CaretLocation | null {
-    const top = 0;
-    const bottom = window.innerHeight;
-    if (bottom <= top) return null;
-    const center = (top + bottom) / 2;
-    let best: CaretLocation | null = null;
-    let bestOverlap = 0;
-    for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
-      const chapter = Number(section.dataset.chapter);
-      const rect = section.getBoundingClientRect();
-      const overlap = Math.max(0, Math.min(bottom, rect.bottom) - Math.max(top, rect.top));
-      if (overlap <= 0) continue;
-      if (rect.top <= center && rect.bottom >= center) return { chapter, offset: 0 };
-      if (overlap > bestOverlap) {
-        best = { chapter, offset: 0 };
-        bestOverlap = overlap;
+    const rects = Array.from(image.getClientRects()).filter(
+      (fragment) => fragment.width > 0 && fragment.height > 0,
+    );
+    if (!rects.length) rects.push(rect);
+    const totalHeight = rects.reduce((sum, fragment) => sum + fragment.height, 0);
+    let targetY = clamp(location.imagePosition, 0, 1) * totalHeight;
+    let fragment = rects[rects.length - 1];
+    for (const candidate of rects) {
+      if (targetY <= candidate.height) {
+        fragment = candidate;
+        break;
       }
+      targetY -= candidate.height;
     }
-    return best;
+    const top = scrolling().scrollTop + fragment.top + targetY - visibleViewportMidpoint();
+    post({ type: 'imageScroll', top });
+    return true;
   }
 
   function visibleImageLocation(atViewportEnd = false): ImageLocation | null {
@@ -1467,11 +1686,6 @@ export function installReader(options: ReaderOptions): ReaderApi {
     return caret && (!mapped || caret.chapter === mapped.chapter) ? caret : mapped;
   }
 
-  function locationFromVisibleSection(caret: CaretLocation | null): CaretLocation | null {
-    const sectionLocation = visibleSectionLocation();
-    return caret && (!sectionLocation || caret.chapter === sectionLocation.chapter) ? caret : sectionLocation;
-  }
-
   function sampleObservation(): {
     observation: ReaderObservation;
     chapter: number;
@@ -1481,10 +1695,23 @@ export function installReader(options: ReaderOptions): ReaderApi {
     const imageLocation = visibleImageLocation();
     const viewportImageEnd = visibleImageLocation(true);
     const imageEndSource = viewportImageEnd ?? imageLocation;
-    const imageEnd = imageEndSource ? digestOffsetBeforeImage(imageEndSource) : null;
+    const sameImage = (left: ImageLocation | null, right: ImageLocation | null): boolean =>
+      left != null &&
+      right != null &&
+      left.chapterIndex === right.chapterIndex &&
+      left.image.kind === right.image.kind &&
+      (left.image.kind === 'id'
+        ? right.image.kind === 'id' && left.image.id === right.image.id
+        : right.image.kind === 'ordinal' && left.image.ordinal === right.image.ordinal);
+    const midpointImageOffset = !paginated() && imageLocation ? digestOffsetBeforeImage(imageLocation) : null;
+    const imageEnd = imageEndSource
+      ? sameImage(imageEndSource, imageLocation)
+        ? midpointImageOffset
+        : digestOffsetBeforeImage(imageEndSource)
+      : null;
     const textLocation = paginated()
       ? locationFromPageMap(caretLocation)
-      : locationFromVisibleSection(caretLocation);
+      : (caretLocation ?? midpointImageOffset);
     if (!textLocation) return null;
     const endLocation = viewportOffset(true);
     const visibleEndChapter = endLocation?.chapter ?? imageEnd?.chapter ?? textLocation.chapter;
@@ -1704,13 +1931,9 @@ export function installReader(options: ReaderOptions): ReaderApi {
     'scroll',
     () => {
       if (!paginated()) {
-        const top = scrolling().scrollTop;
-        const limit = scrollLimit();
-        post({
-          type: 'progress',
-          progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 },
-        });
+        post({ type: 'progress', progress: continuousProgress() });
         postLocation();
+        scheduleVisibleImages();
       }
     },
     { passive: true },
@@ -1735,8 +1958,16 @@ export function installReader(options: ReaderOptions): ReaderApi {
       if (bucket) bucket.push(image);
       else imagesByPath.set(path, [image]);
     }
-    image.addEventListener('load', scheduleGeometryChanged);
-    image.addEventListener('error', scheduleGeometryChanged);
+    image.addEventListener('load', () => {
+      image.removeAttribute('data-image-loading');
+      scheduleGeometryChanged();
+      scheduleVisibleImages();
+    });
+    image.addEventListener('error', () => {
+      image.removeAttribute('data-image-loading');
+      scheduleGeometryChanged();
+      scheduleVisibleImages();
+    });
   }
 
   const api: ReaderApi = {
@@ -1744,6 +1975,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
     setAppearance,
     measure,
     showPage,
+    markImagesUnavailable(paths: string[]): void {
+      for (const path of paths) {
+        for (const image of imagesByPath.get(path) ?? []) image.removeAttribute('data-image-loading');
+      }
+      scheduleVisibleImages();
+    },
     setImages(entries: ImageEntry[]): Promise<void[]> {
       const decode: Promise<void>[] = [];
       for (const entry of entries) {
@@ -1783,12 +2020,15 @@ export function installReader(options: ReaderOptions): ReaderApi {
       else stableLocation = sampled?.observation.location ?? null;
       reveal();
       emitDeferredGeometryChanged();
+      emitVisibleImages();
+      scheduleVisibleImages();
       if (commandRevision != null)
         post({
           type: 'scrollApplied',
           commandRevision,
           layoutRevision,
           observation: sampled?.observation ?? null,
+          progress: continuousProgress(),
         });
       postLocation();
     },

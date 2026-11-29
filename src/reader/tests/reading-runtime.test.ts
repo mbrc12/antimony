@@ -2,35 +2,95 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { documentRuntime } from './document-runtime-fixture';
 
+test('image loading ends only on that image load/error or explicit unavailable notification', async () => {
+  const doc = documentRuntime('paginated');
+  await doc.window.__reader.setImages([{ path: 'images/test.svg', dataUrl: 'data:image/svg+xml;base64,AA==' }]);
+  assert.equal(doc.image.getAttribute('data-image-loading'), 'true', 'batch/decode acknowledgement does not control the marker');
+  doc.image.dispatchEvent(new Event('load'));
+  assert.equal(doc.image.getAttribute('data-image-loading'), null);
+
+  doc.imageAttributes.set('data-image-loading', 'true');
+  doc.image.dispatchEvent(new Event('error'));
+  assert.equal(doc.image.getAttribute('data-image-loading'), null);
+
+  doc.imageAttributes.set('data-image-loading', 'true');
+  doc.window.__reader.markImagesUnavailable(['images/test.svg']);
+  assert.equal(doc.image.getAttribute('data-image-loading'), null);
+});
+
 test('startup waits for web fonts before announcing ready or measuring pages', () => {
   let releaseFonts!: () => void;
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => { releaseFonts = callback; }, false);
-  assert.equal(doc.messages.some((message) => message.type === 'ready' || message.type === 'pages'), false);
+  const doc = documentRuntime(
+    'paginated',
+    'slide',
+    'horizontal',
+    false,
+    (callback) => {
+      releaseFonts = callback;
+    },
+    false,
+  );
+  assert.equal(
+    doc.messages.some((message) => message.type === 'ready' || message.type === 'pages'),
+    false,
+  );
   releaseFonts();
-  assert.equal(doc.messages.some((message) => message.type === 'ready'), true);
-  assert.equal(doc.messages.some((message) => message.type === 'pages'), false);
-  doc.window.__reader.prepareLayout({ layoutRevision: 0, navigationRevision: 9, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  assert.equal(
+    doc.messages.some((message) => message.type === 'ready'),
+    true,
+  );
+  assert.equal(
+    doc.messages.some((message) => message.type === 'pages'),
+    false,
+  );
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 9,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   releaseFonts();
   assert.equal(doc.messages.find((message) => message.type === 'pages')?.navigationRevision, 9);
-  assert.equal(doc.messages.some((message) => message.type === 'fontReady'), true);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'fontReady'),
+    true,
+  );
 });
 
 test('atomic preparation applies font, flow, variables, and a fresh geometry revision together', () => {
   const doc = documentRuntime('paginated');
   const before = doc.messages.filter((message) => message.type === 'pages').length;
-  doc.window.__reader.prepareLayout({ layoutRevision: 4, navigationRevision: 2, flow: { readingMode: 'continuous', pageDirection: 'vertical', pageTransition: 'fade' }, vars: { '--font-size': '20px' }, font: { faces: '@font-face {}', stack: 'Reader-Other, serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 4,
+    navigationRevision: 2,
+    flow: { readingMode: 'continuous', pageDirection: 'vertical', pageTransition: 'fade' },
+    vars: { '--font-size': '20px' },
+    font: { faces: '@font-face {}', stack: 'Reader-Other, serif' },
+  });
   assert.ok(doc.messages.filter((message) => message.type === 'continuousLayout').length > 0);
   assert.equal(doc.messages.filter((message) => message.type === 'pages').length, before);
   assert.equal(doc.vars.get('--font-family'), 'Reader-Other, serif');
   assert.equal(doc.vars.get('--font-size'), '20px');
-  assert.equal(doc.messages.filter((message) => message.type === 'continuousLayout').at(-1)?.layoutRevision, 4);
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'continuousLayout').at(-1)?.layoutRevision,
+    4,
+  );
 });
 
 test('atomic preparation waits for selected font before measuring the supplied layout', () => {
   const callbacks: (() => void)[] = [];
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => callbacks.push(callback));
+  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) =>
+    callbacks.push(callback),
+  );
   const before = doc.messages.filter((message) => message.type === 'pages').length;
-  doc.window.__reader.prepareLayout({ layoutRevision: 4, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: { '--font-size': '20px' }, font: { faces: '@font-face {}', stack: 'Reader-Other, serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 4,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: { '--font-size': '20px' },
+    font: { faces: '@font-face {}', stack: 'Reader-Other, serif' },
+  });
   assert.equal(doc.messages.filter((message) => message.type === 'pages').length, before);
   callbacks.at(-1)?.();
   assert.equal(doc.messages.filter((message) => message.type === 'pages').at(-1)?.layoutRevision, 4);
@@ -38,15 +98,44 @@ test('atomic preparation waits for selected font before measuring the supplied l
 
 test('atomic preparation supersedes an earlier font callback and measures only the latest size', () => {
   const callbacks: (() => void)[] = [];
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => callbacks.push(callback), false);
+  const doc = documentRuntime(
+    'paginated',
+    'slide',
+    'horizontal',
+    false,
+    (callback) => callbacks.push(callback),
+    false,
+  );
   const api = doc.window.__reader;
-  api.prepareLayout({ layoutRevision: 0, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  api.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   callbacks.shift()?.(); // installation's initial ready callback
   doc.messages.length = 0;
-  api.prepareLayout({ layoutRevision: 1, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '@font-face { }', stack: 'First, serif' } });
-  api.prepareLayout({ layoutRevision: 2, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: { '--font-size': '20px' }, font: { faces: '@font-face { }', stack: 'Second, serif' } });
+  api.prepareLayout({
+    layoutRevision: 1,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '@font-face { }', stack: 'First, serif' },
+  });
+  api.prepareLayout({
+    layoutRevision: 2,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: { '--font-size': '20px' },
+    font: { faces: '@font-face { }', stack: 'Second, serif' },
+  });
   callbacks[1]();
-  assert.equal(doc.messages.some((message) => message.type === 'pages'), false, 'the superseded readiness callback cannot measure');
+  assert.equal(
+    doc.messages.some((message) => message.type === 'pages'),
+    false,
+    'the superseded readiness callback cannot measure',
+  );
   callbacks[2]();
   assert.equal(doc.messages.filter((message) => message.type === 'pages').at(-1)?.layoutRevision, 2);
   assert.equal(doc.vars.get('--font-size'), '20px');
@@ -55,16 +144,35 @@ test('atomic preparation supersedes an earlier font callback and measures only t
 
 test('capture emits the current text midpoint before applying new layout variables', () => {
   const doc = documentRuntime('continuous', 'slide', 'horizontal', false, undefined, false);
-  doc.window.__reader.prepareLayout({ layoutRevision: 0, navigationRevision: 0, flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 0,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   doc.messages.length = 0;
   doc.window.__reader.capturePosition({ layoutRevision: 3, navigationRevision: 0 });
   const capture = doc.messages.find((message) => message.type === 'layoutCapture');
   assert.equal(doc.vars.has('--font-size'), false, 'capture does not apply layout variables');
-  doc.window.__reader.prepareLayout({ layoutRevision: 3, navigationRevision: 0, flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: { '--font-size': '24px' }, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 3,
+    navigationRevision: 0,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: { '--font-size': '24px' },
+    font: { faces: '', stack: 'serif' },
+  });
   assert.ok(capture);
-  assert.deepEqual(capture?.location, { kind: 'text', chapterIndex: 0, charOffset: 0 });
+  assert.equal(
+    capture?.location,
+    null,
+    'capture does not invent a text offset when caret geometry is unavailable',
+  );
   assert.equal(doc.vars.get('--font-size'), '24px');
-  assert.ok(doc.messages.indexOf(capture!) < doc.messages.findIndex((message) => message.type === 'pages' || message.type === 'continuousLayout'));
+  assert.ok(
+    doc.messages.indexOf(capture!) <
+      doc.messages.findIndex((message) => message.type === 'pages' || message.type === 'continuousLayout'),
+  );
 });
 
 test('capture settles an active swipe to its committed page before sampling', () => {
@@ -72,12 +180,18 @@ test('capture settles an active swipe to its committed page before sampling', ()
   doc.window.__reader.showPage(2, 0);
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }),
+  );
   doc.setTime(200);
   doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
   const capture = doc.messages.filter((message) => message.type === 'layoutCapture').at(-1);
   assert.ok(capture, 'capture is emitted while handling the active gesture');
-  assert.equal(doc.viewport.scrollLeft, 377.28125, 'cancelled local drag returns to its committed page before capture');
+  assert.equal(
+    doc.viewport.scrollLeft,
+    377.28125,
+    'cancelled local drag returns to its committed page before capture',
+  );
 });
 
 test('capture always completes with a null location when current geometry is unavailable', () => {
@@ -92,12 +206,31 @@ test('capture always completes with a null location when current geometry is una
 
 test('geometry signals during preparation defer until fonts are ready without preparation-only events', () => {
   const callbacks: (() => void)[] = [];
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => callbacks.push(callback), false);
-  doc.window.__reader.prepareLayout({ layoutRevision: 0, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  const doc = documentRuntime(
+    'paginated',
+    'slide',
+    'horizontal',
+    false,
+    (callback) => callbacks.push(callback),
+    false,
+  );
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   callbacks[1]?.(); // initial preparation; callbacks[0] is install readiness
   doc.window.__reader.showPage(1, 0);
   const initial = doc.messages.filter((message) => message.type === 'geometryChanged').length;
-  doc.window.__reader.prepareLayout({ layoutRevision: 1, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 1,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   doc.image.dispatchEvent(new Event('load'));
   doc.frame(16);
   assert.equal(doc.messages.filter((message) => message.type === 'geometryChanged').length, initial);
@@ -108,24 +241,69 @@ test('geometry signals during preparation defer until fonts are ready without pr
 
 test('atomic preparation ignores readiness after navigation has advanced', () => {
   let ready!: () => void;
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => { ready = callback; }, false);
+  const doc = documentRuntime(
+    'paginated',
+    'slide',
+    'horizontal',
+    false,
+    (callback) => {
+      ready = callback;
+    },
+    false,
+  );
   const api = doc.window.__reader;
-  api.prepareLayout({ layoutRevision: 0, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  api.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   ready();
   doc.messages.length = 0;
-  api.prepareLayout({ layoutRevision: 1, navigationRevision: 2, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  api.prepareLayout({
+    layoutRevision: 1,
+    navigationRevision: 2,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   api.syncNavigation(3);
   ready();
-  assert.equal(doc.messages.some((message) => message.type === 'pages'), false);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'pages'),
+    false,
+  );
 });
 
 test('image load during atomic preparation cannot trigger intermediate geometry', () => {
   let ready!: () => void;
-  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, (callback) => { ready = callback; }, false);
-  doc.window.__reader.prepareLayout({ layoutRevision: 0, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  const doc = documentRuntime(
+    'paginated',
+    'slide',
+    'horizontal',
+    false,
+    (callback) => {
+      ready = callback;
+    },
+    false,
+  );
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   ready();
   const before = doc.messages.filter((message) => message.type === 'pages').length;
-  doc.window.__reader.prepareLayout({ layoutRevision: 1, navigationRevision: 0, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: { '--font-size': '20px' }, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 1,
+    navigationRevision: 0,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: { '--font-size': '20px' },
+    font: { faces: '', stack: 'serif' },
+  });
   doc.image.dispatchEvent(new Event('load'));
   doc.frame(16);
   assert.equal(doc.messages.filter((message) => message.type === 'pages').length, before);
@@ -135,19 +313,42 @@ test('image load during atomic preparation cannot trigger intermediate geometry'
 
 test('flow remeasurement carries the store layout revision', () => {
   const doc = documentRuntime('paginated');
-  doc.window.__reader.prepareLayout({ layoutRevision: 9, navigationRevision: 2, flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
-  assert.equal(doc.messages.filter((message) => message.type === 'continuousLayout').at(-1)?.layoutRevision, 9);
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 9,
+    navigationRevision: 2,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'continuousLayout').at(-1)?.layoutRevision,
+    9,
+  );
 });
 
 test('continuous layout emits absolute chapter starts, chapter-scoped anchors, and digest lengths together', () => {
   const doc = documentRuntime('continuous', 'slide', 'horizontal', false, undefined, false);
   doc.setPaddingTop(12);
-  doc.setMeasuredElements(2, [], [{
-    nodeType: 1, tagName: 'A', childNodes: [],
-    getAttribute: (name: string) => name === 'id' ? 'section' : name === 'name' ? 'legacy-name' : null,
-    getClientRects: () => [{ left: 0, right: 0, width: 0, top: 1225, bottom: 1225, height: 0 }],
-  }]);
-  doc.window.__reader.prepareLayout({ layoutRevision: 0, navigationRevision: 4, flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  doc.setMeasuredElements(
+    2,
+    [],
+    [
+      {
+        nodeType: 1,
+        tagName: 'A',
+        childNodes: [],
+        getAttribute: (name: string) => (name === 'id' ? 'section' : name === 'name' ? 'legacy-name' : null),
+        getClientRects: () => [{ left: 0, right: 0, width: 0, top: 1225, bottom: 1225, height: 0 }],
+      },
+    ],
+  );
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 4,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   const layout = doc.messages.find((message) => message.type === 'continuousLayout');
   assert.equal(layout?.layoutRevision, 0);
   assert.deepEqual(layout?.measurement?.chapterStarts, [0, 788, 1088]);
@@ -173,11 +374,16 @@ test('the document measures fractional-width columns without choosing a page', (
   assert.equal(map?.textPages?.[1], true);
   assert.equal(map?.textPages?.[3], false, 'the image-only chapter page is explicitly marked textless');
   assert.deepEqual(map?.measuredPages?.[0]?.textRanges, [{ chapterIndex: 0, startOffset: 0, endOffset: 39 }]);
-  assert.deepEqual(map?.measuredPages?.[1]?.textRanges, [{ chapterIndex: 0, startOffset: 39, endOffset: 79 }]);
+  assert.deepEqual(map?.measuredPages?.[1]?.textRanges, [
+    { chapterIndex: 0, startOffset: 39, endOffset: 79 },
+  ]);
   assert.deepEqual(map?.measuredPages?.[3]?.textRanges, [], 'image-only page has no text range');
   assert.ok(doc.rangeQueries < 40, `long text uses sublinear range queries, got ${doc.rangeQueries}`);
   assert.equal(map?.chapterFirstPage?.[0], 1, 'the first chapter begins on the first rendered page');
-  assert.equal(doc.messages.some((message) => message.type === 'progress'), false);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'progress'),
+    false,
+  );
 });
 
 test('image-only pages and spanning images report structured identity and vertical fractions', () => {
@@ -192,7 +398,10 @@ test('image-only pages and spanning images report structured identity and vertic
   const map = doc.messages.filter((message) => message.type === 'pages').at(-1);
   const occurrences = map?.measuredPages?.flatMap((page) => page.imageOccurrences) ?? [];
   assert.equal(map?.measuredPages?.[3]?.textRanges.length, 0);
-  assert.deepEqual([...new Set(occurrences.map((item) => JSON.stringify(item.identity)))].sort(), ['{\"kind\":\"ordinal\",\"ordinal\":0}', '{\"kind\":\"ordinal\",\"ordinal\":1}']);
+  assert.deepEqual([...new Set(occurrences.map((item) => JSON.stringify(item.identity)))].sort(), [
+    '{\"kind\":\"ordinal\",\"ordinal\":0}',
+    '{\"kind\":\"ordinal\",\"ordinal\":1}',
+  ]);
   assert.ok(occurrences.every(({ startFraction, endFraction }) => startFraction === 0 && endFraction === 1));
   assert.ok(occurrences.length > 2, 'the wide image is reported on each horizontally intersected page');
 });
@@ -206,32 +415,164 @@ test('image fractions follow cumulative fragment heights when WebKit fragments s
     top += height;
     return rect;
   });
-  doc.setMeasuredElements(2, [{
-    id: 'fragmented',
-    getBoundingClientRect: () => ({ left: 1131, right: 1200, width: 69, top: 10, bottom: 810, height: 800 }),
-    getClientRects: () => fragments,
-  }]);
+  doc.setMeasuredElements(2, [
+    {
+      id: 'fragmented',
+      getBoundingClientRect: () => ({
+        left: 1131,
+        right: 1200,
+        width: 69,
+        top: 10,
+        bottom: 810,
+        height: 800,
+      }),
+      getClientRects: () => fragments,
+    },
+  ]);
   doc.window.__reader.measure();
-  const occurrences = doc.messages.filter((message) => message.type === 'pages').at(-1)?.measuredPages?.flatMap((page) => page.imageOccurrences) ?? [];
-  const intervals = [...new Map(occurrences.map(({ startFraction, endFraction }) => [`${startFraction}:${endFraction}`, [startFraction, endFraction]])).values()];
-  assert.deepEqual(intervals, [[0, 0.125], [0.125, 0.5], [0.5, 0.875], [0.875, 1]]);
+  const occurrences =
+    doc.messages
+      .filter((message) => message.type === 'pages')
+      .at(-1)
+      ?.measuredPages?.flatMap((page) => page.imageOccurrences) ?? [];
+  const intervals = [
+    ...new Map(
+      occurrences.map(({ startFraction, endFraction }) => [
+        `${startFraction}:${endFraction}`,
+        [startFraction, endFraction],
+      ]),
+    ).values(),
+  ];
+  assert.deepEqual(intervals, [
+    [0, 0.125],
+    [0.125, 0.5],
+    [0.5, 0.875],
+    [0.875, 1],
+  ]);
 });
 
 test('anchors keep chapter scope and use individual fragmented rect pages', () => {
   const doc = documentRuntime('paginated');
   const target = (chapter: number) => ({
-    getAttribute: (name: string) => name === 'id' ? 'duplicate' : null,
-    getClientRects: () => [{ left: chapter === 0 ? 0 : 754, right: chapter === 0 ? 20 : 774, width: 20, top: 0, bottom: 20, height: 20 }, { left: 1508, right: 1528, width: 20, top: 0, bottom: 20, height: 20 }],
+    getAttribute: (name: string) => (name === 'id' ? 'duplicate' : null),
+    getClientRects: () => [
+      {
+        left: chapter === 0 ? 0 : 754,
+        right: chapter === 0 ? 20 : 774,
+        width: 20,
+        top: 0,
+        bottom: 20,
+        height: 20,
+      },
+      { left: 1508, right: 1528, width: 20, top: 0, bottom: 20, height: 20 },
+    ],
     getBoundingClientRect: () => ({ left: 0, right: 20, width: 20, top: 0, bottom: 20, height: 20 }),
   });
   doc.setMeasuredElements(0, [], [target(0)]);
   doc.setMeasuredElements(1, [], [target(1)]);
   doc.window.__reader.measure();
   const anchors = doc.messages.filter((message) => message.type === 'pages').at(-1)?.anchors ?? [];
-  assert.deepEqual(anchors.filter((anchor) => anchor.name === 'duplicate'), [
-    { chapterIndex: 0, name: 'duplicate', page: 1 },
-    { chapterIndex: 1, name: 'duplicate', page: 2 },
+  assert.deepEqual(
+    anchors.filter((anchor) => anchor.name === 'duplicate'),
+    [
+      { chapterIndex: 0, name: 'duplicate', page: 1 },
+      { chapterIndex: 1, name: 'duplicate', page: 2 },
+    ],
+  );
+});
+
+test('visible pending images report on placement, deduplicate paths, and carry document identity', () => {
+  const doc = documentRuntime('paginated');
+  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
+  doc.addVisibleImage('images/test.svg', {
+    left: 130, right: 230, width: 100, top: 50, bottom: 150, height: 100,
+  });
+  doc.addVisibleImage('images/loaded.svg', {
+    left: 150, right: 250, width: 100, top: 50, bottom: 150, height: 100,
+  }, false);
+  doc.addVisibleImage('images/no-geometry.svg', {
+    left: 0, right: 0, width: 0, top: 50, bottom: 50, height: 0,
+  });
+  doc.window.__reader.showPage(1, 0);
+  const report = doc.messages.find((message) => message.type === 'visibleImages');
+  assert.deepEqual(report?.paths, ['images/test.svg']);
+  assert.equal(report?.documentId, 'test-document');
+  assert.equal(report?.layoutRevision, 0);
+  assert.equal(report?.navigationRevision, 0);
+});
+
+test('visible pending images update once per changed visible set after scrolling', () => {
+  const doc = documentRuntime('continuous');
+  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
+  doc.window.__reader.showScroll(0);
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, [
+    'images/test.svg',
   ]);
+  const before = doc.messages.filter((message) => message.type === 'visibleImages').length;
+  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
+  doc.window.dispatchEvent(new Event('scroll'));
+  doc.frame(16);
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'visibleImages').length,
+    before,
+    'unchanged visible identities do not send another message',
+  );
+  doc.setImageRect({ left: 20, right: 120, width: 100, top: 800, bottom: 900, height: 100 });
+  doc.window.dispatchEvent(new Event('scroll'));
+  doc.frame(16);
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, []);
+});
+
+test('placement checks image visibility again on the next frame without scrolling', () => {
+  const doc = documentRuntime('continuous');
+  doc.setImageRect({ left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 });
+  doc.window.__reader.showScroll(0, 0, 0);
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, []);
+  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
+  doc.frame(16);
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, ['images/test.svg']);
+});
+
+test('the same visible images are reported again after navigation changes', () => {
+  const doc = documentRuntime('continuous');
+  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
+  doc.window.__reader.showScroll(0, 0, 0);
+  doc.window.__reader.showScroll(0, 1, 1);
+  const reports = doc.messages.filter((message) => message.type === 'visibleImages');
+  assert.equal(reports.length, 2);
+  assert.equal(reports[1].navigationRevision, 1);
+  assert.deepEqual(reports[1].paths, ['images/test.svg']);
+});
+
+test('continuous scroll acknowledgments report actual progress for changed and unchanged positions', () => {
+  const doc = documentRuntime('continuous');
+  doc.setVisibleDimensions(4000, 300);
+
+  doc.window.__reader.showScroll(600, 0, 20);
+  assert.equal(doc.scroller.scrollTop, 600);
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'scrollApplied').at(-1)?.progress, {
+    mode: 'continuous',
+    fraction: 0.5,
+  });
+
+  doc.window.__reader.showScroll(600, 0, 21);
+  assert.equal(doc.scroller.scrollTop, 600, 'the second request leaves scrollTop unchanged');
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'scrollApplied').at(-1)?.progress, {
+    mode: 'continuous',
+    fraction: 0.5,
+  });
+});
+
+test('continuous scroll acknowledgments report full progress when the scroll limit is zero', () => {
+  const doc = documentRuntime('continuous');
+  doc.scroller.scrollHeight = 300;
+  doc.scroller.clientHeight = 300;
+  doc.window.__reader.showScroll(0, 0, 22);
+  assert.equal(doc.scroller.scrollTop, 0);
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'scrollApplied').at(-1)?.progress, {
+    mode: 'continuous',
+    fraction: 1,
+  });
 });
 
 test('continuous showScroll marks the initial destination applied for geometry notifications', () => {
@@ -254,7 +595,10 @@ test('deferred paginated geometry notification precedes the first page acknowled
   doc.window.__reader.showPage(1, 0);
   const geometryIndex = doc.messages.findIndex((message) => message.type === 'geometryChanged');
   const appliedIndex = doc.messages.findIndex((message) => message.type === 'pageApplied');
-  assert.ok(geometryIndex >= 0 && geometryIndex < appliedIndex, 'host sees invalidated geometry before consuming the page acknowledgment');
+  assert.ok(
+    geometryIndex >= 0 && geometryIndex < appliedIndex,
+    'host sees invalidated geometry before consuming the page acknowledgment',
+  );
   const geometry = doc.messages[geometryIndex];
   assert.equal(geometry?.layoutRevision, 0);
   assert.equal(geometry?.navigationRevision, 0);
@@ -276,7 +620,12 @@ test('page acknowledgment immediately carries image identity and midpoint fracti
   doc.setMeasuredElements(0, [image]);
   doc.window.__reader.showPage(1, 0);
   const ack = doc.messages.find((message) => message.type === 'pageApplied');
-  assert.deepEqual(ack?.observation?.location, { kind: 'image', chapterIndex: 0, image: { kind: 'id', id: 'cover' }, imagePosition: 0.5 });
+  assert.deepEqual(ack?.observation?.location, {
+    kind: 'image',
+    chapterIndex: 0,
+    image: { kind: 'id', id: 'cover' },
+    imagePosition: 0.5,
+  });
   assert.equal(ack?.observation?.fraction, 0);
 });
 
@@ -284,6 +633,8 @@ test('requestObservation synchronously samples continuous viewport without waiti
   const doc = documentRuntime('continuous');
   doc.setCaret(doc.textNodes.first, 12);
   doc.setEndCaret(doc.textNodes.second, 18);
+  doc.setSectionBounds(1, { left: 754, right: 1131, width: 377, top: 600, bottom: 700, height: 100 });
+  doc.setTextGeometry((node) => [textBox(0, node === doc.textNodes.first ? 340 : 620)]);
   doc.window.__reader.showScroll(0);
   doc.messages.length = 0;
   doc.window.__reader.requestObservation({ requestId: 41 });
@@ -292,7 +643,11 @@ test('requestObservation synchronously samples continuous viewport without waiti
   assert.equal(requested?.requestId, 41);
   assert.deepEqual(requested?.observation?.location, { kind: 'text', chapterIndex: 0, charOffset: 12 });
   assert.deepEqual(requested?.observation?.viewportEnd, { kind: 'text', chapterIndex: 1, charOffset: 18 });
-  assert.equal(doc.messages.some((message) => message.type === 'location'), false, 'request does not wait for or trigger the debounced scroll message');
+  assert.equal(
+    doc.messages.some((message) => message.type === 'location'),
+    false,
+    'request does not wait for or trigger the debounced scroll message',
+  );
 });
 
 test('requestObservation returns null during a local drag', () => {
@@ -301,7 +656,9 @@ test('requestObservation returns null during a local drag', () => {
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
   doc.setTime(200);
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }),
+  );
   doc.window.__reader.requestObservation({ requestId: 42 });
   const requested = doc.messages.filter((message) => message.type === 'observationRequested').at(-1);
   assert.equal(requested?.requestId, 42);
@@ -312,6 +669,8 @@ test('scroll acknowledgment carries synchronous midpoint and independent viewpor
   const doc = documentRuntime('continuous');
   doc.setCaret(doc.textNodes.first, 10);
   doc.setEndCaret(doc.textNodes.second, 15);
+  doc.setSectionBounds(1, { left: 754, right: 1131, width: 377, top: 600, bottom: 700, height: 100 });
+  doc.setTextGeometry((node) => [textBox(0, node === doc.textNodes.first ? 340 : 620)]);
   doc.window.__reader.showScroll(0, 0, 7);
   const ack = doc.messages.find((message) => message.type === 'scrollApplied');
   assert.ok(ack?.observation, 'the command acknowledgment has an observation without waiting for a frame');
@@ -363,14 +722,25 @@ test('resize interrupts drag settlement with a pending semantic page but no stal
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
   doc.setTime(200);
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }),
+  );
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }),
+  );
   doc.resize(500, 10941);
   doc.frame(220);
   const changed = doc.messages.filter((message) => message.type === 'geometryChanged').at(-1);
   assert.equal(changed?.pendingDragPage, 2, 'the old-layout target is preserved for host semantic remapping');
-  assert.equal(doc.messages.some((message) => message.type === 'pageTurn' && message.phase === 'settled'), false);
-  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').length, appliedBefore, 'no stale page is committed to current/prior host state');
+  assert.equal(
+    doc.messages.some((message) => message.type === 'pageTurn' && message.phase === 'settled'),
+    false,
+  );
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'pageApplied').length,
+    appliedBefore,
+    'no stale page is committed to current/prior host state',
+  );
 });
 
 test('resize blocks a new local swipe and preserves the prior capture checkpoint', () => {
@@ -381,11 +751,22 @@ test('resize blocks a new local swipe and preserves the prior capture checkpoint
   doc.resize(500, 10941);
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
-  assert.equal(doc.messages.some((message) => message.type === 'pageTurn'), false, 'stale page geometry cannot commit a local turn');
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }),
+  );
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }),
+  );
+  assert.equal(
+    doc.messages.some((message) => message.type === 'pageTurn'),
+    false,
+    'stale page geometry cannot commit a local turn',
+  );
   doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'layoutCapture').at(-1)?.location, checkpoint);
+  assert.deepEqual(
+    doc.messages.filter((message) => message.type === 'layoutCapture').at(-1)?.location,
+    checkpoint,
+  );
 });
 
 test('resize checkpoint preserves image identity and vertical fraction', () => {
@@ -399,10 +780,18 @@ test('resize checkpoint preserves image identity and vertical fraction', () => {
   doc.window.__reader.showPage(1, 0);
   doc.window.__reader.capturePosition({ layoutRevision: 0, navigationRevision: 0 });
   const stable = doc.messages.filter((message) => message.type === 'layoutCapture').at(-1)?.location;
-  assert.deepEqual(stable, { kind: 'image', chapterIndex: 0, image: { kind: 'id', id: 'cover' }, imagePosition: 0.5 });
+  assert.deepEqual(stable, {
+    kind: 'image',
+    chapterIndex: 0,
+    image: { kind: 'id', id: 'cover' },
+    imagePosition: 0.5,
+  });
   doc.resize(500, 10941);
   doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'layoutCapture').at(-1)?.location, stable);
+  assert.deepEqual(
+    doc.messages.filter((message) => message.type === 'layoutCapture').at(-1)?.location,
+    stable,
+  );
 });
 
 test('image and resize signals coalesce into one identified geometry event', () => {
@@ -427,59 +816,110 @@ test('image load bursts are deferred throughout a gesture and coalesced afterwar
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.image.dispatchEvent(new Event('load')); // queues a geometry notification immediately before the gesture
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }),
+  );
   doc.image.dispatchEvent(new Event('load'));
   doc.image.dispatchEvent(new Event('load'));
   doc.frame(16);
-  assert.equal(doc.messages.filter((message) => message.type === 'geometryChanged').length, initialEvents,
-    'image signals do not report geometry during finger tracking');
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }));
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'geometryChanged').length,
+    initialEvents,
+    'image signals do not report geometry during finger tracking',
+  );
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(80)] }),
+  );
   doc.frame(40);
   doc.image.dispatchEvent(new Event('load'));
   doc.image.dispatchEvent(new Event('load'));
   doc.frame(1000);
-  assert.equal(doc.messages.filter((message) => message.type === 'geometryChanged').length, initialEvents + 1,
-    'deferred notifications emit once motion settles, before its acknowledgment');
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'geometryChanged').length,
+    initialEvents + 1,
+    'deferred notifications emit once motion settles, before its acknowledgment',
+  );
   doc.frame(1016);
-  assert.equal(doc.messages.filter((message) => message.type === 'geometryChanged').length, initialEvents + 1,
-    'all image loads during one gesture produce only one event');
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'geometryChanged').length,
+    initialEvents + 1,
+    'all image loads during one gesture produce only one event',
+  );
 });
 
 test('document coordinates include the current horizontal scroll offset', () => {
   const doc = documentRuntime('paginated');
   doc.setScrollLeft(377.28125);
-  doc.setGeometry((index) => Math.floor(index / 40), [{
-    left: 0, right: 754, width: 754, top: 0, bottom: 700, height: 700,
-  }]);
+  doc.setGeometry(
+    (index) => Math.floor(index / 40),
+    [
+      {
+        left: 0,
+        right: 754,
+        width: 754,
+        top: 0,
+        bottom: 700,
+        height: 700,
+      },
+    ],
+  );
   doc.messages.length = 0;
   doc.window.__reader.measure();
   const map = doc.messages.find((message) => message.type === 'pages');
   assert.equal(map?.chapters?.[1], 0);
   assert.equal(map?.offsets?.[1], 0, 'the first visible character maps at local chapter offset zero');
-  assert.equal(map?.offsets?.[2], 39, 'the next page maps to the character at its own start, excluding the soft hyphen');
+  assert.equal(
+    map?.offsets?.[2],
+    39,
+    'the next page maps to the character at its own start, excluding the soft hyphen',
+  );
 });
 
 test('textless pages inherit neighboring text offsets and stay monotonic across reflow', () => {
   const doc = documentRuntime('paginated');
   const pageWidth = 377.28125;
-  doc.setGeometry((index) => index < 40 ? 0 : 4, [{
-    left: 0, right: pageWidth * 6, width: pageWidth * 6, top: 0, bottom: 700, height: 700,
-  }]);
+  doc.setGeometry(
+    (index) => (index < 40 ? 0 : 4),
+    [
+      {
+        left: 0,
+        right: pageWidth * 6,
+        width: pageWidth * 6,
+        top: 0,
+        bottom: 700,
+        height: 700,
+      },
+    ],
+  );
   doc.setLaterPages(6, 7);
   doc.window.__reader.measure();
   let map = doc.messages.filter((message) => message.type === 'pages').at(-1);
   assert.deepEqual(map?.offsets?.slice(0, 6), [0, 0, 0, 0, 39, 39]);
-  assert.ok(map?.offsets?.slice(0, 6).every((offset, index, offsets) => index === 0 || offset >= offsets[index - 1]));
+  assert.ok(
+    map?.offsets?.slice(0, 6).every((offset, index, offsets) => index === 0 || offset >= offsets[index - 1]),
+  );
 
   // A reflow moves the second text run, but image pages retain a useful
   // chapter-local neighbor offset rather than resetting to zero.
-  doc.setGeometry((index) => index < 20 ? 0 : 3, [{
-    left: 0, right: pageWidth * 6, width: pageWidth * 6, top: 0, bottom: 700, height: 700,
-  }]);
+  doc.setGeometry(
+    (index) => (index < 20 ? 0 : 3),
+    [
+      {
+        left: 0,
+        right: pageWidth * 6,
+        width: pageWidth * 6,
+        top: 0,
+        bottom: 700,
+        height: 700,
+      },
+    ],
+  );
   doc.window.__reader.measure();
   map = doc.messages.filter((message) => message.type === 'pages').at(-1);
   assert.deepEqual(map?.offsets?.slice(0, 6), [0, 0, 0, 20, 20, 20]);
-  assert.ok(map?.offsets?.slice(0, 6).every((offset, index, offsets) => index === 0 || offset >= offsets[index - 1]));
+  assert.ok(
+    map?.offsets?.slice(0, 6).every((offset, index, offsets) => index === 0 || offset >= offsets[index - 1]),
+  );
 });
 
 test('link messages include the clicked link chapter', () => {
@@ -492,17 +932,33 @@ test('link messages include the clicked link chapter', () => {
 
 test('paginated anchors are measured chapter-scoped data, not WebView navigation decisions', () => {
   const doc = documentRuntime('paginated');
-  doc.setMeasuredElements(1, [], [
-    { getAttribute: (name: string) => name === 'id' ? 'duplicate' : null,
-      getClientRects: () => [{ left: 800, right: 820, width: 20, top: 0, bottom: 20, height: 20 }] },
-  ]);
+  doc.setMeasuredElements(
+    1,
+    [],
+    [
+      {
+        getAttribute: (name: string) => (name === 'id' ? 'duplicate' : null),
+        getClientRects: () => [{ left: 800, right: 820, width: 20, top: 0, bottom: 20, height: 20 }],
+      },
+    ],
+  );
   doc.setScrollLeft(2 * 377.28125);
   doc.window.__reader.measure();
   const pages = doc.messages.filter((item) => item.type === 'pages').at(-1);
-  assert.ok(pages?.anchors?.some((anchor) => anchor.chapterIndex === 1 && anchor.name === 'duplicate' && anchor.page === 5));
-  assert.equal('resolveAnchor' in doc.window.__reader, false,
-    'the runtime exposes no on-demand anchor resolver; the measured snapshot is authoritative');
-  assert.equal(doc.messages.some((item) => item.type === 'anchorPage'), false);
+  assert.ok(
+    pages?.anchors?.some(
+      (anchor) => anchor.chapterIndex === 1 && anchor.name === 'duplicate' && anchor.page === 5,
+    ),
+  );
+  assert.equal(
+    'resolveAnchor' in doc.window.__reader,
+    false,
+    'the runtime exposes no on-demand anchor resolver; the measured snapshot is authoritative',
+  );
+  assert.equal(
+    doc.messages.some((item) => item.type === 'anchorPage'),
+    false,
+  );
 });
 
 test('offset resolution is scoped to the requested chapter', () => {
@@ -518,11 +974,17 @@ test('saved text offset centers its character while default chapter and TOC offs
   doc.setVisibleDimensions(4000, 300);
   doc.setPaddingTop(12);
   doc.window.__reader.resolveOffset(25, 1, 0, 'center');
-  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top, 710,
-    'the text range center is placed at y=150 without subtracting body padding');
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top,
+    710,
+    'the text range center is placed at y=150 without subtracting body padding',
+  );
   doc.window.__reader.resolveOffset(0, 1, 0, 'top');
-  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top, 788,
-    'explicit TOC/chapter targets preserve top alignment');
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top,
+    788,
+    'explicit TOC/chapter targets preserve top alignment',
+  );
 });
 
 test('text midpoint restore round-trips at a 300px viewport without padding drift', () => {
@@ -538,8 +1000,11 @@ test('text midpoint restore round-trips at a 300px viewport without padding drif
   doc.setTextRect(449 - (top - doc.scroller.scrollTop), 28);
   doc.scroller.scrollTop = top;
   resolve();
-  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top, top,
-    'the second restore emits the same scroll command rather than oscillating');
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top,
+    top,
+    'the second restore emits the same scroll command rather than oscillating',
+  );
 
   doc.setPaddingTop(24);
   doc.setTextRect(154, 28); // The DOM target moves with the changed page padding.
@@ -549,8 +1014,11 @@ test('text midpoint restore round-trips at a 300px viewport without padding drif
   doc.setTextRect(154 - (top - 2193), 28);
   doc.scroller.scrollTop = top;
   resolve();
-  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top, top,
-    'changing body padding shifts the target once, then remains stable');
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top,
+    top,
+    'changing body padding shifts the target once, then remains stable',
+  );
 });
 
 test('zero offset in an image-only chapter resolves to its section start', () => {
@@ -576,8 +1044,13 @@ test('continuous offsets beyond chapter text still resolve', () => {
   const doc = documentRuntime('continuous');
   assert.equal(doc.window.__reader.resolveOffset(9999, 1), true);
   assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.chapter, 1);
-  assert.equal(doc.window.__reader.resolveOffset(9999, 2), true);
-  assert.equal(doc.messages.filter((item) => item.type === 'offsetScroll').at(-1)?.top, 1100);
+  const before = doc.messages.filter((item) => item.type === 'offsetScroll').length;
+  assert.equal(doc.window.__reader.resolveOffset(9999, 2), false);
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'offsetScroll').length,
+    before,
+    'an image-only chapter has no text geometry to restore',
+  );
 });
 
 test('paginated image-only pages report their mapped chapter and offset', () => {
@@ -596,29 +1069,41 @@ test('continuous image-only sections report geometry when the caret misses text'
   doc.setSectionBounds(2, { left: 1131, right: 1508, width: 377, top: 20, bottom: 650, height: 630 });
   doc.window.__reader.showScroll(0);
   const location = doc.messages.filter((message) => message.type === 'location').at(-1);
-  assert.equal(location?.chapter, 2);
-  assert.equal(location?.charOffset, 0);
+  assert.equal(location, undefined, 'no midpoint image or text means no logical location');
 });
 
 test('visible midpoint sampling stays fixed as the auto-height reader rect scrolls', () => {
   const doc = documentRuntime('continuous');
   doc.setVisibleDimensions(4000, 300, -1800);
   const image = {
-    nodeType: 1, tagName: 'IMG', childNodes: [], id: 'scrolled-image', parentNode: null as unknown,
+    nodeType: 1,
+    tagName: 'IMG',
+    childNodes: [],
+    id: 'scrolled-image',
+    parentNode: null as unknown,
     getBoundingClientRect: () => ({ left: 100, right: 250, width: 150, top: 100, bottom: 200, height: 100 }),
     getClientRects: () => [{ left: 100, right: 250, width: 150, top: 100, bottom: 200, height: 100 }],
   };
   doc.setMeasuredElements(0, [image]);
   doc.window.__reader.showScroll(0);
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'location').at(-1)?.location, {
-    kind: 'image', chapterIndex: 0, image: { kind: 'id', id: 'scrolled-image' }, imagePosition: 0.5,
-  }, 'sampling uses the fixed screen midpoint even when the whole-book rect starts far above it');
+  assert.deepEqual(
+    doc.messages.filter((message) => message.type === 'location').at(-1)?.location,
+    {
+      kind: 'image',
+      chapterIndex: 0,
+      image: { kind: 'id', id: 'scrolled-image' },
+      imagePosition: 0.5,
+    },
+    'sampling uses the fixed screen midpoint even when the whole-book rect starts far above it',
+  );
 });
 
 test('continuous saved text location uses the viewport midpoint while progress end can cross chapters', () => {
   const doc = documentRuntime('continuous');
   doc.setCaret(doc.textNodes.first, 11);
   doc.setEndCaret(doc.textNodes.second, 7);
+  doc.setSectionBounds(1, { left: 754, right: 1131, width: 377, top: 600, bottom: 700, height: 100 });
+  doc.setTextGeometry((node) => [textBox(0, node === doc.textNodes.first ? 340 : 620)]);
   doc.window.__reader.showScroll(0);
   const location = doc.messages.filter((message) => message.type === 'location').at(-1);
   assert.equal(doc.caretPoints[0]?.x, 188.5);
@@ -643,14 +1128,21 @@ test('image location uses the midpoint image, not an offscreen cover intersectin
   doc.window.__reader.showScroll(0);
   const location = doc.messages.filter((message) => message.type === 'location').at(-1)?.location;
   assert.deepEqual(location, {
-    kind: 'image', chapterIndex: 0, image: { kind: 'id', id: 'midpoint-image' }, imagePosition: 0.5,
+    kind: 'image',
+    chapterIndex: 0,
+    image: { kind: 'id', id: 'midpoint-image' },
+    imagePosition: 0.5,
   });
 });
 
 test('visible end during an image uses the preceding chapter text insertion offset', () => {
   const doc = documentRuntime('continuous');
   const image = {
-    nodeType: 1, tagName: 'IMG', childNodes: [], id: 'visible-figure', parentNode: null as unknown,
+    nodeType: 1,
+    tagName: 'IMG',
+    childNodes: [],
+    id: 'visible-figure',
+    parentNode: null as unknown,
     getBoundingClientRect: () => ({ left: 100, right: 250, width: 150, top: 250, bottom: 800, height: 550 }),
     getClientRects: () => [{ left: 100, right: 250, width: 150, top: 250, bottom: 800, height: 550 }],
   };
@@ -660,10 +1152,21 @@ test('visible end during an image uses the preceding chapter text insertion offs
   const report = doc.messages.filter((message) => message.type === 'location').at(-1);
   assert.equal(report?.location?.kind, 'image', 'logical image progress remains image-based');
   assert.equal(report?.visibleEndChapter, 0);
-  assert.equal(report?.visibleEnd, 81, 'visible text progress reaches the digest insertion point after the preceding paragraph');
-  assert.deepEqual(report?.viewportEnd, {
-    kind: 'image', chapterIndex: 0, image: { kind: 'id', id: 'visible-figure' }, imagePosition: 0.8163636363636364,
-  }, 'the logical viewport endpoint preserves the image occurrence and vertical position');
+  assert.equal(
+    report?.visibleEnd,
+    81,
+    'visible text progress reaches the digest insertion point after the preceding paragraph',
+  );
+  assert.deepEqual(
+    report?.viewportEnd,
+    {
+      kind: 'image',
+      chapterIndex: 0,
+      image: { kind: 'id', id: 'visible-figure' },
+      imagePosition: 0.8163636363636364,
+    },
+    'the logical viewport endpoint preserves the image occurrence and vertical position',
+  );
 });
 
 test('continuous image restore resolves the identity and vertical fraction to a scroll command', () => {
@@ -678,11 +1181,24 @@ test('continuous image restore resolves the identity and vertical fraction to a 
   doc.setVisibleDimensions(4000, 300);
   doc.setPaddingTop(12);
   doc.setMeasuredElements(2, [image]);
-  assert.equal(doc.window.__reader.resolveImage({
-    kind: 'image', chapterIndex: 2, image: { kind: 'id', id: 'figure' }, imagePosition: 0.25,
-  }, 0), true);
+  assert.equal(
+    doc.window.__reader.resolveImage(
+      {
+        kind: 'image',
+        chapterIndex: 2,
+        image: { kind: 'id', id: 'figure' },
+        imagePosition: 0.25,
+      },
+      0,
+    ),
+    true,
+  );
   const message = doc.messages.filter((item) => item.type === 'imageScroll').at(-1);
-  assert.equal(message?.top, 750, 'the saved point is centered in the visible 300px frame, not the 4000px scroll container');
+  assert.equal(
+    message?.top,
+    750,
+    'the saved point is centered in the visible 300px frame, not the 4000px scroll container',
+  );
   assert.equal(message?.navigationRevision, 0);
 });
 
@@ -693,18 +1209,28 @@ test('continuous fragmented image restore uses cumulative fragment-height fracti
     { left: 20, right: 180, width: 160, top: 1200, bottom: 1500, height: 300 },
   ];
   const image = {
-    id: 'fragmented-restore', parentNode: null as unknown,
+    id: 'fragmented-restore',
+    parentNode: null as unknown,
     getBoundingClientRect: () => ({ left: 20, right: 180, width: 160, top: 800, bottom: 1500, height: 700 }),
     getClientRects: () => fragments,
   };
   doc.setVisibleDimensions(4000, 300);
   doc.setPaddingTop(12);
   doc.setMeasuredElements(2, [image]);
-  doc.window.__reader.resolveImage({
-    kind: 'image', chapterIndex: 2, image: { kind: 'id', id: 'fragmented-restore' }, imagePosition: 0.75,
-  }, 0);
-  assert.equal(doc.messages.filter((item) => item.type === 'imageScroll').at(-1)?.top, 1250,
-    '75% maps 200px into the second fragment, then centers at visible viewport y=150');
+  doc.window.__reader.resolveImage(
+    {
+      kind: 'image',
+      chapterIndex: 2,
+      image: { kind: 'id', id: 'fragmented-restore' },
+      imagePosition: 0.75,
+    },
+    0,
+  );
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'imageScroll').at(-1)?.top,
+    1250,
+    '75% maps 200px into the second fragment, then centers at visible viewport y=150',
+  );
 });
 
 test('image midpoint restore round-trips at a 300px viewport without padding drift', () => {
@@ -714,12 +1240,27 @@ test('image midpoint restore round-trips at a 300px viewport without padding dri
   doc.scroller.scrollTop = 1880;
   let imageTop = 449;
   const image = {
-    id: 'round-trip', parentNode: null as unknown,
-    getBoundingClientRect: () => ({ left: 20, right: 180, width: 160, top: imageTop, bottom: imageTop + 400, height: 400 }),
-    getClientRects: () => [{ left: 20, right: 180, width: 160, top: imageTop, bottom: imageTop + 400, height: 400 }],
+    id: 'round-trip',
+    parentNode: null as unknown,
+    getBoundingClientRect: () => ({
+      left: 20,
+      right: 180,
+      width: 160,
+      top: imageTop,
+      bottom: imageTop + 400,
+      height: 400,
+    }),
+    getClientRects: () => [
+      { left: 20, right: 180, width: 160, top: imageTop, bottom: imageTop + 400, height: 400 },
+    ],
   };
   doc.setMeasuredElements(2, [image]);
-  const location = { kind: 'image' as const, chapterIndex: 2, image: { kind: 'id' as const, id: 'round-trip' }, imagePosition: 0.25 };
+  const location = {
+    kind: 'image' as const,
+    chapterIndex: 2,
+    image: { kind: 'id' as const, id: 'round-trip' },
+    imagePosition: 0.25,
+  };
   const resolve = () => doc.window.__reader.resolveImage(location, 0);
   resolve();
   let top = doc.messages.filter((item) => item.type === 'imageScroll').at(-1)!.top!;
@@ -727,8 +1268,11 @@ test('image midpoint restore round-trips at a 300px viewport without padding dri
   imageTop -= top - doc.scroller.scrollTop;
   doc.scroller.scrollTop = top;
   resolve();
-  assert.equal(doc.messages.filter((item) => item.type === 'imageScroll').at(-1)?.top, top,
-    'the saved image point remains centered after reopening');
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'imageScroll').at(-1)?.top,
+    top,
+    'the saved image point remains centered after reopening',
+  );
 
   imageTop += 12; // Body padding changes, moving the image in document flow.
   doc.setPaddingTop(24);
@@ -738,29 +1282,43 @@ test('image midpoint restore round-trips at a 300px viewport without padding dri
   imageTop -= top - doc.scroller.scrollTop;
   doc.scroller.scrollTop = top;
   resolve();
-  assert.equal(doc.messages.filter((item) => item.type === 'imageScroll').at(-1)?.top, top,
-    'the padding shift is applied once, with no accumulating -12px error');
+  assert.equal(
+    doc.messages.filter((item) => item.type === 'imageScroll').at(-1)?.top,
+    top,
+    'the padding shift is applied once, with no accumulating -12px error',
+  );
 });
 
-test('continuous image restore falls back to the chapter start when identity is missing', () => {
+test('continuous image restore reports failure without fabricating chapter geometry', () => {
   const doc = documentRuntime('continuous');
-  assert.equal(doc.window.__reader.resolveImage({
-    kind: 'image', chapterIndex: 2, image: { kind: 'id', id: 'removed-image' }, imagePosition: 0.5,
-  }, 0), false);
-  const message = doc.messages.filter((item) => item.type === 'imageScroll').at(-1);
-  assert.equal(message?.top, 1100);
+  assert.equal(
+    doc.window.__reader.resolveImage(
+      {
+        kind: 'image',
+        chapterIndex: 2,
+        image: { kind: 'id', id: 'removed-image' },
+        imagePosition: 0.5,
+      },
+      0,
+    ),
+    false,
+  );
+  assert.equal(
+    doc.messages.some((item) => item.type === 'imageScroll'),
+    false,
+  );
 });
 
-test('continuous image-only section does not borrow a caret from another chapter', () => {
+test('continuous image-only section does not borrow an offscreen caret from another chapter', () => {
   const doc = documentRuntime('continuous');
+  doc.setTextRect(-90);
   doc.setSectionBounds(0, { left: 0, right: 754, width: 754, top: -900, bottom: -100, height: 800 });
   doc.setSectionBounds(1, { left: 754, right: 1131, width: 377, top: -90, bottom: 0, height: 90 });
   doc.setSectionBounds(2, { left: 1131, right: 1508, width: 377, top: 20, bottom: 650, height: 630 });
   doc.setCaret(doc.textNodes.second, 5);
   doc.window.__reader.showScroll(0);
   const location = doc.messages.filter((message) => message.type === 'location').at(-1);
-  assert.equal(location?.chapter, 2);
-  assert.equal(location?.charOffset, 0);
+  assert.equal(location, undefined, 'a caret from another chapter cannot identify the visible midpoint');
 });
 
 test('explicit page commands clamp to the visible page and measuring does not select a page', () => {
@@ -775,18 +1333,33 @@ test('explicit page commands clamp to the visible page and measuring does not se
   const position = doc.viewport.scrollLeft;
   doc.resize(377.28125, 10941);
   assert.equal(doc.viewport.scrollLeft, position, 'remeasure does not pick or change a page');
-  assert.equal(doc.messages.some((message) => message.type === 'pageTurn'), false);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'pageTurn'),
+    false,
+  );
 });
 
 test('flow and page commands accept the same revision and reject lower revisions', () => {
   const doc = documentRuntime('paginated', 'slide');
-  doc.window.__reader.prepareLayout({ layoutRevision: 0, navigationRevision: 12, flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'instant' }, vars: {}, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 0,
+    navigationRevision: 12,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {},
+    font: { faces: '', stack: 'serif' },
+  });
   doc.window.__reader.showPage(4, -1, 1, 12);
-  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 4,
-    'a page command at the flow revision remains valid');
+  assert.equal(
+    Math.round(doc.viewport.scrollLeft / 377.28125) + 1,
+    4,
+    'a page command at the flow revision remains valid',
+  );
   doc.window.__reader.showPage(2, 99, -1, 11);
-  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 4,
-    'a stale lower-revision command cannot replace the current page');
+  assert.equal(
+    Math.round(doc.viewport.scrollLeft / 377.28125) + 1,
+    4,
+    'a stale lower-revision command cannot replace the current page',
+  );
 });
 
 test('paginated anchor resolution is left to the measured Zustand snapshot', () => {
@@ -794,10 +1367,15 @@ test('paginated anchor resolution is left to the measured Zustand snapshot', () 
   doc.window.__reader.showPage(5, 0);
   const point = (x: number) => ({ identifier: 1, clientX: x, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(80)] }),
+  );
   assert.equal('resolveAnchor' in doc.window.__reader, false);
-  assert.equal(doc.viewport.scrollLeft, 4 * 377.28125,
-    'the WebView does not apply a preview while resolving an anchor');
+  assert.equal(
+    doc.viewport.scrollLeft,
+    4 * 377.28125,
+    'the WebView does not apply a preview while resolving an anchor',
+  );
   doc.window.__reader.showPage(5, 0, 1, 1);
   assert.equal(doc.viewport.scrollLeft, 4 * 377.28125);
 });
@@ -808,14 +1386,22 @@ test('touch during a native fade preserves its destination and acknowledgments d
   doc.window.__reader.showPage(3, 1, 1);
   doc.window.__reader.showPage(3, 1, 1); // same-target native acknowledgment
   assert.equal(doc.viewport.scrollLeft, 0);
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), {
-    touches: [{ identifier: 1, clientX: 300, clientY: 200 }],
-  }));
-  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 3,
-    'touch completes the active native fade at its intended destination');
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchstart'), {
+      touches: [{ identifier: 1, clientX: 300, clientY: 200 }],
+    }),
+  );
+  assert.equal(
+    Math.round(doc.viewport.scrollLeft / 377.28125) + 1,
+    3,
+    'touch completes the active native fade at its intended destination',
+  );
   doc.runTimers();
-  assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 3,
-    'the cancelled timer cannot overwrite the destination');
+  assert.equal(
+    Math.round(doc.viewport.scrollLeft / 377.28125) + 1,
+    3,
+    'the cancelled timer cannot overwrite the destination',
+  );
 });
 
 test('native page fades remain owned through fade-in despite matching acknowledgments', () => {
@@ -838,7 +1424,13 @@ test('a TOC target at an active snap origin stays instant after revision sync', 
     startViewTransition(callback: () => void) {
       const job = { callback, skipped: 0 };
       jobs.push(job);
-      return { ready: Promise.resolve(), finished: new Promise<void>(() => {}), skipTransition() { job.skipped++; } };
+      return {
+        ready: Promise.resolve(),
+        finished: new Promise<void>(() => {}),
+        skipTransition() {
+          job.skipped++;
+        },
+      };
     },
   });
   doc.window.__reader.showPage(1, 0, 1, 0);
@@ -857,10 +1449,18 @@ test('stale asynchronous snapshot callbacks cannot overwrite a newer navigation'
   Object.assign(doc.document, {
     startViewTransition(callback: () => void) {
       let resolve!: () => void;
-      const finished = new Promise<void>((done) => { resolve = done; });
+      const finished = new Promise<void>((done) => {
+        resolve = done;
+      });
       const job = { callback, resolve, skipped: 0 };
       jobs.push(job);
-      return { ready: Promise.resolve(), finished, skipTransition() { job.skipped++; } };
+      return {
+        ready: Promise.resolve(),
+        finished,
+        skipTransition() {
+          job.skipped++;
+        },
+      };
     },
   });
   doc.window.__reader.showPage(1, 0);
@@ -879,9 +1479,12 @@ test('a second swipe settles the interrupted target before starting from it', ()
   const doc = documentRuntime('paginated', 'slide');
   const touch = (type: string, clientX: number) => {
     const point = { identifier: 1, clientX, clientY: 200 };
-    doc.document.dispatchEvent(Object.assign(new Event(type), {
-      touches: type === 'touchend' ? [] : [point], changedTouches: [point],
-    }));
+    doc.document.dispatchEvent(
+      Object.assign(new Event(type), {
+        touches: type === 'touchend' ? [] : [point],
+        changedTouches: [point],
+      }),
+    );
   };
   doc.window.__reader.showPage(1, 0);
   touch('touchstart', 300);
@@ -892,9 +1495,16 @@ test('a second swipe settles the interrupted target before starting from it', ()
   assert.equal(doc.viewport.scrollLeft, 377.28125);
   doc.frame(60);
   touch('touchend', 100);
-  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map(({ phase, page, turnId }) => [phase, page, turnId]), [
-    ['start', 2, 1], ['settled', 2, 1], ['start', 3, 2],
-  ]);
+  assert.deepEqual(
+    doc.messages
+      .filter((event) => event.type === 'pageTurn')
+      .map(({ phase, page, turnId }) => [phase, page, turnId]),
+    [
+      ['start', 2, 1],
+      ['settled', 2, 1],
+      ['start', 3, 2],
+    ],
+  );
   doc.frame(1000);
   assert.equal(doc.viewport.scrollLeft, 2 * 377.28125);
   assert.equal(doc.messages.filter((event) => event.type === 'pageTurn').at(-1)?.phase, 'settled');
@@ -906,7 +1516,9 @@ test('local gesture messages carry document, layout, and navigation identity', (
   const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
   doc.frame(10);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }),
+  );
   const event = doc.messages.findLast((item) => item.type === 'pageTurn');
   assert.equal(event?.navigationRevision, 3);
   assert.equal(event?.layoutRevision, 0);
@@ -931,20 +1543,33 @@ test('a swipe reports settlement after the View Transition finishes, not at its 
   Object.assign(doc.document, {
     startViewTransition(callback: () => void) {
       update = callback;
-      return { ready: Promise.resolve(), finished: new Promise<void>((resolve) => { finish = resolve; }) };
+      return {
+        ready: Promise.resolve(),
+        finished: new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      };
     },
   });
   doc.window.__reader.showPage(1, 0, 1, 0);
   const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 200 });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
   doc.frame(30);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }),
+  );
   update();
-  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map((event) => event.phase), ['start']);
+  assert.deepEqual(
+    doc.messages.filter((event) => event.type === 'pageTurn').map((event) => event.phase),
+    ['start'],
+  );
   finish();
   await Promise.resolve();
   const turns = doc.messages.filter((event) => event.type === 'pageTurn');
-  assert.deepEqual(turns.map((event) => event.phase), ['start', 'settled']);
+  assert.deepEqual(
+    turns.map((event) => event.phase),
+    ['start', 'settled'],
+  );
   assert.ok(turns.at(-1)?.observation, 'settled turn carries its synchronous viewport observation');
 });
 
@@ -954,12 +1579,22 @@ test('a drag follows the finger and reports only the settled page', () => {
   doc.window.__reader.showPage(1, 0);
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
   doc.frame(140);
-  doc.document.dispatchEvent(Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(100)] }));
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(100)] }),
+  );
   assert.equal(doc.viewport.scrollLeft, 200);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }));
-  assert.equal(doc.messages.some((event) => event.type === 'pageTurn'), false);
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }),
+  );
+  assert.equal(
+    doc.messages.some((event) => event.type === 'pageTurn'),
+    false,
+  );
   doc.frame(1000);
-  assert.deepEqual(doc.messages.filter((event) => event.type === 'pageTurn').map(({ phase, page }) => [phase, page]), [['settled', 2]]);
+  assert.deepEqual(
+    doc.messages.filter((event) => event.type === 'pageTurn').map(({ phase, page }) => [phase, page]),
+    [['settled', 2]],
+  );
 });
 
 test('native page commands run the full slide without a drag gesture', () => {
@@ -968,8 +1603,10 @@ test('native page commands run the full slide without a drag gesture', () => {
   doc.window.__reader.showPage(2, 1, 1, 1);
   assert.equal(doc.viewport.scrollLeft, 0, 'the old page remains visible at animation start');
   doc.frame(40);
-  assert.ok(doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125,
-    'the slide progresses before reaching the destination without gesture input');
+  assert.ok(
+    doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125,
+    'the slide progresses before reaching the destination without gesture input',
+  );
   doc.frame(1000);
   assert.equal(doc.viewport.scrollLeft, 377.28125);
   assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 2);
@@ -980,15 +1617,28 @@ test('multitouch completes an in-flight fallback slide at its commanded destinat
   doc.window.__reader.showPage(1, 0, 1, 0);
   doc.window.__reader.showPage(2, 1, 1, 1);
   doc.frame(40);
-  assert.ok(doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125,
-    'fallback animation is in flight');
-  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), {
-    touches: [{ identifier: 1, clientX: 100, clientY: 200 }, { identifier: 2, clientX: 110, clientY: 200 }],
-  }));
-  assert.equal(doc.viewport.scrollLeft, 377.28125,
-    'multitouch interruption completes the already commanded destination');
-  assert.equal(doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page, 2,
-    'the completed destination is acknowledged to native state');
+  assert.ok(
+    doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125,
+    'fallback animation is in flight',
+  );
+  doc.document.dispatchEvent(
+    Object.assign(new Event('touchstart'), {
+      touches: [
+        { identifier: 1, clientX: 100, clientY: 200 },
+        { identifier: 2, clientX: 110, clientY: 200 },
+      ],
+    }),
+  );
+  assert.equal(
+    doc.viewport.scrollLeft,
+    377.28125,
+    'multitouch interruption completes the already commanded destination',
+  );
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'pageApplied').at(-1)?.page,
+    2,
+    'the completed destination is acknowledged to native state',
+  );
 });
 
 test('continuous scrolling only reports position and never requests a chapter', () => {
@@ -996,7 +1646,10 @@ test('continuous scrolling only reports position and never requests a chapter', 
   doc.scroller.scrollTop = 1200;
   doc.window.dispatchEvent(new Event('scroll'));
   assert.equal(doc.messages.filter((message) => message.type === 'progress').at(-1)?.progress?.fraction, 1);
-  assert.equal(doc.messages.some((message) => message.type === 'chapter'), false);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'chapter'),
+    false,
+  );
 });
 
 test('a fresh navigation stays instant unless the animation key changes', () => {
@@ -1016,4 +1669,331 @@ test('a fresh navigation stays instant unless the animation key changes', () => 
   assert.equal(Math.round(doc.viewport.scrollLeft / 377.28125) + 1, 3);
   doc.window.__reader.showPage(4, 1, 1, 6);
   assert.equal(transitions, 1, 'an explicit animated turn still transitions');
+});
+
+const textBox = (left: number, top: number, width = 100, height = 20) => ({
+  left,
+  right: left + width,
+  top,
+  bottom: top + height,
+  width,
+  height,
+});
+
+test('continuous capture ranks visible line geometry, probes side text, and ignores offscreen carets', () => {
+  const doc = documentRuntime('continuous');
+  doc.setTextGeometry((node) => [node === doc.textNodes.first ? textBox(10, 338, 60) : textBox(200, 200)]);
+  doc.document.caretRangeFromPoint = (x) => ({
+    startContainer: x < 80 ? doc.textNodes.first : doc.textNodes.second,
+    startOffset: x < 80 ? 14 : 6,
+  });
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  assert.deepEqual(
+    doc.messages.at(-1)?.location,
+    { kind: 'text', chapterIndex: 0, charOffset: 14 },
+    'the closest line wins even though the first midpoint probe hits another visible line',
+  );
+
+  doc.setTextGeometry((node) => [node === doc.textNodes.first ? textBox(-200, 340) : textBox(0, -50)]);
+  doc.window.__reader.capturePosition({ layoutRevision: 2, navigationRevision: 0 });
+  assert.equal(
+    doc.messages.at(-1)?.location,
+    null,
+    'neither horizontally nor vertically offscreen text is usable',
+  );
+});
+
+test('continuous midpoint sampling does not measure text in offscreen chapter sections', () => {
+  const doc = documentRuntime('continuous');
+  doc.setSectionBounds(1, { left: 754, right: 1131, width: 377, top: 900, bottom: 1200, height: 300 });
+  doc.setCaret(doc.textNodes.first, 10);
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  assert.ok(doc.measuredTextNodes.length > 0, 'visible chapter text was sampled');
+  assert.equal(
+    doc.measuredTextNodes.includes(doc.textNodes.second),
+    false,
+    'offscreen chapter text was not measured',
+  );
+});
+
+test('continuous capture finds text beyond the old narrow midpoint search band', () => {
+  const doc = documentRuntime('continuous');
+  doc.setTextGeometry((node) => [textBox(0, node === doc.textNodes.first ? 80 : 680)]);
+  doc.document.caretRangeFromPoint = (_x, y) =>
+    y < 120 ? { startContainer: doc.textNodes.first, startOffset: 9 } : null;
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  assert.deepEqual(doc.messages.at(-1)?.location, { kind: 'text', chapterIndex: 0, charOffset: 9 });
+});
+
+test('continuous geometry fallback is used only when both caret APIs are absent', () => {
+  const doc = documentRuntime('continuous');
+  doc.textNodes.first.nodeValue = 'abcdef';
+  doc.setTextGeometry((node, start, end) =>
+    node === doc.textNodes.first
+      ? Array.from({ length: Math.max(1, end - start) }, (_, index) =>
+          textBox(130 + (start + index) * 20, 340, 20),
+        )
+      : [textBox(0, -100)],
+  );
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  assert.equal(doc.messages.at(-1)?.location, null, 'a null caret result does not enable geometry fallback');
+  doc.disableCaretApi();
+  doc.window.__reader.capturePosition({ layoutRevision: 2, navigationRevision: 0 });
+  assert.deepEqual(doc.messages.at(-1)?.location, { kind: 'text', chapterIndex: 0, charOffset: 2 });
+});
+
+test('continuous text capture and centered restore round-trip soft hyphens and whitespace', () => {
+  const doc = documentRuntime('continuous');
+  doc.setVisibleDimensions(4000, 300);
+  doc.textNodes.first.nodeValue = '  ab\u00adcd  ';
+  doc.scroller.scrollTop = 400;
+  doc.setCaret(doc.textNodes.first, 6);
+  let restoredDomOffset = -1;
+  doc.setTextGeometry((node, start) => {
+    if (node !== doc.textNodes.first) return [textBox(0, -100)];
+    restoredDomOffset = start;
+    return [textBox(20, 540 - doc.scroller.scrollTop)];
+  });
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  const location = doc.messages.at(-1)?.location;
+  assert.deepEqual(location, { kind: 'text', chapterIndex: 0, charOffset: 5 });
+  assert.equal(doc.window.__reader.resolveOffset(location!.charOffset!, 0, 0, 'center'), true);
+  assert.equal(restoredDomOffset, 6, 'digest offsets skip the soft hyphen but preserve leading spaces');
+  const top = doc.messages.filter((message) => message.type === 'offsetScroll').at(-1)!.top!;
+  doc.window.__reader.showScroll(top, 0, 1);
+  doc.window.__reader.capturePosition({ layoutRevision: 2, navigationRevision: 0 });
+  assert.deepEqual(doc.messages.at(-1)?.location, location);
+  assert.equal(doc.scroller.scrollTop, 400, 'restoring the centered text does not drift');
+});
+
+test('centered text zero restores the first text, not opening artwork or whitespace-only nodes', () => {
+  const doc = documentRuntime('continuous');
+  doc.setVisibleDimensions(4000, 300);
+  const whitespace = { ...doc.textNodes.first, nodeValue: ' \n\t ' };
+  const paragraph = doc.textNodes.first.parentNode as { childNodes: unknown[] };
+  paragraph.childNodes.unshift(whitespace);
+  doc.setTextGeometry((node) => [textBox(0, node === whitespace ? 10 : 850)]);
+  assert.equal(doc.window.__reader.resolveOffset(0, 0, 0, 'center'), true);
+  assert.equal(doc.messages.at(-1)?.top, 710, 'text zero means the first nonempty text range');
+  assert.equal(doc.window.__reader.resolveOffset(0, 0, 0, 'top'), true);
+  assert.equal(doc.messages.at(-1)?.top, 0, 'semantic chapter-start still includes opening artwork');
+});
+
+test('continuous failed resolutions identify the current command and ignore stale command ids', () => {
+  const doc = documentRuntime('continuous');
+  Object.assign(doc.root.dataset, { pending: 'true' });
+  assert.equal(doc.window.__reader.resolveOffset(10, 99, 7, 'center'), false);
+  assert.equal(
+    (doc.root.dataset as Record<string, unknown>).pending,
+    undefined,
+    'failed initial target reveals the document shell',
+  );
+  assert.equal(
+    doc.messages.some((message) => message.type === 'offsetScroll' || message.type === 'pageApplied'),
+    false,
+    'failure does not report a successful placement',
+  );
+  assert.deepEqual(doc.messages.filter((message) => message.type === 'resolutionFailed').at(-1), {
+    type: 'resolutionFailed',
+    commandRevision: 7,
+    progress: { mode: 'continuous', fraction: 0 },
+    navigationRevision: 7,
+    layoutRevision: 0,
+    documentId: 'test-document',
+  });
+  doc.setTextGeometry((node) => [node === doc.textNodes.first ? textBox(0, 340) : textBox(0, -100)]);
+  doc.setCaret(doc.textNodes.first, 5);
+  doc.window.__reader.requestObservation({ requestId: 1 });
+  assert.equal(
+    doc.messages.at(-1)?.observation?.location.kind,
+    'text',
+    'the visible document remains sampleable after a failed initial target',
+  );
+  const failures = doc.messages.filter((message) => message.type === 'resolutionFailed').length;
+  assert.equal(
+    doc.window.__reader.resolveImage(
+      {
+        kind: 'image',
+        chapterIndex: 99,
+        image: { kind: 'id', id: 'missing' },
+        imagePosition: 0.5,
+      },
+      6,
+    ),
+    false,
+  );
+  assert.equal(
+    doc.messages.filter((message) => message.type === 'resolutionFailed').length,
+    failures,
+    'a stale command cannot fail the active transaction',
+  );
+});
+
+test('unavailable text and image geometry never fabricate a section restore and placement still acknowledges', () => {
+  const doc = documentRuntime('continuous');
+  doc.setTextGeometry(() => []);
+  assert.equal(doc.window.__reader.resolveOffset(10, 0, 0, 'center'), false);
+  assert.equal(doc.window.__reader.resolveOffset(0, 2, 0, 'center'), false);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'offsetScroll'),
+    false,
+  );
+  doc.setMeasuredElements(2, [
+    { id: 'unmeasured', getBoundingClientRect: () => textBox(0, 0, 0, 0), getClientRects: () => [] },
+  ]);
+  assert.equal(
+    doc.window.__reader.resolveImage(
+      { kind: 'image', chapterIndex: 2, image: { kind: 'id', id: 'unmeasured' }, imagePosition: 0.5 },
+      0,
+    ),
+    false,
+  );
+  assert.equal(
+    doc.messages.some((message) => message.type === 'imageScroll'),
+    false,
+  );
+  doc.window.__reader.showScroll(9999, 0, 12);
+  const ack = doc.messages.find((message) => message.type === 'scrollApplied');
+  assert.equal(ack?.commandRevision, 12);
+  assert.equal(ack?.observation, null);
+  assert.deepEqual(ack?.progress, { mode: 'continuous', fraction: 1 });
+  assert.equal(doc.scroller.scrollTop, 1200);
+  doc.window.__reader.showScroll(-100, 0, 13);
+  assert.equal(doc.scroller.scrollTop, 0);
+  assert.deepEqual(
+    doc.messages.filter((message) => message.type === 'scrollApplied').at(-1)?.progress,
+    { mode: 'continuous', fraction: 0 },
+  );
+});
+
+test('continuous image capture and restore preserve the measured midpoint fraction', () => {
+  const doc = documentRuntime('continuous');
+  doc.setVisibleDimensions(4000, 300);
+  doc.scroller.scrollTop = 300;
+  const image = {
+    id: 'capture-roundtrip',
+    getBoundingClientRect: () => textBox(100, 350 - doc.scroller.scrollTop, 150, 400),
+    getClientRects: () => [image.getBoundingClientRect()],
+  };
+  doc.setMeasuredElements(2, [image]);
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  const location = doc.messages.at(-1)?.location;
+  assert.deepEqual(location, {
+    kind: 'image',
+    chapterIndex: 2,
+    image: { kind: 'id', id: 'capture-roundtrip' },
+    imagePosition: 0.25,
+  });
+  assert.equal(
+    doc.window.__reader.resolveImage(
+      {
+        kind: 'image',
+        chapterIndex: 2,
+        image: { kind: 'id', id: 'capture-roundtrip' },
+        imagePosition: location!.imagePosition!,
+      },
+      0,
+    ),
+    true,
+  );
+  const top = doc.messages.filter((message) => message.type === 'imageScroll').at(-1)!.top!;
+  doc.window.__reader.showScroll(top, 0, 1);
+  doc.window.__reader.capturePosition({ layoutRevision: 2, navigationRevision: 0 });
+  assert.deepEqual(doc.messages.at(-1)?.location, location);
+  assert.equal(doc.scroller.scrollTop, 300);
+});
+
+test('continuous whitespace-only caret hits are not text samples', () => {
+  const doc = documentRuntime('continuous');
+  doc.textNodes.first.nodeValue = ' \n\u00ad\t ';
+  doc.setCaret(doc.textNodes.first, 1);
+  doc.setTextGeometry((node) => [textBox(0, node === doc.textNodes.first ? 340 : -100)]);
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  assert.equal(doc.messages.at(-1)?.location, null);
+});
+
+test('adjacent text-node boundary restores to the next node, not the previous node end', () => {
+  const doc = documentRuntime('continuous');
+  const first = { nodeType: 3, nodeValue: 'first', parentNode: null as unknown };
+  const second = { nodeType: 3, nodeValue: 'second', parentNode: null as unknown };
+  const paragraph = doc.textNodes.first.parentNode as { childNodes: unknown[] };
+  paragraph.childNodes.splice(0, paragraph.childNodes.length, first, second);
+  first.parentNode = paragraph;
+  second.parentNode = paragraph;
+  doc.setCaret(second, 0);
+  const restored: { node: unknown; start: number }[] = [];
+  doc.setTextGeometry((node, start) => {
+    restored.push({ node, start });
+    const base = node === second ? 340 : 120;
+    return [textBox(0, base + start - doc.scroller.scrollTop)];
+  });
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  const location = doc.messages.at(-1)?.location;
+  assert.deepEqual(location, { kind: 'text', chapterIndex: 0, charOffset: 5 });
+  restored.length = 0;
+  assert.equal(doc.window.__reader.resolveOffset(location!.charOffset!, 0, 0, 'center'), true);
+  assert.ok(
+    restored.some((entry) => entry.node === second && entry.start === 0),
+    'boundary selects next text node start',
+  );
+  assert.equal(
+    restored.some((entry) => entry.node === first && entry.start === 4),
+    false,
+    'boundary does not clamp to prior node end',
+  );
+  const top = doc.messages.filter((message) => message.type === 'offsetScroll').at(-1)!.top!;
+  doc.window.__reader.showScroll(top, 0, 1);
+  doc.window.__reader.capturePosition({ layoutRevision: 2, navigationRevision: 0 });
+  assert.deepEqual(
+    doc.messages.at(-1)?.location,
+    location,
+    'restoring the boundary recaptures the same digest offset',
+  );
+});
+
+test('capture at trailing soft hyphen restores the preceding printable character', () => {
+  const doc = documentRuntime('continuous');
+  doc.textNodes.first.nodeValue = 'ab\u00ad';
+  doc.setCaret(doc.textNodes.first, 3);
+  let restoreStart = -1;
+  doc.setTextGeometry((node, start) => {
+    if (node === doc.textNodes.first) restoreStart = start;
+    return [textBox(0, 340)];
+  });
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  const location = doc.messages.at(-1)?.location;
+  assert.deepEqual(location, { kind: 'text', chapterIndex: 0, charOffset: 2 });
+  assert.equal(doc.window.__reader.resolveOffset(location!.charOffset!, 0, 0, 'center'), true);
+  assert.equal(restoreStart, 1, 'the invisible trailing soft hyphen is skipped backward to b');
+});
+
+test('centered restore skips an invisible soft hyphen at a digest boundary', () => {
+  const doc = documentRuntime('continuous');
+  doc.textNodes.first.nodeValue = 'ab\u00adcd';
+  doc.setTextGeometry((node, start, end) =>
+    node === doc.textNodes.first && start === 2 && end === 3 ? [] : [textBox(0, 340)],
+  );
+  assert.equal(doc.window.__reader.resolveOffset(2, 0, 0, 'center'), true);
+  assert.equal(doc.messages.at(-1)?.top, 0, 'the next printable character is centered');
+});
+
+test('an available standards caret API returning null does not fall back to legacy or DOM geometry', () => {
+  const doc = documentRuntime('continuous');
+  doc.setCaret(doc.textNodes.first, 10);
+  Object.assign(doc.document, { caretPositionFromPoint: () => null });
+  doc.window.__reader.capturePosition({ layoutRevision: 1, navigationRevision: 0 });
+  assert.equal(doc.messages.at(-1)?.location, null);
+});
+
+test('missing target text geometry does not silently resolve to a later text node', () => {
+  const doc = documentRuntime('continuous');
+  const later = { ...doc.textNodes.first, nodeValue: 'later text' };
+  const paragraph = doc.textNodes.first.parentNode as { childNodes: unknown[] };
+  paragraph.childNodes.push(later);
+  doc.setTextGeometry((node) => (node === doc.textNodes.first ? [] : [textBox(0, 340)]));
+  assert.equal(doc.window.__reader.resolveOffset(10, 0, 0, 'center'), false);
+  assert.equal(
+    doc.messages.some((message) => message.type === 'offsetScroll'),
+    false,
+  );
 });

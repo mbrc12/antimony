@@ -60,12 +60,26 @@ export function chapterImageBatchResult(args: {
   cap?: number;
   /** Paths already delivered or known unavailable in the current document. */
   excludedPaths?: ReadonlySet<string>;
+  /** Arbitrary paths to try before the chapter neighborhood. */
+  priorityPaths?: readonly string[];
 }): ImageBatchResult {
-  const { meta, imageChapters, readImage, chapters, cap = 12, excludedPaths } = args;
+  const { meta, imageChapters, readImage, chapters, cap = 12, excludedPaths, priorityPaths = [] } = args;
   const entries: ImageBatchEntry[] = [];
   const unavailablePaths: string[] = [];
   const seen = new Set(excludedPaths);
   if (cap <= 0) return { entries, unavailablePaths };
+  for (const path of priorityPaths) {
+    if (entries.length >= cap) return { entries, unavailablePaths };
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const source = readImage(path);
+    const delivered = source ? deliveredImage(meta, path, source) : undefined;
+    if (!delivered) {
+      unavailablePaths.push(path);
+      continue;
+    }
+    entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
+  }
   for (const chapter of chapters) {
     for (const [path, owners] of imageChapters) {
       if (entries.length >= cap) return { entries, unavailablePaths };
@@ -112,6 +126,10 @@ export class ImageBatchDelivery {
     const result = chapterImageBatchResult({ ...args, excludedPaths: this.completedPaths });
     for (const path of result.unavailablePaths) this.completedPaths.add(path);
     return result;
+  }
+
+  isComplete(path: string): boolean {
+    return this.completedPaths.has(path);
   }
 
   isChapterComplete(imageChapters: ReadonlyMap<string, ReadonlySet<number>>, chapter: number): boolean {

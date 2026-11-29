@@ -59,6 +59,49 @@ test('skips missing paths for this document and deduplicates shared chapter path
   assert.deepEqual(rebuilt.map(({ path }) => path), paths);
 });
 
+test('prioritizes visible images outside the chapter window and tracks completion', () => {
+  const paths = ['images/current.png', 'images/visible-elsewhere.png'];
+  const data = fixture(paths);
+  data.imageChapters.set(paths[1], new Set([9]));
+  const delivery = new ImageBatchDelivery();
+
+  const result = delivery.nextBatch({ ...data, chapters: [4], priorityPaths: [paths[1]] });
+  assert.deepEqual(result.entries.map(({ path }) => path), [paths[1], paths[0]]);
+  assert.equal(delivery.isComplete(paths[1]), false);
+  delivery.markDelivered(result.entries);
+  assert.equal(delivery.isComplete(paths[1]), true);
+  assert.deepEqual(delivery.nextBatch({ ...data, chapters: [4], priorityPaths: [paths[1]] }).entries, []);
+});
+
+test('batches visible paths by cap and deduplicates them against each other and the neighborhood', () => {
+  const paths = ['images/current.png', 'images/visible-a.png', 'images/visible-b.png'];
+  const data = fixture(paths);
+  data.imageChapters.set(paths[1], new Set([9]));
+  data.imageChapters.set(paths[2], new Set([9]));
+  const delivery = new ImageBatchDelivery();
+
+  const first = delivery.nextBatch({ ...data, chapters: [4], cap: 2, priorityPaths: [paths[1], paths[1], paths[0], paths[2]] });
+  assert.deepEqual(first.entries.map(({ path }) => path), [paths[1], paths[0]]);
+  delivery.markDelivered(first.entries);
+  const second = delivery.nextBatch({ ...data, chapters: [4], cap: 2, priorityPaths: [paths[1], paths[2]] });
+  assert.deepEqual(second.entries.map(({ path }) => path), [paths[2]]);
+  delivery.markDelivered(second.entries);
+  assert.equal(delivery.isComplete(paths[1]), true);
+  assert.equal(delivery.isComplete(paths[2]), true);
+});
+
+test('reports missing paths as unavailable even when no batch entries are valid', () => {
+  const paths = ['images/missing.png'];
+  const data = fixture(paths);
+  data.bytesByPath.delete(paths[0]);
+  const delivery = new ImageBatchDelivery();
+
+  const result = delivery.nextBatch({ ...data, chapters: [4] });
+  assert.deepEqual(result.entries, []);
+  assert.deepEqual(result.unavailablePaths, paths);
+  assert.equal(delivery.isChapterComplete(data.imageChapters, 4), true);
+});
+
 test('a rebuilt document starts with no paths delivered', () => {
   const paths = ['images/a.png'];
   const data = fixture(paths);

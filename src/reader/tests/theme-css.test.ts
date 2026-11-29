@@ -34,6 +34,21 @@ test('paginated vertical margin is a live CSS variable for both edges and images
   assert.match(css, /\[data-chapter\] ~ \[data-chapter\]\s*\{\s*break-before: column/);
   assert.doesNotMatch(css, /\[data-reading-mode="continuous"\][^{]*\[data-chapter\][^{]*\{\s*break-before/);
   assert.doesNotMatch(css, /content-visibility\s*:\s*auto/, 'offscreen chapters must retain their real scroll geometry');
+  assert.match(css, /@property --reader-image-angle/);
+  assert.match(css, /img\[data-image-loading="true"\][^{]*\{[^}]*conic-gradient\(from var\(--reader-image-angle, 0deg\)[^;]*var\(--ink\)/);
+  assert.match(css, /@keyframes reader-image-spinner\s*\{\s*to\s*\{\s*--reader-image-angle: 359deg/);
+  const indicatorMaskRule = css.match(/#reader-content img\[data-image-loading="true"\]\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(indicatorMaskRule, /-webkit-mask-size: 1\.25em 1\.25em/);
+  assert.match(indicatorMaskRule, /(?<!-webkit-)mask-size: 1\.25em 1\.25em/);
+  assert.match(indicatorMaskRule, /-webkit-mask-position: center/);
+  assert.match(indicatorMaskRule, /(?<!-webkit-)mask-position: center/);
+  assert.match(indicatorMaskRule, /-webkit-mask-repeat: no-repeat/);
+  assert.match(indicatorMaskRule, /(?<!-webkit-)mask-repeat: no-repeat/);
+  assert.match(css, /html\[data-tint-images="true"\] #reader-content img\[data-image-loading="true"\]\s*\{\s*filter: none/);
+  assert.doesNotMatch(css, /@keyframes reader-image-spinner[^}]*background-size/);
+  assert.match(css, /prefers-reduced-motion: reduce[^}]*\{[^}]*animation: none/);
+  const indicatorRule = css.match(/#reader-content img\[data-image-loading="true"\]\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(indicatorRule, /(?:^|;)\s*(?:position|width|height|margin|padding)\s*:/, 'spinner must not change image geometry');
 });
 
 test('paragraph spacing leaves publisher horizontal margins intact', () => {

@@ -164,6 +164,35 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   html[data-reading-mode="paginated"] #reader-content img {
     max-height: calc(100vh - 2 * var(--page-pad-y) - 4em);
   }
+  /* Paint a rotating arc in the existing image box: no wrapper and no
+     additional layout geometry. The static fallback remains visible where
+     custom-property animation is unavailable. */
+  @property --reader-image-angle {
+    syntax: '<angle>';
+    inherits: false;
+    initial-value: 0deg;
+  }
+  #reader-content img[data-image-loading="true"] {
+    background-image: conic-gradient(from var(--reader-image-angle, 0deg), transparent 0deg 285deg, var(--ink) 285deg 360deg);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 1.25em 1.25em;
+    -webkit-mask-image: radial-gradient(transparent 50%, #000 52% 68%, transparent 70%);
+    mask-image: radial-gradient(transparent 50%, #000 52% 68%, transparent 70%);
+    -webkit-mask-size: 1.25em 1.25em;
+    mask-size: 1.25em 1.25em;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation: reader-image-spinner 900ms linear infinite;
+  }
+  @keyframes reader-image-spinner {
+    to { --reader-image-angle: 359deg; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #reader-content img[data-image-loading="true"] { animation: none; }
+  }
   #reader-content figure { break-inside: avoid; }
   #reader-content figure img { margin-block: 0; }
   /* Default width cap only. Kept element-level so a book's own figure
@@ -188,6 +217,9 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   }
   html[data-tint-images="true"] #reader-content :is(img, svg) {
     filter: url(#reader-image-tint);
+  }
+  html[data-tint-images="true"] #reader-content img[data-image-loading="true"] {
+    filter: none;
   }
 `;
 }
