@@ -33,7 +33,11 @@ test('text lookup indexes individual ranges on a page and leaves gaps unresolved
   });
   assert.equal(pageOfTextLocation(snapshot, { kind: 'text', chapterIndex: 0, charOffset: 5 }), 1);
   assert.equal(pageOfTextLocation(snapshot, { kind: 'text', chapterIndex: 0, charOffset: 25 }), 1);
-  assert.equal(pageOfTextLocation(snapshot, { kind: 'text', chapterIndex: 0, charOffset: 10 }), null, 'a gap is not covered by either end-exclusive range');
+  assert.equal(
+    pageOfTextLocation(snapshot, { kind: 'text', chapterIndex: 0, charOffset: 10 }),
+    null,
+    'a gap is not covered by either end-exclusive range',
+  );
   assert.equal(pageOfTextLocation(snapshot, { kind: 'text', chapterIndex: 0, charOffset: 30 }), 2);
   assert.equal(pageOfTextLocation(snapshot, { kind: 'text', chapterIndex: 0, charOffset: 40 }), null, 'the final range end is excluded');
 });

@@ -1,12 +1,51 @@
 /** AI session and conversation state. SQLite remains the persistence layer. */
 import { create } from 'zustand';
-import { createProfile, deleteProfileKey, fetchModels, loadProfileKey, loadProfiles, saveProfileKey, saveProfiles, type AiProfile, type AiProfileInput, type AiProfilesData } from '@/ai/profiles';
-import { runConversation, type BookToolkit, type ConversationItem, type RangeRequest, type StreamTransport } from '@/ai/client';
+import {
+  createProfile,
+  deleteProfileKey,
+  fetchModels,
+  loadProfileKey,
+  loadProfiles,
+  saveProfileKey,
+  saveProfiles,
+  type AiProfile,
+  type AiProfileInput,
+  type AiProfilesData,
+} from '@/ai/profiles';
+import {
+  runConversation,
+  type BookToolkit,
+  type ConversationItem,
+  type RangeRequest,
+  type StreamTransport,
+} from '@/ai/client';
 import { buildChapterDigest, digestImageDataUrl, type ChapterDigest } from '@/ai/digest';
 import { defaultAiAppearance, type AiAppearance } from '@/ai/appearance';
-import { appendMessage, clearChat, getAiSetting, loadChat, setAiSetting, type ChatMessage } from '@/ai/persistence';
-import { aiBookId, type AiBook, type PendingContext, type PendingJump, type ReadingProgressMark } from '@/ai/types';
-import { buildReadingContext, buildSystemPrompt, buildUserContent, bookIdentity, isBeyondBoundary, type OutlineChapter, type ReadingBoundary, type ReadingContext } from '@/ai/prompt';
+import {
+  appendMessage,
+  clearChat,
+  getAiSetting,
+  loadChat,
+  setAiSetting,
+  type ChatMessage,
+} from '@/ai/persistence';
+import {
+  aiBookId,
+  type AiBook,
+  type PendingContext,
+  type PendingJump,
+  type ReadingProgressMark,
+} from '@/ai/types';
+import {
+  buildReadingContext,
+  buildSystemPrompt,
+  buildUserContent,
+  bookIdentity,
+  isBeyondBoundary,
+  type OutlineChapter,
+  type ReadingBoundary,
+  type ReadingContext,
+} from '@/ai/prompt';
 import { spineChapters } from '@/reader/chapters';
 import { chapterText } from '@/reader/content';
 import { useSettings } from '@/store/settings-store';
@@ -112,16 +151,22 @@ export const useAi = create<AiState>((set, get) => ({
   addAiProfile(template, name) {
     const profile = createProfile(template, name);
     const aiProfiles = { ...get().aiProfiles, profiles: [...get().aiProfiles.profiles, profile] };
-    saveProfiles(aiProfiles); set({ aiProfiles }); return profile;
+    saveProfiles(aiProfiles);
+    set({ aiProfiles });
+    return profile;
   },
   updateAiProfile(profile) {
     const aiProfiles = { ...get().aiProfiles, profiles: get().aiProfiles.profiles.map((item) => item.id === profile.id ? profile : item) };
-    saveProfiles(aiProfiles); set({ aiProfiles });
+    saveProfiles(aiProfiles);
+    set({ aiProfiles });
   },
   async removeAiProfile(id) {
     const previous = get().aiProfiles;
     const key = await loadProfileKey(id);
-    const aiProfiles = { profiles: previous.profiles.filter((profile) => profile.id !== id), selectedId: previous.selectedId === id ? null : previous.selectedId };
+    const aiProfiles = {
+      profiles: previous.profiles.filter((profile) => profile.id !== id),
+      selectedId: previous.selectedId === id ? null : previous.selectedId,
+    };
     saveProfiles(aiProfiles);
     set({ aiProfiles });
     try {
@@ -135,7 +180,8 @@ export const useAi = create<AiState>((set, get) => ({
   },
   selectAiProfile(id) {
     const aiProfiles = { ...get().aiProfiles, selectedId: id };
-    saveProfiles(aiProfiles); set({ aiProfiles });
+    saveProfiles(aiProfiles);
+    set({ aiProfiles });
   },
   selectAiModel(id, model) {
     const profile = get().aiProfiles.profiles.find((item) => item.id === id);
@@ -346,8 +392,14 @@ export const useAi = create<AiState>((set, get) => ({
       };
       const limit = get().boundary();
       const result = await runConversation({
-        config: { baseUrl: selected.baseUrl, model: selected.model, apiKey, sessionId: bookId,
-          protocol: selected.protocol, opencodeSession: selected.template === 'opencode' },
+        config: {
+          baseUrl: selected.baseUrl,
+          model: selected.model,
+          apiKey,
+          sessionId: bookId,
+          protocol: selected.protocol,
+          opencodeSession: selected.template === 'opencode',
+        },
         instructions: buildSystemPrompt(bookIdentity(book.meta), get().outline, limit),
         history, userContent, toolkit,
         spoilerLimit: limit ? { chapterLimit: limit.chapterLimit, charOffset: limit.charOffset } : undefined,

@@ -13,7 +13,16 @@
  *   ReaderToolbar()  — floating controls and progress
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  Linking,
+  Pressable,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -27,7 +36,12 @@ import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
 import { useSampleBook } from '@/reader/use-sample-book';
 import { loadLogicalLocation, saveLogicalLocation } from '@/library';
-import { calculateBookProgress, normalizeLogicalLocation, normalizeReadingPosition, type LogicalLocation } from '@/library/reading-progress';
+import {
+  calculateBookProgress,
+  normalizeLogicalLocation,
+  normalizeReadingPosition,
+  type LogicalLocation,
+} from '@/library/reading-progress';
 import { useAi } from '@/store/ai-store';
 import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/chapters';
 import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
@@ -112,23 +126,42 @@ export default function Reader() {
   const readerPreferences = useReader((state) => state.preferences);
   useEffect(() => {
     const error = loadPreferences();
-    if (error) showError({ title: 'Could not load reader settings', message: `Default reader settings will be used for this session. Changes may not be saved.\n\n${errorDetail(error)}` });
+    if (error)
+      showError({
+        title: 'Could not load reader settings',
+        message: `Default reader settings will be used for this session. Changes may not be saved.\n\n${errorDetail(error)}`,
+      });
   }, [loadPreferences, showError]);
   useEffect(() => {
     let active = true;
-    if (!id) { setSaved(null); return; }
-    loadLogicalLocation(id).then((position) => { if (active) setSaved(position); })
+    if (!id) {
+      setSaved(null);
+      return;
+    }
+    loadLogicalLocation(id)
+      .then((position) => {
+        if (active) setSaved(position);
+      })
       .catch((error: unknown) => {
         if (active) {
           setSaved(null);
-          showError({ title: 'Could not restore reading position', message: `The book will open at the beginning.\n\n${errorDetail(error)}` });
+          showError({
+            title: 'Could not restore reading position',
+            message: `The book will open at the beginning.\n\n${errorDetail(error)}`,
+          });
         }
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [id, showError]);
   useEffect(() => {
     if (phase.status === 'error') {
-      showError({ title: 'Could not open the book', message: `The EPUB could not be loaded.\n\n${phase.message}`, onDismiss: () => router.navigate('/') });
+      showError({
+        title: 'Could not open the book',
+        message: `The EPUB could not be loaded.\n\n${phase.message}`,
+        onDismiss: () => router.navigate('/'),
+      });
     }
   }, [phase, showError]);
   const pageTheme = pageThemes[readerPreferences.theme];
@@ -142,7 +175,12 @@ export default function Reader() {
         <SvgRasterizer ref={rasterRef} onReady={() => rasterWaiters.current.forEach((ready) => ready())} />
       </View>
       {phase.status === 'loading' && (
-        <LoadingScreen progress={Math.min(phase.progress, 0.95)} detail={phase.detail} cover={phase.cover} pageTheme={pageTheme} />
+        <LoadingScreen
+          progress={Math.min(phase.progress, 0.95)}
+          detail={phase.detail}
+          cover={phase.cover}
+          pageTheme={pageTheme}
+        />
       )}
       {phase.status === 'ready' && (saved === undefined || !preferencesLoaded) && (
         <LoadingScreen
@@ -185,9 +223,12 @@ function LoadingScreen({
   const coverWidth = Math.round(width * (parseFloat(controls.loadingCoverWidth) / 100));
   const barWidth = Math.round(width * (parseFloat(controls.loadingBarWidth) / 100));
   const percent = Math.max(0, Math.min(1, progress));
-  const barFillStyle = useAnimatedStyle(() => ({
-    width: withTiming(barWidth * percent, { duration: 180 }),
-  }), [barWidth, percent]);
+  const barFillStyle = useAnimatedStyle(
+    () => ({
+      width: withTiming(barWidth * percent, { duration: 180 }),
+    }),
+    [barWidth, percent],
+  );
 
   return (
     <View style={styles.loading}>
@@ -247,8 +288,10 @@ function ReaderScreen({
   const transaction = useReader((state) => state.transaction);
   const snapshot = useReader((state) => state.layoutSnapshot);
   const appliedPreferences = useReader((state) => state.appliedPreferences);
-  const destination = transaction.phase === 'applying' && snapshot
-    ? transactionDestination(transaction.target, snapshot, appliedPreferences.readingMode) : null;
+  const destination =
+    transaction.phase === 'applying' && snapshot
+      ? transactionDestination(transaction.target, snapshot, appliedPreferences.readingMode)
+      : null;
   const chromeVisible = useReader((state) => state.chromeVisible);
   const progress = useReader((state) => state.progress);
   const aiSelection = useReader((state) => state.aiSelection);
@@ -261,7 +304,12 @@ function ReaderScreen({
   const begin = useReader((state) => state.begin);
   const selectionChapterRef = useRef<number | null>(null);
   const nextObservationRequest = useRef(0);
-  const pendingAiRequest = useRef<{ requestId: number; identity: Identity; payload: AiEntryPayload; timeout: ReturnType<typeof setTimeout> } | null>(null);
+  const pendingAiRequest = useRef<{
+    requestId: number;
+    identity: Identity;
+    payload: AiEntryPayload;
+    timeout: ReturnType<typeof setTimeout>;
+  } | null>(null);
   const isReaderFocused = useRef(true);
   const [observationRequestId, setObservationRequestId] = useState<number | null>(null);
   const webViewFrame = useRef({ x: 0, y: 0 });
@@ -290,7 +338,11 @@ function ReaderScreen({
     const ai = useAi.getState();
     ai.setBook({ meta, files, readImage });
     const position = useReader.getState().location;
-    ai.setProgressMark({ chapterIndex: position.chapterIndex, chapterLimit: position.chapterIndex, charOffset: position.kind === 'text' ? position.charOffset : 0 });
+    ai.setProgressMark({
+      chapterIndex: position.chapterIndex,
+      chapterLimit: position.chapterIndex,
+      charOffset: position.kind === 'text' ? position.charOffset : 0,
+    });
   }, [meta, files, readImage]);
 
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
@@ -300,10 +352,19 @@ function ReaderScreen({
 
   // Load every image in the visible neighborhood, in acknowledged batches.
   const target = transaction.target;
-  const imageChapter = target && target.kind !== 'page'
-    ? target.kind === 'location' ? target.location.chapterIndex : target.chapterIndex : chapterIndex;
+  const imageChapter =
+    target && target.kind !== 'page'
+      ? target.kind === 'location'
+        ? target.location.chapterIndex
+        : target.chapterIndex
+      : chapterIndex;
   const imageChapters = useMemo(() => imageWindow(imageChapter, 1), [imageChapter]);
-  const imageDelivery = useImageDelivery({ meta, imageChapters: book.imageChapters, readImage, chapters: imageChapters });
+  const imageDelivery = useImageDelivery({
+    meta,
+    imageChapters: book.imageChapters,
+    readImage,
+    chapters: imageChapters,
+  });
   const [initialImagesSettled, setInitialImagesSettled] = useState(false);
   useEffect(() => {
     if (!initialPositionApplied || initialImagesSettled) return;
@@ -327,24 +388,25 @@ function ReaderScreen({
   const followLink = (href: string, sourceChapter?: number): void => {
     if (/^(https?:|mailto:|tel:)/i.test(href)) {
       Linking.openURL(href).catch((error: unknown) => {
-        showError({ title: 'Could not open the link', message: `Try again or open the link in another app.\n\n${errorDetail(error)}` });
+        showError({
+          title: 'Could not open the link',
+          message: `Try again or open the link in another app.\n\n${errorDetail(error)}`,
+        });
       });
       return;
     }
     const hash = href.indexOf('#');
     const pathPart = hash === -1 ? href : href.slice(0, hash);
     const fragment = hash === -1 ? '' : decodeURIComponent(href.slice(hash + 1));
-    const originatingChapterIndex = sourceChapter ?? (preferences.readingMode === 'continuous'
-      ? location.chapterIndex
-      : chapterIndex);
+    const originatingChapterIndex =
+      sourceChapter ?? (preferences.readingMode === 'continuous' ? location.chapterIndex : chapterIndex);
     if (!pathPart && fragment) {
       gotoChapter(originatingChapterIndex, fragment);
       return;
     }
     const current = meta.spine[originatingChapterIndex];
-    const base = current && current.path.includes('/')
-      ? current.path.slice(0, current.path.lastIndexOf('/'))
-      : '';
+    const base =
+      current && current.path.includes('/') ? current.path.slice(0, current.path.lastIndexOf('/')) : '';
     const targetPath = pathPart ? resolvePath(base, pathPart) : current?.path;
     const chapter = chapters.find((candidate) => candidate.path === targetPath);
     if (!chapter) return;
@@ -352,46 +414,93 @@ function ReaderScreen({
   };
 
   const persistCommittedObservation = (observation?: ReaderObservation | null): void => {
-    if (observation) { persistObservation(observation); return; }
+    if (observation) {
+      persistObservation(observation);
+      return;
+    }
     const state = useReader.getState();
-    persistObservation({ location: state.location, fraction: state.locationFraction,
+    persistObservation({
+      location: state.location,
+      fraction: state.locationFraction,
       viewportEnd: state.visibleEnd ?? state.location,
       visibleEndChapter: state.visibleEndText?.chapterIndex ?? state.location.chapterIndex,
-      visibleEnd: state.visibleEndText?.charOffset ?? 0 });
+      visibleEnd: state.visibleEndText?.charOffset ?? 0,
+    });
   };
 
   const persistObservation = (observation: ReaderObservation): void => {
     const lengths = useReader.getState().layoutSnapshot?.chapterLengths ?? [];
     const position = normalizeLogicalLocation(observation.location, meta.spine.length);
-    const progressPosition = normalizeReadingPosition({ chapterIndex: observation.visibleEndChapter, charOffset: observation.visibleEnd }, meta.spine.length, lengths[observation.visibleEndChapter] || undefined);
+    const progressPosition = normalizeReadingPosition(
+      { chapterIndex: observation.visibleEndChapter, charOffset: observation.visibleEnd },
+      meta.spine.length,
+      lengths[observation.visibleEndChapter] || undefined,
+    );
     if (bookId && position) {
-      void saveLogicalLocation(bookId, position, progressPosition ? calculateBookProgress(progressPosition, lengths) : null)
-        .then(() => { saveErrorShown.current = false; })
+      void saveLogicalLocation(
+        bookId,
+        position,
+        progressPosition ? calculateBookProgress(progressPosition, lengths) : null,
+      )
+        .then(() => {
+          saveErrorShown.current = false;
+        })
         .catch((error: unknown) => {
           if (!saveErrorShown.current) {
             saveErrorShown.current = true;
-            showError({ title: 'Could not save reading position', message: `Your position may not be restored next time.\n\n${errorDetail(error)}` });
+            showError({
+              title: 'Could not save reading position',
+              message: `Your position may not be restored next time.\n\n${errorDetail(error)}`,
+            });
           }
         });
     }
     useAi.getState().setVisibleEnd(observation.visibleEndChapter, observation.visibleEnd);
   };
 
-  const finishAiRequest = (observation: ReaderObservation | null, accepted: boolean, payload: AiEntryPayload): void => {
+  const finishAiRequest = (
+    observation: ReaderObservation | null,
+    accepted: boolean,
+    payload: AiEntryPayload,
+  ): void => {
     const current = useReader.getState();
-    const midpoint = accepted && observation ? observation.location : { kind: 'text' as const, chapterIndex: 0, charOffset: 0 };
-    const visibleEnd = accepted && observation
-      ? { chapterIndex: observation.visibleEndChapter, charOffset: observation.visibleEnd }
-      : { chapterIndex: 0, charOffset: 0 };
-    const context = aiViewportContext(midpoint, visibleEnd, accepted ? current.pendingAiLimit : { chapterIndex: 0, charOffset: 0 });
-    const boundary = context.boundary ?? { chapterIndex: context.chapterIndex, charOffset: context.charOffset };
+    const midpoint =
+      accepted && observation
+        ? observation.location
+        : { kind: 'text' as const, chapterIndex: 0, charOffset: 0 };
+    const visibleEnd =
+      accepted && observation
+        ? { chapterIndex: observation.visibleEndChapter, charOffset: observation.visibleEnd }
+        : { chapterIndex: 0, charOffset: 0 };
+    const context = aiViewportContext(
+      midpoint,
+      visibleEnd,
+      accepted ? current.pendingAiLimit : { chapterIndex: 0, charOffset: 0 },
+    );
+    const boundary = context.boundary ?? {
+      chapterIndex: context.chapterIndex,
+      charOffset: context.charOffset,
+    };
     useAi.getState().setVisibleEnd(boundary.chapterIndex, boundary.charOffset);
     if (payload.kind === 'selection') {
-      useAi.getState().setPendingContext({ source: 'selection', chapterIndex: payload.chapterIndex,
-        charStart: payload.charStart, charEnd: payload.charEnd, text: payload.text });
+      useAi
+        .getState()
+        .setPendingContext({
+          source: 'selection',
+          chapterIndex: payload.chapterIndex,
+          charStart: payload.charStart,
+          charEnd: payload.charEnd,
+          text: payload.text,
+        });
     } else {
-      useAi.getState().setPendingContext({ source: 'viewport', chapterIndex: context.chapterIndex, charOffset: context.charOffset,
-        fraction: accepted && observation ? observation.fraction : 0 });
+      useAi
+        .getState()
+        .setPendingContext({
+          source: 'viewport',
+          chapterIndex: context.chapterIndex,
+          charOffset: context.charOffset,
+          fraction: accepted && observation ? observation.fraction : 0,
+        });
     }
     router.push('/ai');
   };
@@ -414,10 +523,16 @@ function ReaderScreen({
       setObservationRequestId(null);
       if (isReaderFocused.current) finishAiRequest(null, false, pending.payload);
     }, AI_OBSERVATION_TIMEOUT_MS);
-    pendingAiRequest.current = { requestId, identity: {
-      documentId: current.transaction.documentId, layoutId: current.transaction.layoutId,
-      navigationId: current.transaction.navigationId,
-    }, payload, timeout };
+    pendingAiRequest.current = {
+      requestId,
+      identity: {
+        documentId: current.transaction.documentId,
+        layoutId: current.transaction.layoutId,
+        navigationId: current.transaction.navigationId,
+      },
+      payload,
+      timeout,
+    };
     setObservationRequestId(requestId);
   }, []);
 
@@ -449,27 +564,64 @@ function ReaderScreen({
       pendingAiRequest.current = null;
       setObservationRequestId(null);
       const current = useReader.getState();
-      const identity = { documentId: message.documentId, layoutId: message.layoutRevision, navigationId: message.navigationRevision };
+      const identity = {
+        documentId: message.documentId,
+        layoutId: message.layoutRevision,
+        navigationId: message.navigationRevision,
+      };
       const sameRequestIdentity = matchesIdentity(pending.identity, identity);
-      const canAccept = sameRequestIdentity && matchesIdentity(current.transaction, identity)
-        && current.transaction.phase === 'following' && message.observation !== null
-        && current.acceptObservation(identity, message.observation);
-      if (isReaderFocused.current) finishAiRequest(canAccept ? message.observation : null, canAccept, pending.payload);
+      const canAccept =
+        sameRequestIdentity &&
+        matchesIdentity(current.transaction, identity) &&
+        current.transaction.phase === 'following' &&
+        message.observation !== null &&
+        current.acceptObservation(identity, message.observation);
+      if (isReaderFocused.current)
+        finishAiRequest(canAccept ? message.observation : null, canAccept, pending.payload);
       return;
     }
     if (message.type === 'layoutCapture') {
-      if (message.documentId && message.layoutRevision !== undefined && message.navigationRevision !== undefined) {
-        state.capturePosition({ documentId: message.documentId, layoutId: message.layoutRevision, navigationId: message.navigationRevision }, message.location);
+      if (
+        message.documentId &&
+        message.layoutRevision !== undefined &&
+        message.navigationRevision !== undefined
+      ) {
+        state.capturePosition(
+          {
+            documentId: message.documentId,
+            layoutId: message.layoutRevision,
+            navigationId: message.navigationRevision,
+          },
+          message.location,
+        );
       }
       return;
     }
-    if (!message.documentId || message.layoutRevision === undefined || message.navigationRevision === undefined) return;
-    const identity = { documentId: message.documentId, layoutId: message.layoutRevision, navigationId: message.navigationRevision };
+    if (
+      !message.documentId ||
+      message.layoutRevision === undefined ||
+      message.navigationRevision === undefined
+    )
+      return;
+    const identity = {
+      documentId: message.documentId,
+      layoutId: message.layoutRevision,
+      navigationId: message.navigationRevision,
+    };
     if (!matchesIdentity(state.transaction, identity)) return;
-    if (message.type === 'geometryChanged') { state.invalidateLayout(identity, message.pendingDragPage); return; }
+    if (message.type === 'geometryChanged') {
+      state.invalidateLayout(identity, message.pendingDragPage);
+      return;
+    }
     if (message.type === 'fontReady') return;
-    if (message.type === 'pages') { state.acceptLayoutMeasurement(identity, message); return; }
-    if (message.type === 'continuousLayout') { state.acceptLayoutMeasurement(identity, message.measurement); return; }
+    if (message.type === 'pages') {
+      state.acceptLayoutMeasurement(identity, message);
+      return;
+    }
+    if (message.type === 'continuousLayout') {
+      state.acceptLayoutMeasurement(identity, message.measurement);
+      return;
+    }
     if (message.type === 'progress') state.acceptProgress(message.progress, identity);
     if (message.type === 'pageTurn') {
       const accepted = state.acceptPageTurn(message, identity);
@@ -481,16 +633,31 @@ function ReaderScreen({
       return;
     }
     if (message.type === 'scrollApplied') {
-      if (message.commandRevision === identity.navigationId && state.appliedPreferences.readingMode === 'continuous'
-        && state.acknowledgeApplied(identity, message.observation ?? null)) persistCommittedObservation(message.observation);
+      if (
+        message.commandRevision === identity.navigationId &&
+        state.appliedPreferences.readingMode === 'continuous' &&
+        state.acknowledgeApplied(identity, message.observation ?? null)
+      )
+        persistCommittedObservation(message.observation);
       return;
     }
     if (message.type === 'pageApplied') {
-      const resolved = state.transaction.target && state.layoutSnapshot
-        ? transactionDestination(state.transaction.target, state.layoutSnapshot, state.appliedPreferences.readingMode) : null;
-      if (state.appliedPreferences.readingMode === 'paginated' && resolved?.kind === 'page'
-        && message.page === resolved.page && message.pages === state.layoutSnapshot?.pages.length
-        && state.acknowledgeApplied(identity, message.observation ?? null)) persistCommittedObservation(message.observation);
+      const resolved =
+        state.transaction.target && state.layoutSnapshot
+          ? transactionDestination(
+              state.transaction.target,
+              state.layoutSnapshot,
+              state.appliedPreferences.readingMode,
+            )
+          : null;
+      if (
+        state.appliedPreferences.readingMode === 'paginated' &&
+        resolved?.kind === 'page' &&
+        message.page === resolved.page &&
+        message.pages === state.layoutSnapshot?.pages.length &&
+        state.acknowledgeApplied(identity, message.observation ?? null)
+      )
+        persistCommittedObservation(message.observation);
       return;
     }
     if (message.type === 'tap') {
@@ -509,29 +676,56 @@ function ReaderScreen({
       );
     }
     if (message.type === 'location') {
-      if (!state.reportLocation(message.location ?? { kind: 'text', chapterIndex: message.chapter, charOffset: message.charOffset }, message.fraction, identity, message.viewportEnd ?? { kind: 'text', chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd }, { chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd })) return;
+      if (
+        !state.reportLocation(
+          message.location ?? { kind: 'text', chapterIndex: message.chapter, charOffset: message.charOffset },
+          message.fraction,
+          identity,
+          message.viewportEnd ?? {
+            kind: 'text',
+            chapterIndex: message.visibleEndChapter ?? message.chapter,
+            charOffset: message.visibleEnd,
+          },
+          { chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd },
+        )
+      )
+        return;
       const locationChapter = message.location?.chapterIndex ?? message.chapter;
       const lengths = useReader.getState().layoutSnapshot?.chapterLengths ?? [];
-      const rawLocation = message.location ?? { kind: 'text' as const, chapterIndex: locationChapter, charOffset: message.charOffset };
+      const rawLocation = message.location ?? {
+        kind: 'text' as const,
+        chapterIndex: locationChapter,
+        charOffset: message.charOffset,
+      };
       const position = normalizeLogicalLocation(rawLocation, meta.spine.length);
       if (bookId && position) {
         const progressChapter = message.visibleEndChapter ?? locationChapter;
-        const progressPosition = normalizeReadingPosition({ chapterIndex: progressChapter, charOffset: message.visibleEnd ?? message.charOffset }, meta.spine.length, lengths[progressChapter] || undefined);
-        void saveLogicalLocation(bookId, position, progressPosition ? calculateBookProgress(progressPosition, lengths) : null)
-          .then(() => { saveErrorShown.current = false; })
+        const progressPosition = normalizeReadingPosition(
+          { chapterIndex: progressChapter, charOffset: message.visibleEnd ?? message.charOffset },
+          meta.spine.length,
+          lengths[progressChapter] || undefined,
+        );
+        void saveLogicalLocation(
+          bookId,
+          position,
+          progressPosition ? calculateBookProgress(progressPosition, lengths) : null,
+        )
+          .then(() => {
+            saveErrorShown.current = false;
+          })
           .catch((error: unknown) => {
             if (!saveErrorShown.current) {
               saveErrorShown.current = true;
-              showError({ title: 'Could not save reading position', message: `Your position may not be restored next time.\n\n${errorDetail(error)}` });
+              showError({
+                title: 'Could not save reading position',
+                message: `Your position may not be restored next time.\n\n${errorDetail(error)}`,
+              });
             }
           });
       }
       // Spoiler-free mode follows the current visible edge.
       if (message.visibleEnd !== undefined) {
-        useAi.getState().setVisibleEnd(
-          message.visibleEndChapter ?? locationChapter,
-          message.visibleEnd,
-        );
+        useAi.getState().setVisibleEnd(message.visibleEndChapter ?? locationChapter, message.visibleEnd);
       }
     }
   };
@@ -558,7 +752,11 @@ function ReaderScreen({
       <View
         style={{
           flex: 1,
-          paddingTop: Math.max(0, insets.top + (appliedPreferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0)),
+          paddingTop: Math.max(
+            0,
+            insets.top +
+              (appliedPreferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0),
+          ),
         }}
         onLayout={(event) => {
           const { x, y } = event.nativeEvent.layout;
@@ -593,16 +791,18 @@ function ReaderScreen({
           onPress={() => {
             if (pendingAiRequest.current) return;
             setAiSelection(null);
-            requestAiEntry({ kind: 'selection', chapterIndex: selectionChapterRef.current ?? chapterIndex,
-              charStart: aiSelection.charStart, charEnd: aiSelection.charEnd, text: aiSelection.text });
+            requestAiEntry({
+              kind: 'selection',
+              chapterIndex: selectionChapterRef.current ?? chapterIndex,
+              charStart: aiSelection.charStart,
+              charEnd: aiSelection.charEnd,
+              text: aiSelection.text,
+            });
           }}
           style={{
             position: 'absolute',
             top: Math.max(webViewFrame.current.y + aiSelection.rect.top + aiSelection.rect.height + 8, 8),
-            left: Math.min(
-              Math.max(8, webViewFrame.current.x + aiSelection.rect.left),
-              screenWidth - 96,
-            ),
+            left: Math.min(Math.max(8, webViewFrame.current.x + aiSelection.rect.left), screenWidth - 96),
             backgroundColor: pageTheme.toolbarFill,
             borderColor: pageTheme.toolbarBorder,
             borderWidth: StyleSheet.hairlineWidth,
@@ -630,9 +830,11 @@ function ReaderScreen({
         }}
       />
 
-      {(!initialPositionApplied || !initialImagesSettled) && <View style={StyleSheet.absoluteFill}>
-        <LoadingScreen progress={0.95} detail="Preparing your place" cover={cover} pageTheme={pageTheme} />
-      </View>}
+      {(!initialPositionApplied || !initialImagesSettled) && (
+        <View style={StyleSheet.absoluteFill}>
+          <LoadingScreen progress={0.95} detail="Preparing your place" cover={cover} pageTheme={pageTheme} />
+        </View>
+      )}
 
       <ReaderSettingsSheet
         ref={settingsRef}
@@ -640,7 +842,10 @@ function ReaderScreen({
         onChange={(patch) => {
           const error = setPreferences(patch);
           if (error) {
-            showError({ title: 'Could not save reader settings', message: `The previous settings will remain active.\n\n${errorDetail(error)}` });
+            showError({
+              title: 'Could not save reader settings',
+              message: `The previous settings will remain active.\n\n${errorDetail(error)}`,
+            });
             return;
           }
         }}
@@ -653,7 +858,6 @@ function ReaderScreen({
         theme={pageTheme}
         onSelect={openChapter}
       />
-
     </View>
   );
 }
@@ -681,9 +885,12 @@ function ReaderToolbar({
   aiEnabled: boolean;
   onAi: () => void;
 }) {
-  const label = progress?.mode === 'paginated'
-    ? `page ${progress.page} / ${progress.pages} · ${Math.round((progress.page / progress.pages) * 100)}%`
-    : progress ? `${Math.round(progress.fraction * 100)}%` : ' ';
+  const label =
+    progress?.mode === 'paginated'
+      ? `page ${progress.page} / ${progress.pages} · ${Math.round((progress.page / progress.pages) * 100)}%`
+      : progress
+        ? `${Math.round(progress.fraction * 100)}%`
+        : ' ';
   const sideWidth = controls.iconButton.targetSize + controls.toolbarMargin;
   const buttonSize = Math.max(1, controls.iconButton.targetSize - 2 * controls.toolbarOutlineWidth);
 
@@ -702,22 +909,46 @@ function ReaderToolbar({
       >
         <View pointerEvents="box-none" style={{ position: 'absolute', left: 0 }}>
           <ToolbarPill pageTheme={pageTheme}>
-            <IconButton icon={ChevronLeft} label="Back" color={pageTheme.ink}
-              pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onBack} />
+            <IconButton
+              icon={ChevronLeft}
+              label="Back"
+              color={pageTheme.ink}
+              pressedColor={pageTheme.pressed}
+              feedbackRadius={0}
+              size={buttonSize}
+              strokeWidth={controls.toolbarIconStrokeWidth}
+              onPress={onBack}
+            />
           </ToolbarPill>
         </View>
-        <View pointerEvents="none" style={{ position: 'absolute', left: sideWidth, right: sideWidth, alignItems: 'center' }}>
-          <ToolbarPill pageTheme={pageTheme} style={{ maxWidth: '100%' }}
-            contentStyle={{ paddingHorizontal: controls.toolbarProgressPadding, paddingVertical: 8 }}>
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', left: sideWidth, right: sideWidth, alignItems: 'center' }}
+        >
+          <ToolbarPill
+            pageTheme={pageTheme}
+            style={{ maxWidth: '100%' }}
+            contentStyle={{ paddingHorizontal: controls.toolbarProgressPadding, paddingVertical: 8 }}
+          >
             <Text numberOfLines={1} className="text-center text-xs" style={{ color: pageTheme.ink }}>
               {label}
             </Text>
           </ToolbarPill>
         </View>
-        {aiEnabled && <ToolbarPill pageTheme={pageTheme} style={{ position: 'absolute', right: 0 }}>
-          <IconButton icon={Sparkles} label="Ask AI" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onAi} />
-        </ToolbarPill>}
+        {aiEnabled && (
+          <ToolbarPill pageTheme={pageTheme} style={{ position: 'absolute', right: 0 }}>
+            <IconButton
+              icon={Sparkles}
+              label="Ask AI"
+              color={pageTheme.ink}
+              pressedColor={pageTheme.pressed}
+              feedbackRadius={0}
+              size={buttonSize}
+              strokeWidth={controls.toolbarIconStrokeWidth}
+              onPress={onAi}
+            />
+          </ToolbarPill>
+        )}
       </FadeContents>
       <FadeContents
         visible={visible}
@@ -732,40 +963,71 @@ function ReaderToolbar({
         }}
       >
         <ToolbarPill pageTheme={pageTheme}>
-          <IconButton icon={List} label="Contents" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onContents} />
+          <IconButton
+            icon={List}
+            label="Contents"
+            color={pageTheme.ink}
+            pressedColor={pageTheme.pressed}
+            feedbackRadius={0}
+            size={buttonSize}
+            strokeWidth={controls.toolbarIconStrokeWidth}
+            onPress={onContents}
+          />
         </ToolbarPill>
         <ToolbarPill pageTheme={pageTheme}>
-          <IconButton icon={Settings2} label="Reader settings" color={pageTheme.ink}
-            pressedColor={pageTheme.pressed} feedbackRadius={0} size={buttonSize} strokeWidth={controls.toolbarIconStrokeWidth} onPress={onSettings} />
+          <IconButton
+            icon={Settings2}
+            label="Reader settings"
+            color={pageTheme.ink}
+            pressedColor={pageTheme.pressed}
+            feedbackRadius={0}
+            size={buttonSize}
+            strokeWidth={controls.toolbarIconStrokeWidth}
+            onPress={onSettings}
+          />
         </ToolbarPill>
       </FadeContents>
     </>
   );
 }
 
-function ToolbarPill({ pageTheme, style, contentStyle, children }: {
+function ToolbarPill({
+  pageTheme,
+  style,
+  contentStyle,
+  children,
+}: {
   pageTheme: PageTheme;
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }) {
   return (
-    <View style={[{
-      borderRadius: controls.toolbarRadius,
-      shadowColor: '#000',
-      shadowOpacity: controls.toolbarShadowOpacity,
-      shadowRadius: controls.toolbarShadowRadius,
-      shadowOffset: { width: 0, height: controls.toolbarShadowOffsetY },
-      elevation: controls.toolbarShadowElevation,
-    }, style]}>
-      <View style={[{
-        backgroundColor: pageTheme.toolbarFill,
-        borderColor: pageTheme.toolbarBorder,
-        borderWidth: controls.toolbarOutlineWidth,
-        borderRadius: controls.toolbarRadius,
-        overflow: 'hidden',
-      }, contentStyle]}>
+    <View
+      style={[
+        {
+          borderRadius: controls.toolbarRadius,
+          shadowColor: '#000',
+          shadowOpacity: controls.toolbarShadowOpacity,
+          shadowRadius: controls.toolbarShadowRadius,
+          shadowOffset: { width: 0, height: controls.toolbarShadowOffsetY },
+          elevation: controls.toolbarShadowElevation,
+        },
+        style,
+      ]}
+    >
+      <View
+        style={[
+          {
+            backgroundColor: pageTheme.toolbarFill,
+            borderColor: pageTheme.toolbarBorder,
+            borderWidth: controls.toolbarOutlineWidth,
+            borderRadius: controls.toolbarRadius,
+            overflow: 'hidden',
+          },
+          contentStyle,
+        ]}
+      >
         {children}
       </View>
     </View>
@@ -776,6 +1038,10 @@ const styles = StyleSheet.create({
   hiddenRenderer: { position: 'absolute', width: 1, height: 1, opacity: 0, top: 0, left: 0 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 20 },
   loadingDetail: { fontSize: 12, minHeight: 16 },
-  barTrack: { height: controls.loadingBarHeight, borderRadius: controls.loadingBarHeight, overflow: 'hidden' },
+  barTrack: {
+    height: controls.loadingBarHeight,
+    borderRadius: controls.loadingBarHeight,
+    overflow: 'hidden',
+  },
   barFill: { height: '100%', borderRadius: controls.loadingBarHeight },
 });

@@ -1,8 +1,8 @@
 export interface DigestState {
-length: number;
-tail: string;
-add(value: string): void;
-separate(): void;
+  length: number;
+  tail: string;
+  add(value: string): void;
+  separate(): void;
 }
 
 export const DIGEST_BLOCK = new Set([
@@ -51,12 +51,13 @@ export function walkDigest(
   }
 }
 
+/** Convert a digest offset back to a DOM offset, counting soft hyphens as zero. */
 export function domOffset(value: string, offset: number): number {
-  let counted = 0;
-  let index = 0;
-  while (index < value.length && counted < offset) {
-    if (value[index] !== '\u00AD') counted++;
-    index++;
+  let countedCharacters = 0;
+  let domIndex = 0;
+  while (domIndex < value.length && countedCharacters < offset) {
+    if (value[domIndex] !== '\u00AD') countedCharacters += 1;
+    domIndex += 1;
   }
-  return index;
+  return domIndex;
 }

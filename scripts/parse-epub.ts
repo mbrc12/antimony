@@ -57,8 +57,12 @@ if (meta.cover) {
   console.log(`cover           : ${meta.cover.path} [via ${meta.cover.source}]`);
 }
 
-const count = (nodes: { children: unknown[] }[]): number =>
-  nodes.reduce((n, node) => n + 1 + count(node.children as { children: unknown[] }[]), 0);
+interface CountableNode {
+  children: CountableNode[];
+}
+
+const count = (nodes: CountableNode[]): number =>
+  nodes.reduce((total, node) => total + 1 + count(node.children), 0);
 
 console.log(`manifest items  : ${Object.keys(meta.manifest).length}`);
 console.log(`spine items     : ${meta.spine.length} (linear: ${meta.spine.filter((s) => s.linear).length})`);

@@ -35,12 +35,12 @@ function gifDims(b: Uint8Array): Dimensions | undefined {
 }
 
 function bmpDims(b: Uint8Array): Dimensions | undefined {
-  // "BM" … DIB header: width(i32le at 18) height(i32le at 22, may be negative)
+  // "BM" … DIB header: width at byte 18 and height at byte 22.
   if (b.length < 26) return undefined;
   if (b[0] !== 0x42 || b[1] !== 0x4d) return undefined;
-  const w = u32le(b, 18);
-  const h = u32le(b, 22);
-  return { width: w, height: Math.abs(h) };
+  const width = u32le(b, 18);
+  const height = u32le(b, 22);
+  return { width, height: Math.abs(height) };
 }
 
 function jpegDims(b: Uint8Array): Dimensions | undefined {
@@ -117,9 +117,11 @@ function svgDims(b: Uint8Array): Dimensions | undefined {
   if (width && height) return { width, height };
   const viewBox = /\sviewBox\s*=\s*["']\s*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i.exec(tag);
   if (viewBox) {
-    const boxWidth = Number(viewBox[1]);
-    const boxHeight = Number(viewBox[2]);
-    if (boxWidth > 0 && boxHeight > 0) return { width: boxWidth, height: boxHeight };
+    const viewBoxWidth = Number(viewBox[1]);
+    const viewBoxHeight = Number(viewBox[2]);
+    if (viewBoxWidth > 0 && viewBoxHeight > 0) {
+      return { width: viewBoxWidth, height: viewBoxHeight };
+    }
   }
   return undefined;
 }

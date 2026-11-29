@@ -17,16 +17,25 @@ function compileBrowserModule(source, filename) {
     },
   });
   const errors = diagnostics.filter(({ category }) => category === ts.DiagnosticCategory.Error);
-  if (errors.length) throw new Error(`${filename}: ${errors.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n')).join('\n')}`);
+  if (errors.length) {
+    const messages = errors.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'));
+    throw new Error(`${filename}: ${messages.join('\n')}`);
+  }
   const imports = new Set();
   const ast = ts.createSourceFile(filename + '.js', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
   function visit(node) {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require') {
-      const arg = node.arguments[0];
-      if (!arg || !ts.isStringLiteral(arg) || !/^\.\/[\w-]+$/.test(arg.text)) {
+    const isRequire = ts.isCallExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'require';
+    if (isRequire) {
+      const argument = node.arguments[0];
+      const isLocalModule = argument
+        && ts.isStringLiteral(argument)
+        && /^\.\/[\w-]+$/.test(argument.text);
+      if (!isLocalModule) {
         throw new Error(`${filename}: browser runtime imports must name a relative module in its own folder`);
       }
-      imports.add(arg.text);
+      imports.add(argument.text);
     }
     ts.forEachChild(node, visit);
   }

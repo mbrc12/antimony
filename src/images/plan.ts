@@ -73,7 +73,14 @@ function scaleToCap(w: number, h: number, cap = RASTER_CAP_PX): Dimensions {
 
 // ------------------------------------------------------------- tintability
 
-const BLACK_VALUES = new Set(['black', '#000', '#000000', 'none', 'currentColor', 'transparent']);
+const BLACK_VALUES = new Set([
+  'black',
+  '#000',
+  '#000000',
+  'none',
+  'currentColor',
+  'transparent',
+]);
 
 /** Conservative scan: is this SVG monochrome ink-on-transparent? */
 function svgScanTintable(svgText: string): boolean {
@@ -84,7 +91,8 @@ function svgScanTintable(svgText: string): boolean {
   if (/<(linear|radial)Gradient/i.test(svgText)) return false;
   if (!/<path[\s>]/i.test(svgText)) return false;
   // every fill/stroke/color value must be a known "black-ish" value
-  const colorAttrs = svgText.match(/\b(?:fill|stroke|color|stop-color|flood-color)\s*=\s*["']([^"']*)["']/gi) ?? [];
+  const colorAttrs =
+    svgText.match(/\b(?:fill|stroke|color|stop-color|flood-color)\s*=\s*["']([^"']*)["']/gi) ?? [];
   for (const attr of colorAttrs) {
     const value = /["']([^"']*)["']\s*$/.exec(attr)?.[1]?.trim().toLowerCase() ?? '';
     if (!BLACK_VALUES.has(value)) return false;

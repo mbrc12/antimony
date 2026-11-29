@@ -8,8 +8,16 @@ import type { SemanticTarget } from '../transaction';
 const snapshot = createLayoutSnapshot({
   pages: [
     { owner: { chapterIndex: 0, offset: 0 }, textRanges: [{ chapterIndex: 0, startOffset: 0, endOffset: 100 }] },
-    { owner: { chapterIndex: 1, offset: 0 }, textRanges: [{ chapterIndex: 1, startOffset: 0, endOffset: 50 }], imageOccurrences: [{ chapterIndex: 1, identity: { kind: 'id', id: 'plate' }, startFraction: 0, endFraction: 0.5 }] },
-    { owner: { chapterIndex: 1, offset: 50 }, textRanges: [{ chapterIndex: 1, startOffset: 50, endOffset: 100 }], imageOccurrences: [{ chapterIndex: 1, identity: { kind: 'id', id: 'plate' }, startFraction: 0.5, endFraction: 1 }] },
+    {
+      owner: { chapterIndex: 1, offset: 0 },
+      textRanges: [{ chapterIndex: 1, startOffset: 0, endOffset: 50 }],
+      imageOccurrences: [{ chapterIndex: 1, identity: { kind: 'id', id: 'plate' }, startFraction: 0, endFraction: 0.5 }],
+    },
+    {
+      owner: { chapterIndex: 1, offset: 50 },
+      textRanges: [{ chapterIndex: 1, startOffset: 50, endOffset: 100 }],
+      imageOccurrences: [{ chapterIndex: 1, identity: { kind: 'id', id: 'plate' }, startFraction: 0.5, endFraction: 1 }],
+    },
     { owner: { chapterIndex: 2, offset: 0 }, textRanges: [{ chapterIndex: 2, startOffset: 0, endOffset: 100 }] },
   ],
   chapterStarts: [1, 2, 4], chapterLengths: [100, 100, 100],
@@ -54,10 +62,17 @@ describe('resolveTarget', () => {
   });
 
   it('maps text offsets and image fraction to the matching paginated page', () => {
-    assert.deepEqual(resolveTarget({ kind: 'location', location: { kind: 'text', chapterIndex: 1, charOffset: 73 } }, 'paginated', snapshot), {
+    const textTarget: SemanticTarget = {
+      kind: 'location', location: { kind: 'text', chapterIndex: 1, charOffset: 73 },
+    };
+    const imageTarget: SemanticTarget = {
+      kind: 'location',
+      location: { kind: 'image', chapterIndex: 1, image: { kind: 'id', id: 'plate' }, imagePosition: 0.78 },
+    };
+    assert.deepEqual(resolveTarget(textTarget, 'paginated', snapshot), {
       mode: 'paginated', page: 3, matched: true,
     });
-    assert.deepEqual(resolveTarget({ kind: 'location', location: { kind: 'image', chapterIndex: 1, image: { kind: 'id', id: 'plate' }, imagePosition: 0.78 } }, 'paginated', snapshot), {
+    assert.deepEqual(resolveTarget(imageTarget, 'paginated', snapshot), {
       mode: 'paginated', page: 3, matched: true,
     });
   });

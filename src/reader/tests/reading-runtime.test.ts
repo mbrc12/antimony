@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { documentRuntime } from './document-runtime-fixture';
-import { initialPagingState, reducePagingState } from '../paging-state';
 
 test('startup waits for web fonts before announcing ready or measuring pages', () => {
   let releaseFonts!: () => void;

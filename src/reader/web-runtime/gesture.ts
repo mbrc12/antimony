@@ -12,14 +12,24 @@ export function resolveGesture(
   touchSlop: number,
 ): GestureOutcome {
   const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, value));
-  const crossAxis = Math.abs(gesture.cross) > Math.abs(gesture.delta) && Math.abs(gesture.cross) > touchSlop;
+  const primaryDistance = Math.abs(gesture.delta);
+  const crossDistance = Math.abs(gesture.cross);
+  const crossAxis = crossDistance > primaryDistance && crossDistance > touchSlop;
   const age = Math.max(0, now - gesture.lastAt);
-  const momentum = clamp(-gesture.velocity * Math.max(0, 1 - age / 100) * gesture.width * 0.35,
-    -gesture.width * 0.6, gesture.width * 0.6);
+  const momentumDecay = Math.max(0, 1 - age / 100);
+  const momentum = clamp(
+    -gesture.velocity * momentumDecay * gesture.width * 0.35,
+    -gesture.width * 0.6,
+    gesture.width * 0.6,
+  );
   const travel = -gesture.delta + momentum;
-  const turns = !cancelled && !crossAxis && (Math.abs(travel) >= gesture.width * 0.2 || Math.abs(gesture.delta) >= gesture.width * 0.25);
+  const crossesTurnThreshold = Math.abs(travel) >= gesture.width * 0.2
+    || primaryDistance >= gesture.width * 0.25;
+  const turns = !cancelled && !crossAxis && crossesTurnThreshold;
+  const nextPage = gesture.page + (turns ? (travel > 0 ? 1 : -1) : 0);
+
   return {
-    page: clamp(gesture.page + (turns ? (travel > 0 ? 1 : -1) : 0), 1, pageCount),
+    page: clamp(nextPage, 1, pageCount),
     suppressClick: gesture.dragged || turns || Math.hypot(gesture.delta, gesture.cross) > touchSlop,
   };
 }

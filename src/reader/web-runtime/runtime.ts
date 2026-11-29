@@ -7,7 +7,15 @@
  */
 
 import { resolveGesture } from './gesture';
-import { cleanText, digestState, domOffset, walkDigest, DIGEST_BLOCK, DIGEST_SKIP, type DigestState } from './digest';
+import {
+  cleanText,
+  digestState,
+  domOffset,
+  walkDigest,
+  DIGEST_BLOCK,
+  DIGEST_SKIP,
+  type DigestState,
+} from './digest';
 import type { ReaderObservation } from '../observation';
 
 export type PageDirection = 'horizontal' | 'vertical';
@@ -177,12 +185,29 @@ export type ReaderMessage =
       chapterLengths: number[];
     }
   | { type: 'continuousLayout'; layoutRevision: number; measurement: ContinuousMeasurement }
-  | { type: 'layoutCapture'; layoutRevision: number; navigationRevision: number; location: ReaderLocation | null }
+  | {
+      type: 'layoutCapture';
+      layoutRevision: number;
+      navigationRevision: number;
+      location: ReaderLocation | null;
+    }
   | { type: 'geometryChanged'; layoutRevision: number; pendingDragPage?: number }
   | { type: 'observationRequested'; requestId: number; observation: ReaderObservation | null }
   | { type: 'progress'; progress: ReadingProgress }
-  | { type: 'pageTurn'; phase: 'start' | 'settled'; page: number; turnId: number; observation?: ReaderObservation | null }
-  | { type: 'pageApplied'; page: number; pages: number; layoutRevision: number; observation: ReaderObservation | null }
+  | {
+      type: 'pageTurn';
+      phase: 'start' | 'settled';
+      page: number;
+      turnId: number;
+      observation?: ReaderObservation | null;
+    }
+  | {
+      type: 'pageApplied';
+      page: number;
+      pages: number;
+      layoutRevision: number;
+      observation: ReaderObservation | null;
+    }
   | {
       type: 'location';
       chapter: number;
@@ -204,7 +229,12 @@ export type ReaderMessage =
     }
   | { type: 'offsetScroll'; top: number; chapter: number }
   | { type: 'imageScroll'; top: number }
-  | { type: 'scrollApplied'; commandRevision: number; layoutRevision: number; observation: ReaderObservation | null }
+  | {
+      type: 'scrollApplied';
+      commandRevision: number;
+      layoutRevision: number;
+      observation: ReaderObservation | null;
+    }
   | { type: 'link'; href: string; chapter: number }
   | { type: 'tap'; x: number; y: number };
 
@@ -216,11 +246,27 @@ export interface ReaderApi {
   showPage(number: number | string, animKey?: number | string, direction?: number, revision?: number): void;
   setImages(entries: ImageEntry[]): Promise<void[]>;
   resolveImage(location: ImageLocation, revision?: number): boolean;
-  resolveOffset(target: number | string | null, chapter: number | string, revision?: number, alignment?: Alignment): boolean;
-  showScroll(top: number | string | null, revision?: number, commandRevision?: number, alignment?: Alignment): void;
+  resolveOffset(
+    target: number | string | null,
+    chapter: number | string,
+    revision?: number,
+    alignment?: Alignment,
+  ): boolean;
+  showScroll(
+    top: number | string | null,
+    revision?: number,
+    commandRevision?: number,
+    alignment?: Alignment,
+  ): void;
   capturePosition(identity: { layoutRevision: number; navigationRevision: number }): void;
   requestObservation(request: { requestId: number }): void;
-  prepareLayout(command: { layoutRevision: number; navigationRevision: number; flow: FlowState; vars: Record<string, string>; font: { faces: string; stack: string } }): void;
+  prepareLayout(command: {
+    layoutRevision: number;
+    navigationRevision: number;
+    flow: FlowState;
+    vars: Record<string, string>;
+    font: { faces: string; stack: string };
+  }): void;
   digestLength(): number;
   selectionDigest(): DigestRange | null;
 }
@@ -261,7 +307,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
   }
 
   function post(message: ReaderMessage): void {
-    const payload = JSON.stringify({ navigationRevision, layoutRevision, ...message, documentId: options.documentId });
+    const payload = JSON.stringify({
+      navigationRevision,
+      layoutRevision,
+      ...message,
+      documentId: options.documentId,
+    });
     if (host.ReactNativeWebView) {
       host.ReactNativeWebView.postMessage(payload);
       return;
@@ -359,17 +410,33 @@ export function installReader(options: ReaderOptions): ReaderApi {
             const touchedPages = new Set<number>();
             for (const rect of Array.from(range.getClientRects())) {
               if (!rect.width && !rect.height) continue;
-              touchedPages.add(clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1));
+              touchedPages.add(
+                clamp(
+                  Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()),
+                  0,
+                  pages - 1,
+                ),
+              );
             }
             const nextTextIndex = (from: number): number => {
               let index = from;
-              while (index < raw.length && (raw[index] === '\u00AD' || (raw.charCodeAt(index) >= 0xdc00 && raw.charCodeAt(index) <= 0xdfff))) index++;
+              while (
+                index < raw.length &&
+                (raw[index] === '\u00AD' ||
+                  (raw.charCodeAt(index) >= 0xdc00 && raw.charCodeAt(index) <= 0xdfff))
+              )
+                index++;
               return index;
             };
             const codePointLength = (index: number): number => {
               const first = raw.charCodeAt(index);
-              return first >= 0xd800 && first <= 0xdbff && index + 1 < raw.length
-                && raw.charCodeAt(index + 1) >= 0xdc00 && raw.charCodeAt(index + 1) <= 0xdfff ? 2 : 1;
+              return first >= 0xd800 &&
+                first <= 0xdbff &&
+                index + 1 < raw.length &&
+                raw.charCodeAt(index + 1) >= 0xdc00 &&
+                raw.charCodeAt(index + 1) <= 0xdfff
+                ? 2
+                : 1;
             };
             const pageCache = new Map<number, number | null>();
             const characterPage = (index: number): number | null => {
@@ -380,7 +447,11 @@ export function installReader(options: ReaderOptions): ReaderApi {
               range.setEnd(child, end);
               for (const rect of Array.from(range.getClientRects())) {
                 if (rect.width || rect.height) {
-                  const page = clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+                  const page = clamp(
+                    Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()),
+                    0,
+                    pages - 1,
+                  );
                   pageCache.set(index, page);
                   return page;
                 }
@@ -446,13 +517,25 @@ export function installReader(options: ReaderOptions): ReaderApi {
       let left = Infinity;
       for (const rect of rects) if (rect.width || rect.height) left = Math.min(left, rect.left);
       if (!Number.isFinite(left)) continue;
-      const firstPage = clamp(Math.floor((left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+      const firstPage = clamp(
+        Math.floor((left + viewport.scrollLeft - contentLeft) / pageWidth()),
+        0,
+        pages - 1,
+      );
       chapterFirstPage[index] = firstPage + 1;
       // Section geometry owns image-only and otherwise textless pages too.
       for (const rect of rects) {
         if (!rect.width && !rect.height) continue;
-        const first = clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
-        const last = clamp(Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()), first, pages - 1);
+        const first = clamp(
+          Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()),
+          0,
+          pages - 1,
+        );
+        const last = clamp(
+          Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()),
+          first,
+          pages - 1,
+        );
         for (let page = first; page <= last; page++) {
           if (chapters[page] < 0) chapters[page] = index;
         }
@@ -465,7 +548,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
       if (chapters[i] < 0) {
         const next = i + 1 < pages ? { chapter: chapters[i + 1], offset: offsets[i + 1] } : null;
         chapters[i] = next ? next.chapter : chapter;
-        offsets[i] = next ? next.offset : (chapterLengths[chapter] || 0);
+        offsets[i] = next ? next.offset : chapterLengths[chapter] || 0;
       }
     }
     if (pages && chapters[0] < 0) {
@@ -505,18 +588,21 @@ export function installReader(options: ReaderOptions): ReaderApi {
 
     pageChapter = chapters;
     pageOffset = offsets;
-    const pageAtRect = (rect: Box): number => clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
+    const pageAtRect = (rect: Box): number =>
+      clamp(Math.floor((rect.left + viewport.scrollLeft - contentLeft) / pageWidth()), 0, pages - 1);
     const images: PageImageOccurrence[] = [];
     for (const section of queryAll<HTMLElement>(content, '[data-chapter]')) {
       const chapterIndex = Number(section.dataset.chapter);
       const chapterImages = queryAll<HTMLImageElement>(section, 'img');
       const idCounts = new Map<string, number>();
-      for (const image of chapterImages) if (image.id) idCounts.set(image.id, (idCounts.get(image.id) || 0) + 1);
+      for (const image of chapterImages)
+        if (image.id) idCounts.set(image.id, (idCounts.get(image.id) || 0) + 1);
       for (let ordinal = 0; ordinal < chapterImages.length; ordinal++) {
         const image = chapterImages[ordinal];
-        const identity: ImageIdentity = image.id && idCounts.get(image.id) === 1
-          ? { kind: 'id', id: image.id }
-          : { kind: 'ordinal', ordinal };
+        const identity: ImageIdentity =
+          image.id && idCounts.get(image.id) === 1
+            ? { kind: 'id', id: image.id }
+            : { kind: 'ordinal', ordinal };
         const rects = Array.from(image.getClientRects()).filter((rect) => rect.width || rect.height);
         const totalHeight = rects.reduce((sum, rect) => sum + rect.height, 0);
         let consumedHeight = 0;
@@ -525,7 +611,11 @@ export function installReader(options: ReaderOptions): ReaderApi {
           consumedHeight += rect.height;
           const fragmentEnd = totalHeight > 0 ? consumedHeight / totalHeight : 1;
           const first = pageAtRect(rect);
-          const last = clamp(Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()), first, pages - 1);
+          const last = clamp(
+            Math.floor((rect.right + viewport.scrollLeft - contentLeft - 1) / pageWidth()),
+            first,
+            pages - 1,
+          );
           // A horizontal overflow fragment repeats the same vertical interval;
           // publish that interval once, on the first page, rather than counting
           // it repeatedly as progress through the image.
@@ -559,7 +649,9 @@ export function installReader(options: ReaderOptions): ReaderApi {
       for (const element of elements) {
         for (const value of [element.getAttribute('id'), element.getAttribute('name')]) {
           if (!value || seen.has(value)) continue;
-          const rect = Array.from(element.getClientRects()).find((candidate) => candidate.width || candidate.height);
+          const rect = Array.from(element.getClientRects()).find(
+            (candidate) => candidate.width || candidate.height,
+          );
           if (!rect) continue;
           seen.add(value);
           anchors.push({ chapterIndex, name: value, page: pageAtRect(rect) + 1 });
@@ -593,7 +685,10 @@ export function installReader(options: ReaderOptions): ReaderApi {
 
   function measureContinuousLayout(): void {
     const sections = queryAll<HTMLElement>(content, '[data-chapter]');
-    const chapterCount = sections.reduce((count, section) => Math.max(count, Number(section.dataset.chapter) + 1), 0);
+    const chapterCount = sections.reduce(
+      (count, section) => Math.max(count, Number(section.dataset.chapter) + 1),
+      0,
+    );
     const chapterStarts = new Array<number | null>(chapterCount).fill(null);
     const lengths = new Array<number>(chapterCount).fill(0);
     const anchors: ContinuousAnchor[] = [];
@@ -643,7 +738,10 @@ export function installReader(options: ReaderOptions): ReaderApi {
       const top = scrolling().scrollTop;
       const limit = scrollLimit();
       measureContinuousLayout();
-      post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
+      post({
+        type: 'progress',
+        progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 },
+      });
       measuring = false;
       initialMeasurementComplete = true;
       return;
@@ -705,8 +803,22 @@ export function installReader(options: ReaderOptions): ReaderApi {
     else stableLocation = sampled?.observation.location ?? null;
     reveal();
     emitDeferredGeometryChanged();
-    if (localId != null) post({ type: 'pageTurn', phase: 'settled', page: currentPage, turnId: localId, observation: sampled?.observation ?? null });
-    else post({ type: 'pageApplied', page: currentPage, pages: pageChapter.length, layoutRevision, observation: sampled?.observation ?? null });
+    if (localId != null)
+      post({
+        type: 'pageTurn',
+        phase: 'settled',
+        page: currentPage,
+        turnId: localId,
+        observation: sampled?.observation ?? null,
+      });
+    else
+      post({
+        type: 'pageApplied',
+        page: currentPage,
+        pages: pageChapter.length,
+        layoutRevision,
+        observation: sampled?.observation ?? null,
+      });
     postLocation();
     flushGeometryChanged();
   }
@@ -723,7 +835,13 @@ export function installReader(options: ReaderOptions): ReaderApi {
     invalidateMotion();
   }
 
-  function renderPage(page: number, transition: string | undefined, direction: number, localId?: number, dragged = false): void {
+  function renderPage(
+    page: number,
+    transition: string | undefined,
+    direction: number,
+    localId?: number,
+    dragged = false,
+  ): void {
     const left = (page - 1) * pageWidth();
     const from = viewport.scrollLeft;
     if (transition === 'instant' || reduceMotion.matches || root.dataset.pending != null || from === left) {
@@ -776,7 +894,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
     }, half);
   }
 
-  function showPage(number: number | string, animKey?: number | string, direction?: number, revision?: number): void {
+  function showPage(
+    number: number | string,
+    animKey?: number | string,
+    direction?: number,
+    revision?: number,
+  ): void {
     const page = Math.max(1, Number(number) || 1);
     const key = Number.isFinite(Number(animKey)) ? Number(animKey) : -1;
     if (!acceptNavigation(revision)) return;
@@ -821,8 +944,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
     // root element only while the transition runs so page turns keep their
     // own snapshot scope.
     const previousBackground = root.style.getPropertyValue('--page-bg');
-    const themeChanged = Boolean(previousBackground) && vars['--page-bg'] != null
-      && vars['--page-bg'] !== previousBackground;
+    const themeChanged =
+      Boolean(previousBackground) && vars['--page-bg'] != null && vars['--page-bg'] !== previousBackground;
     if (!themeChanged || reduceMotion.matches || typeof document.startViewTransition !== 'function') {
       apply();
       return;
@@ -873,16 +996,32 @@ export function installReader(options: ReaderOptions): ReaderApi {
   function postGeometryChanged(): void {
     const pending = pendingDragPage;
     pendingDragPage = null;
-    post({ type: 'geometryChanged', layoutRevision, ...(pending == null ? {} : { pendingDragPage: pending }) });
+    post({
+      type: 'geometryChanged',
+      layoutRevision,
+      ...(pending == null ? {} : { pendingDragPage: pending }),
+    });
   }
 
   function reveal(): void {
     delete root.dataset.pending;
   }
 
-  function prepareLayout(command: { layoutRevision: number; navigationRevision: number; flow: FlowState; vars: Record<string, string>; font: { faces: string; stack: string } }): void {
+  function prepareLayout(command: {
+    layoutRevision: number;
+    navigationRevision: number;
+    flow: FlowState;
+    vars: Record<string, string>;
+    font: { faces: string; stack: string };
+  }): void {
     const { layoutRevision: nextLayout, navigationRevision: nextNavigation, flow, vars, font } = command;
-    if (!Number.isSafeInteger(nextLayout) || nextLayout < layoutRevision || !Number.isSafeInteger(nextNavigation) || nextNavigation < navigationRevision) return;
+    if (
+      !Number.isSafeInteger(nextLayout) ||
+      nextLayout < layoutRevision ||
+      !Number.isSafeInteger(nextNavigation) ||
+      nextNavigation < navigationRevision
+    )
+      return;
     layoutRevision = nextLayout;
     navigationRevision = nextNavigation;
     stableLocation = null;
@@ -900,7 +1039,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
     fontLayoutPending = true;
     content.getBoundingClientRect();
     document.fonts.ready.then(() => {
-      if (preparation !== preparationId || nextLayout !== layoutRevision || nextNavigation !== navigationRevision) return;
+      if (
+        preparation !== preparationId ||
+        nextLayout !== layoutRevision ||
+        nextNavigation !== navigationRevision
+      )
+        return;
       fontLayoutPending = false;
       measure();
       post({ type: 'fontReady' });
@@ -913,14 +1057,23 @@ export function installReader(options: ReaderOptions): ReaderApi {
     if (!Number.isSafeInteger(captureLayout) || !Number.isSafeInteger(captureNavigation)) return;
     if (drag) endTouch(true);
     if (activeMotion) completeActiveMotion();
-    const location = paginated() && geometryInvalidated ? stableLocation : sampleObservation()?.observation.location ?? null;
-    post({ type: 'layoutCapture', layoutRevision: captureLayout, navigationRevision: captureNavigation, location });
+    const location =
+      paginated() && geometryInvalidated
+        ? stableLocation
+        : (sampleObservation()?.observation.location ?? null);
+    post({
+      type: 'layoutCapture',
+      layoutRevision: captureLayout,
+      navigationRevision: captureNavigation,
+      location,
+    });
   }
 
   function requestObservation({ requestId }: { requestId: number }): void {
-    const observation = drag || activeMotion || fontLayoutPending || geometryInvalidated || !pagePlaced
-      ? null
-      : sampleObservation()?.observation ?? null;
+    const observation =
+      drag || activeMotion || fontLayoutPending || geometryInvalidated || !pagePlaced
+        ? null
+        : (sampleObservation()?.observation ?? null);
     post({ type: 'observationRequested', requestId, observation });
   }
 
@@ -954,8 +1107,10 @@ export function installReader(options: ReaderOptions): ReaderApi {
     const chapter = chapterOf(start.node);
     walkDigest(chapterRoot(chapter), state, (node, st) => {
       const value = cleanText(node.nodeValue ?? '');
-      if (node === start.node) charStart = st.length + cleanText((node.nodeValue ?? '').slice(0, start.offset)).length;
-      if (node === end.node) charEnd = st.length + cleanText((node.nodeValue ?? '').slice(0, end.offset)).length;
+      if (node === start.node)
+        charStart = st.length + cleanText((node.nodeValue ?? '').slice(0, start.offset)).length;
+      if (node === end.node)
+        charEnd = st.length + cleanText((node.nodeValue ?? '').slice(0, end.offset)).length;
       st.add(value);
     });
     if (charStart < 0 || charEnd < 0 || charEnd < charStart) return null;
@@ -965,8 +1120,10 @@ export function installReader(options: ReaderOptions): ReaderApi {
   let selectionTimer: ReturnType<typeof setTimeout> | undefined;
   function reportSelection(): void {
     const selection = window.getSelection();
-    const range = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-    const inside = range != null && content.contains(range.startContainer) && content.contains(range.endContainer);
+    const range =
+      selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    const inside =
+      range != null && content.contains(range.startContainer) && content.contains(range.endContainer);
     const digest = inside && range ? digestRange(range) : null;
     if (!range || !digest) {
       post({ type: 'selection', text: '', charStart: 0, charEnd: 0, rect: null });
@@ -1013,7 +1170,9 @@ export function installReader(options: ReaderOptions): ReaderApi {
       caretPositionFromPoint?: unknown;
       caretRangeFromPoint?: unknown;
     };
-    return typeof probe.caretPositionFromPoint === 'function' || typeof probe.caretRangeFromPoint === 'function';
+    return (
+      typeof probe.caretPositionFromPoint === 'function' || typeof probe.caretRangeFromPoint === 'function'
+    );
   }
 
   /** Digest offset at the viewport midpoint, or at the last visible text from the bottom edge. */
@@ -1032,7 +1191,9 @@ export function installReader(options: ReaderOptions): ReaderApi {
     const start = fromBottom ? Math.max(top, bottom - 120) : Math.max(top, middle - 60);
     const end = fromBottom ? bottom : Math.min(bottom, middle + 60);
     for (let step = 0; step <= Math.ceil((end - start) / 12); step += 1) {
-      const y = fromBottom ? bottom - 4 - step * 12 : middle + (step === 0 ? 0 : (step % 2 ? -1 : 1) * Math.ceil(step / 2) * 12);
+      const y = fromBottom
+        ? bottom - 4 - step * 12
+        : middle + (step === 0 ? 0 : (step % 2 ? -1 : 1) * Math.ceil(step / 2) * 12);
       if (y < start || y >= end) continue;
       const range = caretRangeAt(x, y);
       if (!range || range.startContainer.nodeType !== 3 || !content.contains(range.startContainer)) continue;
@@ -1043,7 +1204,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
       const chapter = chapterOf(target.node);
       walkDigest(chapterRoot(chapter), state, (node, st) => {
         const value = cleanText(node.nodeValue ?? '');
-        if (offset < 0 && node === target.node) offset = st.length + cleanText((node.nodeValue ?? '').slice(0, target.offset)).length;
+        if (offset < 0 && node === target.node)
+          offset = st.length + cleanText((node.nodeValue ?? '').slice(0, target.offset)).length;
         st.add(value);
       });
       if (offset >= 0) return { offset, chapter };
@@ -1053,7 +1215,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
 
   /** Digest offsets ignore soft hyphens; DOM offsets must skip them. */
   /** Convert a digest offset into a page or continuous scroll coordinate. */
-  function resolveOffset(offset: number, chapter: number | string, revision?: number, alignment: Alignment = 'top'): boolean {
+  function resolveOffset(
+    offset: number,
+    chapter: number | string,
+    revision?: number,
+    alignment: Alignment = 'top',
+  ): boolean {
     const alignmentOffset = alignment === 'center' ? visibleViewportMidpoint() : 0;
     const topPadding = alignment === 'center' ? 0 : parseFloat(getComputedStyle(document.body).paddingTop);
     // Native state resolves paginated offsets and sends an absolute page.
@@ -1067,7 +1234,11 @@ export function installReader(options: ReaderOptions): ReaderApi {
       // Offset zero names the section start, including any opening artwork
       // before its first text node.
       const sectionRect = section.getBoundingClientRect();
-      post({ type: 'offsetScroll', top: scrolling().scrollTop + sectionRect.top - topPadding - alignmentOffset, chapter: targetChapter });
+      post({
+        type: 'offsetScroll',
+        top: scrolling().scrollTop + sectionRect.top - topPadding - alignmentOffset,
+        chapter: targetChapter,
+      });
       return true;
     }
     const state = digestState();
@@ -1111,7 +1282,11 @@ export function installReader(options: ReaderOptions): ReaderApi {
       }
       rect ??= section.getBoundingClientRect();
       const targetY = alignment === 'center' && rect.height > 0 ? rect.top + rect.height / 2 : rect.top;
-      post({ type: 'offsetScroll', top: scrolling().scrollTop + targetY - topPadding - alignmentOffset, chapter: targetChapter });
+      post({
+        type: 'offsetScroll',
+        top: scrolling().scrollTop + targetY - topPadding - alignmentOffset,
+        chapter: targetChapter,
+      });
     }
     // Paginated offsets are resolved by native from the page map.
     return Boolean(rect);
@@ -1123,13 +1298,17 @@ export function installReader(options: ReaderOptions): ReaderApi {
     if (!section) return false;
     const images = queryAll<HTMLImageElement>(section, 'img');
     const identity = location.image;
-    const image = identity.kind === 'id'
-      ? images.find((candidate) => candidate.id === identity.id)
-      : images[identity.ordinal];
+    const image =
+      identity.kind === 'id'
+        ? images.find((candidate) => candidate.id === identity.id)
+        : images[identity.ordinal];
     const postSectionStart = (): void => {
       if (revision !== navigationRevision) return;
       const rect = section.getBoundingClientRect();
-      post({ type: 'imageScroll', top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop) });
+      post({
+        type: 'imageScroll',
+        top: scrolling().scrollTop + rect.top - parseFloat(getComputedStyle(document.body).paddingTop),
+      });
     };
     if (!image) {
       postSectionStart();
@@ -1142,7 +1321,9 @@ export function installReader(options: ReaderOptions): ReaderApi {
         postSectionStart();
         return;
       }
-      const rects = Array.from(image.getClientRects()).filter((fragment) => fragment.width || fragment.height);
+      const rects = Array.from(image.getClientRects()).filter(
+        (fragment) => fragment.width || fragment.height,
+      );
       const totalHeight = rects.reduce((sum, fragment) => sum + fragment.height, 0);
       let targetY = clamp(location.imagePosition, 0, 1) * totalHeight;
       let fragment = rects[rects.length - 1] || rect;
@@ -1199,24 +1380,42 @@ export function installReader(options: ReaderOptions): ReaderApi {
       const chapterIndex = chapterOf(image);
       if (chapterIndex < 0) continue;
       const allRects = Array.from(image.getClientRects());
-      const rects = allRects.filter((rect) => rect.width > 0 && rect.height > 0
-        && rect.right > left && rect.left < right && rect.bottom > top && rect.top < bottom);
-      const rect = rects.find((candidate) => candidate.left <= midpointX && midpointX <= candidate.right
-        && candidate.top <= midpointY && midpointY <= candidate.bottom);
+      const rects = allRects.filter(
+        (rect) =>
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.right > left &&
+          rect.left < right &&
+          rect.bottom > top &&
+          rect.top < bottom,
+      );
+      const rect = rects.find(
+        (candidate) =>
+          candidate.left <= midpointX &&
+          midpointX <= candidate.right &&
+          candidate.top <= midpointY &&
+          midpointY <= candidate.bottom,
+      );
       if (!rect) continue;
       const root = chapterRoot(chapterIndex);
       const chapterImages = root ? queryAll<HTMLImageElement>(root, 'img') : [];
       const ids = new Map<string, number>();
-      for (const candidate of chapterImages) if (candidate.id) ids.set(candidate.id, (ids.get(candidate.id) || 0) + 1);
+      for (const candidate of chapterImages)
+        if (candidate.id) ids.set(candidate.id, (ids.get(candidate.id) || 0) + 1);
       const ordinal = chapterImages.indexOf(image);
-      const identity: ImageIdentity = image.id && ids.get(image.id) === 1 ? { kind: 'id', id: image.id } : { kind: 'ordinal', ordinal };
-      const totalHeight = allRects.reduce((sum, item) => sum + (item.width > 0 && item.height > 0 ? item.height : 0), 0);
+      const identity: ImageIdentity =
+        image.id && ids.get(image.id) === 1 ? { kind: 'id', id: image.id } : { kind: 'ordinal', ordinal };
+      const totalHeight = allRects.reduce(
+        (sum, item) => sum + (item.width > 0 && item.height > 0 ? item.height : 0),
+        0,
+      );
       let consumedHeight = 0;
       let position = 0;
       for (const fragment of allRects) {
         if (!(fragment.width > 0 && fragment.height > 0)) continue;
         if (fragment === rect) {
-          position = (consumedHeight + clamp(midpointY - fragment.top, 0, fragment.height)) / Math.max(1, totalHeight);
+          position =
+            (consumedHeight + clamp(midpointY - fragment.top, 0, fragment.height)) / Math.max(1, totalHeight);
           break;
         }
         consumedHeight += fragment.height;
@@ -1232,9 +1431,10 @@ export function installReader(options: ReaderOptions): ReaderApi {
     if (!section) return null;
     const images = queryAll<HTMLImageElement>(section, 'img');
     const identity = location.image;
-    const image = identity.kind === 'id'
-      ? images.find((candidate) => candidate.id === identity.id)
-      : images[identity.ordinal];
+    const image =
+      identity.kind === 'id'
+        ? images.find((candidate) => candidate.id === identity.id)
+        : images[identity.ordinal];
     if (!image) return null;
     const state = digestState();
     const visit = (node: Node): boolean => {
@@ -1259,7 +1459,9 @@ export function installReader(options: ReaderOptions): ReaderApi {
   let locationTimer: ReturnType<typeof setTimeout> | undefined;
   function locationFromPageMap(caret: CaretLocation | null): CaretLocation | null {
     const index = clamp(Math.round(viewport.scrollLeft / pageWidth()), 0, pageChapter.length - 1);
-    const mapped = pageChapter.length ? { chapter: pageChapter[index], offset: pageOffset[index] || 0 } : null;
+    const mapped = pageChapter.length
+      ? { chapter: pageChapter[index], offset: pageOffset[index] || 0 }
+      : null;
     // The page map is authoritative when the visible column has no text,
     // and prevents a caret probe from borrowing text in an adjacent section.
     return caret && (!mapped || caret.chapter === mapped.chapter) ? caret : mapped;
@@ -1270,26 +1472,41 @@ export function installReader(options: ReaderOptions): ReaderApi {
     return caret && (!sectionLocation || caret.chapter === sectionLocation.chapter) ? caret : sectionLocation;
   }
 
-  function sampleObservation(): { observation: ReaderObservation; chapter: number; charOffset: number } | null {
+  function sampleObservation(): {
+    observation: ReaderObservation;
+    chapter: number;
+    charOffset: number;
+  } | null {
     const caretLocation = viewportOffset();
     const imageLocation = visibleImageLocation();
     const viewportImageEnd = visibleImageLocation(true);
     const imageEndSource = viewportImageEnd ?? imageLocation;
     const imageEnd = imageEndSource ? digestOffsetBeforeImage(imageEndSource) : null;
-    const textLocation = paginated() ? locationFromPageMap(caretLocation) : locationFromVisibleSection(caretLocation);
+    const textLocation = paginated()
+      ? locationFromPageMap(caretLocation)
+      : locationFromVisibleSection(caretLocation);
     if (!textLocation) return null;
     const endLocation = viewportOffset(true);
     const visibleEndChapter = endLocation?.chapter ?? imageEnd?.chapter ?? textLocation.chapter;
-    const visibleEnd = endLocation && endLocation.chapter === textLocation.chapter
-      ? Math.max(textLocation.offset, endLocation.offset)
-      : endLocation?.offset ?? imageEnd?.offset ?? textLocation.offset;
+    const visibleEnd =
+      endLocation && endLocation.chapter === textLocation.chapter
+        ? Math.max(textLocation.offset, endLocation.offset)
+        : (endLocation?.offset ?? imageEnd?.offset ?? textLocation.offset);
     const fraction = paginated()
       ? clamp(viewport.scrollLeft / Math.max(1, viewport.scrollWidth - pageWidth()), 0, 1)
       : clamp(scrolling().scrollTop / Math.max(1, scrollLimit()), 0, 1);
     return {
       observation: {
-        location: imageLocation ?? { kind: 'text', chapterIndex: textLocation.chapter, charOffset: textLocation.offset },
-        viewportEnd: viewportImageEnd ?? { kind: 'text', chapterIndex: visibleEndChapter, charOffset: visibleEnd },
+        location: imageLocation ?? {
+          kind: 'text',
+          chapterIndex: textLocation.chapter,
+          charOffset: textLocation.offset,
+        },
+        viewportEnd: viewportImageEnd ?? {
+          kind: 'text',
+          chapterIndex: visibleEndChapter,
+          charOffset: visibleEnd,
+        },
         visibleEndChapter,
         visibleEnd,
         fraction,
@@ -1349,7 +1566,13 @@ export function installReader(options: ReaderOptions): ReaderApi {
     drag = null;
     if (!gesture) return;
     if (!cancelled && released) updateTouch(gesture, released);
-    const { page, suppressClick } = resolveGesture(gesture, cancelled, performance.now(), pageChapter.length, touchSlop);
+    const { page, suppressClick } = resolveGesture(
+      gesture,
+      cancelled,
+      performance.now(),
+      pageChapter.length,
+      touchSlop,
+    );
     if (suppressClick) {
       suppressedClicks.push({ x: gesture.lastX, y: gesture.lastY, expires: performance.now() + 450 });
     }
@@ -1363,55 +1586,87 @@ export function installReader(options: ReaderOptions): ReaderApi {
       currentPage = page;
       post({ type: 'pageTurn', phase: 'start', page, turnId: id });
     }
-    renderPage(page, gesture.dragged ? 'slide' : root.dataset.pageTransition, page < gesture.page ? -1 : 1, id, gesture.dragged);
+    renderPage(
+      page,
+      gesture.dragged ? 'slide' : root.dataset.pageTransition,
+      page < gesture.page ? -1 : 1,
+      id,
+      gesture.dragged,
+    );
   }
 
-  document.addEventListener('touchstart', (event) => {
-    if (!paginated() || !pageChapter.length || !pagePlaced || fontLayoutPending || geometryInvalidated || root.dataset.pending != null) return;
-    if (drag) endTouch(true);
-    if (activeMotion) completeActiveMotion();
-    if (event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) return;
-    const touch = event.touches[0];
-    const now = performance.now();
-    drag = {
-      identifier: touch.identifier,
-      x: touch.clientX,
-      y: touch.clientY,
-      lastX: touch.clientX,
-      lastY: touch.clientY,
-      page: currentPage,
-      width: pageWidth(),
-      delta: 0,
-      cross: 0,
-      velocity: 0,
-      lastAt: now,
-      startedAt: now,
-      dragged: false,
-    };
-  }, { passive: true });
+  document.addEventListener(
+    'touchstart',
+    (event) => {
+      if (
+        !paginated() ||
+        !pageChapter.length ||
+        !pagePlaced ||
+        fontLayoutPending ||
+        geometryInvalidated ||
+        root.dataset.pending != null
+      )
+        return;
+      if (drag) endTouch(true);
+      if (activeMotion) completeActiveMotion();
+      if (event.touches.length !== 1 || window.getSelection()?.isCollapsed === false) return;
+      const touch = event.touches[0];
+      const now = performance.now();
+      drag = {
+        identifier: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        lastX: touch.clientX,
+        lastY: touch.clientY,
+        page: currentPage,
+        width: pageWidth(),
+        delta: 0,
+        cross: 0,
+        velocity: 0,
+        lastAt: now,
+        startedAt: now,
+        dragged: false,
+      };
+    },
+    { passive: true },
+  );
 
-  document.addEventListener('touchmove', (event) => {
-    if (!drag) return;
-    if (event.touches.length !== 1) {
-      endTouch(true);
-      return;
-    }
-    updateTouch(drag, event.touches[0]);
-    const primary = Math.abs(drag.delta) >= Math.abs(drag.cross);
-    if (!primary && !drag.dragged) return;
-    if (event.cancelable && (drag.dragged || Math.abs(drag.delta) > touchSlop)) event.preventDefault();
-    if (root.dataset.pageTransition !== 'slide') return;
-    if (!drag.dragged && Math.abs(drag.delta) > touchSlop && performance.now() - drag.startedAt >= dragDelay) drag.dragged = true;
-    if (drag.dragged) {
-      viewport.scrollLeft = clamp((drag.page - 1) * drag.width - drag.delta,
-        Math.max(0, (drag.page - 2) * drag.width), Math.min(viewport.scrollWidth - drag.width, drag.page * drag.width));
-    }
-  }, { passive: false });
+  document.addEventListener(
+    'touchmove',
+    (event) => {
+      if (!drag) return;
+      if (event.touches.length !== 1) {
+        endTouch(true);
+        return;
+      }
+      updateTouch(drag, event.touches[0]);
+      const primary = Math.abs(drag.delta) >= Math.abs(drag.cross);
+      if (!primary && !drag.dragged) return;
+      if (event.cancelable && (drag.dragged || Math.abs(drag.delta) > touchSlop)) event.preventDefault();
+      if (root.dataset.pageTransition !== 'slide') return;
+      if (
+        !drag.dragged &&
+        Math.abs(drag.delta) > touchSlop &&
+        performance.now() - drag.startedAt >= dragDelay
+      )
+        drag.dragged = true;
+      if (drag.dragged) {
+        viewport.scrollLeft = clamp(
+          (drag.page - 1) * drag.width - drag.delta,
+          Math.max(0, (drag.page - 2) * drag.width),
+          Math.min(viewport.scrollWidth - drag.width, drag.page * drag.width),
+        );
+      }
+    },
+    { passive: false },
+  );
 
   document.addEventListener('touchend', (event) => {
     const gesture = drag;
     if (!gesture) return;
-    const released = Array.from(event.changedTouches ?? []).find((touch) => touch.identifier === gesture.identifier);
+    const released = Array.from(event.changedTouches ?? []).find(
+      (touch) => touch.identifier === gesture.identifier,
+    );
     if (released || !event.touches.length) endTouch(false, released);
   });
   document.addEventListener('touchcancel', () => endTouch(true));
@@ -1429,9 +1684,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
   }
 
   document.addEventListener('click', (event) => {
-    while (suppressedClicks.length && suppressedClicks[0].expires < performance.now()) suppressedClicks.shift();
-    const nearRelease = (entry: SuppressedClick): boolean => Math.abs(event.clientX - entry.x) < 36
-      && Math.abs(event.clientY - entry.y) < 36 && performance.now() <= entry.expires;
+    while (suppressedClicks.length && suppressedClicks[0].expires < performance.now())
+      suppressedClicks.shift();
+    const nearRelease = (entry: SuppressedClick): boolean =>
+      Math.abs(event.clientX - entry.x) < 36 &&
+      Math.abs(event.clientY - entry.y) < 36 &&
+      performance.now() <= entry.expires;
     const suppressionIndex = suppressedClicks.findIndex(nearRelease);
     if (suppressionIndex >= 0) {
       suppressedClicks.splice(suppressionIndex, 1);
@@ -1442,14 +1700,21 @@ export function installReader(options: ReaderOptions): ReaderApi {
     forwardClick(event);
   });
 
-  window.addEventListener('scroll', () => {
-    if (!paginated()) {
-      const top = scrolling().scrollTop;
-      const limit = scrollLimit();
-      post({ type: 'progress', progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 } });
-      postLocation();
-    }
-  }, { passive: true });
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (!paginated()) {
+        const top = scrolling().scrollTop;
+        const limit = scrollLimit();
+        post({
+          type: 'progress',
+          progress: { mode: 'continuous', fraction: limit ? clamp(top / limit, 0, 1) : 1 },
+        });
+        postLocation();
+      }
+    },
+    { passive: true },
+  );
   window.addEventListener('resize', () => {
     if (paginated() && hasPlacedPage) {
       const draggedTarget = activeMotion?.dragged ? activeMotion.page : null;
@@ -1493,10 +1758,20 @@ export function installReader(options: ReaderOptions): ReaderApi {
     },
     resolveImage,
     requestObservation,
-    resolveOffset(target: number | string | null, chapter: number | string, revision?: number, alignment?: Alignment): boolean {
+    resolveOffset(
+      target: number | string | null,
+      chapter: number | string,
+      revision?: number,
+      alignment?: Alignment,
+    ): boolean {
       return resolveOffset(Math.max(0, Number(target) || 0), chapter, revision, alignment);
     },
-    showScroll(top: number | string | null, revision?: number, commandRevision?: number, alignment?: Alignment): void {
+    showScroll(
+      top: number | string | null,
+      revision?: number,
+      commandRevision?: number,
+      alignment?: Alignment,
+    ): void {
       if (paginated() || !acceptNavigation(revision)) return;
       const targetTop = Number(top) || 0;
       const centeredTop = alignment === 'center' ? targetTop - visibleViewportMidpoint() : targetTop;
@@ -1508,7 +1783,13 @@ export function installReader(options: ReaderOptions): ReaderApi {
       else stableLocation = sampled?.observation.location ?? null;
       reveal();
       emitDeferredGeometryChanged();
-      if (commandRevision != null) post({ type: 'scrollApplied', commandRevision, layoutRevision, observation: sampled?.observation ?? null });
+      if (commandRevision != null)
+        post({
+          type: 'scrollApplied',
+          commandRevision,
+          layoutRevision,
+          observation: sampled?.observation ?? null,
+        });
       postLocation();
     },
     prepareLayout,
@@ -1520,7 +1801,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
     },
     selectionDigest(): DigestRange | null {
       const selection = window.getSelection();
-      const range = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      const range =
+        selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
       return range && content.contains(range.startContainer) ? digestRange(range) : null;
     },
   };

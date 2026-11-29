@@ -179,7 +179,11 @@ export async function listImportedBooks(): Promise<LibraryBook[]> {
     book.percent = percentById.get(book.id) ?? null;
     const file = new File(booksDirectory, `${book.id}.cover.json`);
     if (file.exists) {
-      try { book.cover = JSON.parse(await file.text()) as BookCover; } catch { /* Use the title fallback. */ }
+      try {
+        book.cover = JSON.parse(await file.text()) as BookCover;
+      } catch {
+        // Use the title fallback when the saved cover cannot be read.
+      }
     }
     return book;
   }));
@@ -252,11 +256,18 @@ export async function loadReadingPosition(bookId: string): Promise<ReadingPositi
 export async function loadLogicalLocation(bookId: string): Promise<LogicalLocation | null> {
   const db = await database();
   const row = await db.getFirstAsync<{
-    chapterIndex: number; kind: 'text' | 'image'; charOffset: number | null;
-    identityKind: 'id' | 'ordinal' | null; identity: string | null; imagePosition: number | null;
-  }>(`SELECT chapter_index AS chapterIndex, location_kind AS kind, char_offset AS charOffset,
+    chapterIndex: number;
+    kind: 'text' | 'image';
+    charOffset: number | null;
+    identityKind: 'id' | 'ordinal' | null;
+    identity: string | null;
+    imagePosition: number | null;
+  }>(
+    `SELECT chapter_index AS chapterIndex, location_kind AS kind, char_offset AS charOffset,
       image_identity_kind AS identityKind, image_identity AS identity, image_position AS imagePosition
-      FROM reading_progress WHERE book_id = ?`, bookId);
+      FROM reading_progress WHERE book_id = ?`,
+    bookId,
+  );
   if (!row) return null;
   let location: LogicalLocation;
   if (row.kind === 'text') {

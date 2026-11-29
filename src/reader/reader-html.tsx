@@ -21,7 +21,7 @@ let nextDocumentId = 0;
 
 interface ReaderHtmlProps {
   bodyHtml: string;
-  /** Identifies the chapter even when two chapters contain identical HTML. */
+  /** Identifies the book document even when its HTML matches another document. */
   documentKey: string | number;
   language: string | undefined;
   imageBatch?: { id: string; entries: { path: string; dataUrl: string }[] };
@@ -40,27 +40,53 @@ export function ReaderHtml({
   bodyHtml,
   documentKey,
   language,
-  imageBatch, transaction, destination, turnKey, turnDirection, preferences, appliedReadingMode, appliedHyphenate,
-  observationRequestId, onMessage,
+  imageBatch,
+  transaction,
+  destination,
+  turnKey,
+  turnDirection,
+  preferences,
+  appliedReadingMode,
+  appliedHyphenate,
+  observationRequestId,
+  onMessage,
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
   const [readyDocumentId, setReadyDocumentId] = useState<string | null>(null);
-  const [initialFont, setInitialFont] = useState<{ id: string; value: Awaited<ReturnType<typeof webFont>> } | null>(null);
+  const [initialFont, setInitialFont] = useState<{
+    id: string;
+    value: Awaited<ReturnType<typeof webFont>>;
+  } | null>(null);
   const [document, setDocument] = useState<{
-    id: string; contentKey: string; fontId: string; flow: { readingMode: string; pageDirection: string; pageTransition: string };
-    layout: ReturnType<typeof textLayoutVars>; source: { html: string };
+    id: string;
+    contentKey: string;
+    fontId: string;
+    flow: { readingMode: string; pageDirection: string; pageTransition: string };
+    layout: ReturnType<typeof textLayoutVars>;
+    source: { html: string };
   } | null>(null);
   const currentFont = useRef<{ id: string; value: Awaited<ReturnType<typeof webFont>> } | null>(null);
 
-  const { theme, font, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate } = preferences;
+  const {
+    theme,
+    font,
+    fontSize,
+    lineHeight,
+    margin,
+    pageVerticalMargin,
+    indentParagraphs,
+    justify,
+    hyphenate,
+  } = preferences;
   useEffect(() => {
     let active = true;
     const openingFont = font;
-    webFont(openingFont).then((value) => {
-      if (!active) return;
-      currentFont.current = { id: openingFont, value };
-      setInitialFont({ id: openingFont, value });
-    })
+    webFont(openingFont)
+      .then((value) => {
+        if (!active) return;
+        currentFont.current = { id: openingFont, value };
+        setInitialFont({ id: openingFont, value });
+      })
       .catch((error) => {
         console.warn('Could not load reader font:', error);
         if (active) {
@@ -69,7 +95,9 @@ export function ReaderHtml({
           setInitialFont({ id: openingFont, value });
         }
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
     // Freeze the opening font snapshot; later selections use the live setter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -81,54 +109,93 @@ export function ReaderHtml({
     if (!initialFont || document?.contentKey === contentKey) return;
     let active = true;
     onMessage({ type: 'documentStarting' });
-    const loadSelectedFont = currentFont.current?.id === font
-      ? Promise.resolve(currentFont.current.value)
-      : webFont(font);
-    prepareDocumentFont(font, () => loadSelectedFont, (fontSnapshot) => {
-      if (!active) return null;
-      currentFont.current = fontSnapshot;
-      const id = String(++nextDocumentId);
-      const flow = { readingMode, pageDirection, pageTransition };
-      const layout = textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate });
-      return {
-        id,
-        contentKey,
-        fontId: fontSnapshot.id,
-        flow,
-        layout,
-        source: { html: buildReaderDocument(
-          bodyHtml,
-          readerCss(pageThemes[preferences.theme], preferences),
-          flow,
-          language,
+    const loadSelectedFont =
+      currentFont.current?.id === font ? Promise.resolve(currentFont.current.value) : webFont(font);
+    prepareDocumentFont(
+      font,
+      () => loadSelectedFont,
+      (fontSnapshot) => {
+        if (!active) return null;
+        currentFont.current = fontSnapshot;
+        const id = String(++nextDocumentId);
+        const flow = { readingMode, pageDirection, pageTransition };
+        const layout = textLayoutVars({
+          fontSize,
+          lineHeight,
+          margin,
+          pageVerticalMargin,
+          indentParagraphs,
+          justify,
           hyphenate,
+        });
+        return {
           id,
-          fontSnapshot.value,
-        ) },
-      };
-    }).then((nextDocument) => {
-      if (active && nextDocument) setDocument(nextDocument);
-    }).catch((error) => {
-      if (!active) return;
-      console.warn('Could not load reader font:', error);
-      const fallback = { id: font, value: { faces: '', stack: 'serif' } };
-      currentFont.current = fallback;
-      const id = String(++nextDocumentId);
-      const flow = { readingMode, pageDirection, pageTransition };
-      setDocument({
-        id, contentKey, fontId: font, flow,
-        layout: textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }),
-        source: { html: buildReaderDocument(bodyHtml, readerCss(pageThemes[preferences.theme], preferences), flow, language, hyphenate, id, fallback.value) },
+          contentKey,
+          fontId: fontSnapshot.id,
+          flow,
+          layout,
+          source: {
+            html: buildReaderDocument(
+              bodyHtml,
+              readerCss(pageThemes[preferences.theme], preferences),
+              flow,
+              language,
+              hyphenate,
+              id,
+              fontSnapshot.value,
+            ),
+          },
+        };
+      },
+    )
+      .then((nextDocument) => {
+        if (active && nextDocument) setDocument(nextDocument);
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.warn('Could not load reader font:', error);
+        const fallback = { id: font, value: { faces: '', stack: 'serif' } };
+        currentFont.current = fallback;
+        const id = String(++nextDocumentId);
+        const flow = { readingMode, pageDirection, pageTransition };
+        setDocument({
+          id,
+          contentKey,
+          fontId: font,
+          flow,
+          layout: textLayoutVars({
+            fontSize,
+            lineHeight,
+            margin,
+            pageVerticalMargin,
+            indentParagraphs,
+            justify,
+            hyphenate,
+          }),
+          source: {
+            html: buildReaderDocument(
+              bodyHtml,
+              readerCss(pageThemes[preferences.theme], preferences),
+              flow,
+              language,
+              hyphenate,
+              id,
+              fallback.value,
+            ),
+          },
+        });
       });
-    });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
     // Font changes alone update the current WebView; if a replacement is in
     // flight, this effect restarts it with the newly selected font.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentKey, font, initialFont?.id, document?.contentKey]);
 
-  const documentReady = Boolean(document && document.contentKey === contentKey && readyDocumentId === document.id && initialFont !== null);
-
+  const documentReady = Boolean(
+    document && document.contentKey === contentKey && readyDocumentId === document.id && initialFont !== null,
+  );
 
   // Give the batch a chance to decode, without blocking the queue on an image.
   useEffect(() => {
@@ -170,48 +237,138 @@ export function ReaderHtml({
   // precedes loading/applying a new font or changing flow/layout variables.
   useEffect(() => {
     if (!documentReady || observationRequestId === null) return;
-    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.requestObservation({requestId:'
-      + JSON.stringify(observationRequestId) + '}); true;');
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.requestObservation({requestId:' +
+        JSON.stringify(observationRequestId) +
+        '}); true;',
+    );
   }, [documentReady, document?.id, observationRequestId]);
 
-  const identity: Identity = { documentId: transaction.documentId, layoutId: transaction.layoutId, navigationId: transaction.navigationId };
+  const identity: Identity = {
+    documentId: transaction.documentId,
+    layoutId: transaction.layoutId,
+    navigationId: transaction.navigationId,
+  };
   const identityKey = JSON.stringify(identity);
   useEffect(() => {
-    if (!documentReady || !document || transaction.documentId !== document.id || transaction.phase !== 'capturing') return;
-    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.capturePosition(' + JSON.stringify({
-      layoutRevision: transaction.captureLayoutId, navigationRevision: transaction.navigationId,
-    }) + '); true;');
+    if (
+      !documentReady ||
+      !document ||
+      transaction.documentId !== document.id ||
+      transaction.phase !== 'capturing'
+    )
+      return;
+    webRef.current?.injectJavaScript(
+      'if (window.__reader) window.__reader.capturePosition(' +
+        JSON.stringify({
+          layoutRevision: transaction.captureLayoutId,
+          navigationRevision: transaction.navigationId,
+        }) +
+        '); true;',
+    );
   }, [documentReady, document?.id, identityKey, transaction.phase]);
 
   useEffect(() => {
-    if (!documentReady || !document || transaction.documentId !== document.id || transaction.phase !== 'measuring') return;
+    if (
+      !documentReady ||
+      !document ||
+      transaction.documentId !== document.id ||
+      transaction.phase !== 'measuring'
+    )
+      return;
     let active = true;
-    const load = currentFont.current?.id === font ? Promise.resolve(currentFont.current.value) : webFont(font);
-    void load.catch((error: unknown) => {
-      console.warn('Could not load reader font:', error);
-      return { faces: '', stack: 'serif' };
-    }).then((face) => {
-      if (!active) return;
-      currentFont.current = { id: font, value: face };
-      const command = {
-        layoutRevision: transaction.layoutId, navigationRevision: transaction.navigationId,
-        flow: { readingMode, pageDirection, pageTransition },
-        vars: textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }),
-        font: face,
-      };
-      webRef.current?.injectJavaScript('if (window.__reader) window.__reader.prepareLayout(' + JSON.stringify(command) + '); true;');
-    });
-    return () => { active = false; };
-  }, [documentReady, document?.id, identityKey, transaction.phase, font, fontSize, lineHeight, margin,
-    pageVerticalMargin, indentParagraphs, justify, hyphenate, readingMode, pageDirection, pageTransition]);
+    const load =
+      currentFont.current?.id === font ? Promise.resolve(currentFont.current.value) : webFont(font);
+    void load
+      .catch((error: unknown) => {
+        console.warn('Could not load reader font:', error);
+        return { faces: '', stack: 'serif' };
+      })
+      .then((face) => {
+        if (!active) return;
+        currentFont.current = { id: font, value: face };
+        const command = {
+          layoutRevision: transaction.layoutId,
+          navigationRevision: transaction.navigationId,
+          flow: { readingMode, pageDirection, pageTransition },
+          vars: textLayoutVars({
+            fontSize,
+            lineHeight,
+            margin,
+            pageVerticalMargin,
+            indentParagraphs,
+            justify,
+            hyphenate,
+          }),
+          font: face,
+        };
+        webRef.current?.injectJavaScript(
+          'if (window.__reader) window.__reader.prepareLayout(' + JSON.stringify(command) + '); true;',
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    documentReady,
+    document?.id,
+    identityKey,
+    transaction.phase,
+    font,
+    fontSize,
+    lineHeight,
+    margin,
+    pageVerticalMargin,
+    indentParagraphs,
+    justify,
+    hyphenate,
+    readingMode,
+    pageDirection,
+    pageTransition,
+  ]);
 
   useEffect(() => {
-    if (!documentReady || !document || transaction.documentId !== document.id || transaction.phase !== 'applying' || !destination) return;
+    if (
+      !documentReady ||
+      !document ||
+      transaction.documentId !== document.id ||
+      transaction.phase !== 'applying' ||
+      !destination
+    )
+      return;
     const nav = transaction.navigationId;
-    const call = destination.kind === 'page' ? 'showPage(' + JSON.stringify(destination.page) + ',' + turnKey + ',' + turnDirection + ',' + nav + ')'
-      : destination.kind === 'scroll' ? 'showScroll(' + destination.top + ',' + nav + ',' + nav + ',' + JSON.stringify(destination.alignment) + ')'
-      : destination.kind === 'offset' ? 'resolveOffset(' + destination.offset + ',' + destination.chapterIndex + ',' + nav + ',' + JSON.stringify(destination.alignment) + ')'
-      : 'resolveImage(' + JSON.stringify(destination.location) + ',' + nav + ')';
+    const call =
+      destination.kind === 'page'
+        ? 'showPage(' +
+          JSON.stringify(destination.page) +
+          ',' +
+          turnKey +
+          ',' +
+          turnDirection +
+          ',' +
+          nav +
+          ')'
+        : destination.kind === 'scroll'
+          ? 'showScroll(' +
+            destination.top +
+            ',' +
+            nav +
+            ',' +
+            nav +
+            ',' +
+            JSON.stringify(destination.alignment) +
+            ')'
+          : destination.kind === 'offset'
+            ? 'resolveOffset(' +
+              destination.offset +
+              ',' +
+              destination.chapterIndex +
+              ',' +
+              nav +
+              ',' +
+              JSON.stringify(destination.alignment) +
+              ')'
+            : 'resolveImage(' + JSON.stringify(destination.location) + ',' + nav + ')';
     webRef.current?.injectJavaScript('if (window.__reader) window.__reader.' + call + '; true;');
   }, [documentReady, document?.id, identityKey, transaction.phase]);
 
@@ -246,9 +403,21 @@ export function ReaderHtml({
           return;
         }
         if (message.type === 'offsetScroll' || message.type === 'imageScroll') {
-          if (transaction.phase !== 'applying' || message.navigationRevision !== transaction.navigationId
-            || message.layoutRevision !== transaction.layoutId) return;
-          webRef.current?.injectJavaScript('if (window.__reader) window.__reader.showScroll(' + message.top + ',' + transaction.navigationId + ',' + transaction.navigationId + '); true;');
+          if (
+            transaction.phase !== 'applying' ||
+            message.navigationRevision !== transaction.navigationId ||
+            message.layoutRevision !== transaction.layoutId
+          )
+            return;
+          webRef.current?.injectJavaScript(
+            'if (window.__reader) window.__reader.showScroll(' +
+              message.top +
+              ',' +
+              transaction.navigationId +
+              ',' +
+              transaction.navigationId +
+              '); true;',
+          );
           return;
         }
         onMessage(message);

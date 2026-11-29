@@ -58,7 +58,9 @@ export const useLibrary = create<LibraryState>((set, get) => ({
 
   async remove(ids) {
     try {
-      for (const id of ids) await deleteImportedBook(id);
+      for (const id of ids) {
+        await deleteImportedBook(id);
+      }
       return await get().refresh();
     } catch (error) {
       await get().refresh();

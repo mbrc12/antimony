@@ -86,8 +86,15 @@ function imageKey(identity: ImageIdentity): string {
 }
 
 export function createLayoutSnapshot(input: LayoutSnapshotInput): LayoutSnapshot {
-  const pageChapters = input.pageChapters ?? input.pages.map((page) => page.owner?.chapterIndex ?? page.textRanges[0]?.chapterIndex ?? page.imageOccurrences?.[0]?.chapterIndex ?? 0);
-  const pageOffsets = input.pageOffsets ?? input.pages.map((page) => page.owner?.offset ?? page.textRanges[0]?.startOffset ?? 0);
+  const pageChapters = input.pageChapters ?? input.pages.map((page) =>
+    page.owner?.chapterIndex
+      ?? page.textRanges[0]?.chapterIndex
+      ?? page.imageOccurrences?.[0]?.chapterIndex
+      ?? 0,
+  );
+  const pageOffsets = input.pageOffsets ?? input.pages.map((page) =>
+    page.owner?.offset ?? page.textRanges[0]?.startOffset ?? 0,
+  );
   const textRangesByChapter = new Map<number, IndexedTextRange[]>();
   const imagePagesByChapter = new Map<number, Map<string, IndexedImageOccurrence[]>>();
   const pages = input.pages.map((entry, index): LayoutPage => {
@@ -116,7 +123,10 @@ export function createLayoutSnapshot(input: LayoutSnapshotInput): LayoutSnapshot
   for (const page of pages) {
     const owner = page.owner!;
     const measured = owner.offset;
-    if (Number.isFinite(measured)) offsetsByChapter.set(owner.chapterIndex, Math.max(offsetsByChapter.get(owner.chapterIndex) ?? 0, Math.max(0, measured)));
+    if (Number.isFinite(measured)) {
+      const previousOffset = offsetsByChapter.get(owner.chapterIndex) ?? 0;
+      offsetsByChapter.set(owner.chapterIndex, Math.max(previousOffset, Math.max(0, measured)));
+    }
     owner.offset = offsetsByChapter.get(owner.chapterIndex) ?? 0;
   }
   const anchorsByChapter = new Map<number, Map<string, number>>();
@@ -135,7 +145,8 @@ export function createLayoutSnapshot(input: LayoutSnapshotInput): LayoutSnapshot
   }
   return {
     pages,
-    chapterStarts: [...input.chapterStarts], chapterLengths: [...input.chapterLengths],
+    chapterStarts: [...input.chapterStarts],
+    chapterLengths: [...input.chapterLengths],
     continuousChapterStarts: [...(input.continuousChapterStarts ?? [])],
     continuousAnchorsByChapter,
     continuousScrollTop: Number.isFinite(input.continuousScrollTop) ? Math.max(0, input.continuousScrollTop!) : null,
@@ -154,9 +165,11 @@ export function pageTarget(snapshot: LayoutSnapshot, page: number): { chapter: n
 
 /** Page associated with a chapter and text offset, preserving duplicate-page occurrence on reflow. */
 export function pageOfTextOffset(snapshot: LayoutSnapshot, chapter: number, offset: number, occurrence?: number): number {
-  const pages = snapshot.pages.flatMap((entry, index) => entry.owner?.chapterIndex === chapter
-    ? [{ page: index + 1, offset: entry.owner.offset, hasText: entry.textRanges.length > 0 }]
-    : []);
+  const pages = snapshot.pages.flatMap((entry, index) =>
+    entry.owner?.chapterIndex === chapter
+      ? [{ page: index + 1, offset: entry.owner.offset, hasText: entry.textRanges.length > 0 }]
+      : [],
+  );
   if (!pages.length) return 1;
   const anchors = pages.filter((entry) => entry.hasText);
   const candidates = anchors.length ? anchors : pages;
@@ -172,14 +185,28 @@ export function pageOfTextOffset(snapshot: LayoutSnapshot, chapter: number, offs
   }
   const runOffset = exact.length ? target : anchor.offset;
   const run = pages.filter((entry) => entry.offset === runOffset);
-  if (occurrence !== undefined) return (run.length ? run : [anchor])[Math.min((run.length ? run : [anchor]).length - 1, Math.max(0, Math.floor(occurrence)))].page;
-  return exact.length ? anchor.page : (candidates.find((entry) => entry.offset === anchor.offset)?.page ?? anchor.page);
+  if (occurrence !== undefined) {
+    const occurrencePages = run.length ? run : [anchor];
+    const occurrenceIndex = Math.min(
+      occurrencePages.length - 1,
+      Math.max(0, Math.floor(occurrence)),
+    );
+    return occurrencePages[occurrenceIndex].page;
+  }
+  return exact.length
+    ? anchor.page
+    : candidates.find((entry) => entry.offset === anchor.offset)?.page ?? anchor.page;
 }
 
 /** Occurrence within the run of pages that share a page's effective offset. */
 export function pageTextOccurrence(snapshot: LayoutSnapshot, page: number): number {
   const target = pageTarget(snapshot, page);
-  const run = snapshot.pages.map((entry, index) => ({ chapter: entry.owner?.chapterIndex ?? 0, page: index + 1, offset: entry.owner?.offset ?? 0 }))
+  const run = snapshot.pages
+    .map((entry, index) => ({
+      chapter: entry.owner?.chapterIndex ?? 0,
+      page: index + 1,
+      offset: entry.owner?.offset ?? 0,
+    }))
     .filter((entry) => entry.chapter === target.chapter && entry.offset === target.offset);
   return Math.max(0, run.findIndex((entry) => entry.page === page));
 }

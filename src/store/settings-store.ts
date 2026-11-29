@@ -21,13 +21,18 @@ interface SettingsState {
   setDisableAi: (disabled: boolean) => void;
 }
 
-const defaults = { mode: 'system' as AppMode, disableAi: false };
+const defaults = {
+  mode: 'system' as AppMode,
+  disableAi: false,
+};
 let database: SQLite.SQLiteDatabase | undefined;
 
 function db() {
   if (!database) {
     database = SQLite.openDatabaseSync('antimony-settings.db');
-    database.execSync('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)');
+    database.execSync(
+      'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)',
+    );
   }
   return database;
 }
@@ -48,7 +53,11 @@ function readStored(): Partial<typeof defaults> | { error: unknown } {
 
 function write(key: string, value: string): boolean {
   try {
-    db().runSync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', key, value);
+    db().runSync(
+      'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+      key,
+      value,
+    );
     return true;
   } catch (error) {
     console.warn('Could not save a setting', error);

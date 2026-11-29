@@ -37,14 +37,29 @@ export const initialTransactionState: TransactionState = {
 export function reduceTransaction(state: TransactionState, event: NavigationEvent): TransactionState {
   switch (event.type) {
     case 'navigate':
-      return { phase: event.snapshotReady ? 'applying' : 'measuring', documentId: state.documentId, layoutId: state.layoutId,
-        navigationId: state.navigationId + 1, target: event.target };
+      return {
+        phase: event.snapshotReady ? 'applying' : 'measuring',
+        documentId: state.documentId,
+        layoutId: state.layoutId,
+        navigationId: state.navigationId + 1,
+        target: event.target,
+      };
     case 'document-changed':
       return event.target
-        ? { phase: 'measuring', documentId: event.documentId, layoutId: state.layoutId + 1,
-          navigationId: state.navigationId + 1, target: event.target }
-        : { phase: 'following', documentId: event.documentId, layoutId: state.layoutId + 1,
-          navigationId: state.navigationId + 1, target: null };
+        ? {
+            phase: 'measuring',
+            documentId: event.documentId,
+            layoutId: state.layoutId + 1,
+            navigationId: state.navigationId + 1,
+            target: event.target,
+          }
+        : {
+            phase: 'following',
+            documentId: event.documentId,
+            layoutId: state.layoutId + 1,
+            navigationId: state.navigationId + 1,
+            target: null,
+          };
     case 'layout-invalidated':
       return state.phase === 'following'
         ? { ...state, layoutId: state.layoutId + 1, navigationId: state.navigationId + 1, phase: 'capturing', target: null, captureLayoutId: state.layoutId + 1 }
@@ -56,8 +71,13 @@ export function reduceTransaction(state: TransactionState, event: NavigationEven
         && state.documentId === event.documentId
         && state.captureLayoutId === event.layoutId
         && state.navigationId === event.navigationId
-        ? { phase: 'measuring', documentId: state.documentId, layoutId: state.layoutId,
-          navigationId: state.navigationId, target: { kind: 'location', location: event.location } }
+        ? {
+            phase: 'measuring',
+            documentId: state.documentId,
+            layoutId: state.layoutId,
+            navigationId: state.navigationId,
+            target: { kind: 'location', location: event.location },
+          }
         : state;
     case 'measurement-ready':
       return state.phase === 'measuring' && matches(state, event)

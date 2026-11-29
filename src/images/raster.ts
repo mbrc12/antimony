@@ -52,8 +52,10 @@ export function archiveHash(uri: string): string {
 /** Case-insensitive PNG signature, so validation does not need a decoder. */
 export function isPng(bytes: Uint8Array): boolean {
   if (bytes.length < 8) return false;
-  return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
-    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  return (
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  );
 }
 
 /** Logical size: declared width/height, else the viewBox extent. */
@@ -88,9 +90,9 @@ export function rasterSize(logical: { width: number; height: number }): { width:
 
 /** Manifest SVG paths in a stable order, without inflating any artwork. */
 export function svgPaths(meta: BookMeta): string[] {
-  return Array.from(new Set(
-    Object.values(meta.manifest)
-      .filter((item) => item.mediaType === 'image/svg+xml' || /\.svg$/i.test(item.path))
-      .map((item) => item.path),
-  )).sort();
+  const paths = Object.values(meta.manifest)
+    .filter((item) => item.mediaType === 'image/svg+xml' || /\.svg$/i.test(item.path))
+    .map((item) => item.path);
+
+  return Array.from(new Set(paths)).sort();
 }

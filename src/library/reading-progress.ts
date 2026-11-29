@@ -34,8 +34,11 @@ export interface ReadingPosition {
 }
 
 export function normalizeLogicalLocation(location: LogicalLocation, spineLength: number): LogicalLocation | null {
-  if (!Number.isSafeInteger(spineLength) || spineLength <= 0
-    || !Number.isSafeInteger(location.chapterIndex) || location.chapterIndex < 0 || location.chapterIndex >= spineLength) return null;
+  const validSpine = Number.isSafeInteger(spineLength) && spineLength > 0;
+  const validChapter = Number.isSafeInteger(location.chapterIndex)
+    && location.chapterIndex >= 0
+    && location.chapterIndex < spineLength;
+  if (!validSpine || !validChapter) return null;
   if (location.kind === 'text') {
     if (!Number.isSafeInteger(location.charOffset) || location.charOffset < 0) return null;
     return { ...location };
@@ -43,7 +46,10 @@ export function normalizeLogicalLocation(location: LogicalLocation, spineLength:
   const imageValid = location.image.kind === 'id'
     ? location.image.id.trim().length > 0
     : Number.isSafeInteger(location.image.ordinal) && location.image.ordinal >= 0;
-  if (!imageValid || !Number.isFinite(location.imagePosition) || location.imagePosition < 0 || location.imagePosition > 1) return null;
+  const validImagePosition = Number.isFinite(location.imagePosition)
+    && location.imagePosition >= 0
+    && location.imagePosition <= 1;
+  if (!imageValid || !validImagePosition) return null;
   return { ...location };
 }
 

@@ -10,6 +10,8 @@ import { useEffect, useRef } from 'react';
 import { Animated, Dimensions, Easing, Keyboard, Platform, type KeyboardEvent } from 'react-native';
 
 const OPEN_GAP = 8;
+const DEFAULT_KEYBOARD_DURATION = 250;
+const DEFAULT_EASING = Easing.out(Easing.cubic);
 
 /** The keyboard reports its curve by name; map it back to an easing function. */
 const EASINGS: Record<string, (value: number) => number> = {
@@ -34,26 +36,31 @@ export function useKeyboardPadding(closedPadding: number): Animated.Value {
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const windowHeight = Dimensions.get('window').height;
 
-    const animate = (toValue: number, duration: number, easing: (value: number) => number = Easing.out(Easing.cubic)) => {
+    const animatePadding = (
+      toValue: number,
+      duration: number,
+      easing: (value: number) => number = DEFAULT_EASING,
+    ) => {
       Animated.timing(padding, {
         toValue,
-        duration: duration > 0 ? duration : 250,
+        duration: duration > 0 ? duration : DEFAULT_KEYBOARD_DURATION,
         easing,
         // Padding is a layout property, so it cannot run on the UI thread.
         useNativeDriver: false,
       }).start();
     };
 
-    const onChange = (event: KeyboardEvent) => {
+    const handleFrameChange = (event: KeyboardEvent) => {
       const overlap = Math.max(0, windowHeight - event.endCoordinates.screenY);
-      const open = overlap > 0;
-      animate(open ? overlap + OPEN_GAP : closed.current, event.duration ?? 250, EASINGS[event.easing] ?? Easing.out(Easing.cubic));
+      const targetPadding = overlap > 0 ? overlap + OPEN_GAP : closed.current;
+      const easing = EASINGS[event.easing] ?? DEFAULT_EASING;
+      animatePadding(targetPadding, event.duration ?? DEFAULT_KEYBOARD_DURATION, easing);
     };
-    const onHide = () => animate(closed.current, 250);
+    const handleHide = () => animatePadding(closed.current, DEFAULT_KEYBOARD_DURATION);
 
     const subscriptions = [
-      Keyboard.addListener(changeEvent, onChange),
-      Keyboard.addListener(hideEvent, onHide),
+      Keyboard.addListener(changeEvent, handleFrameChange),
+      Keyboard.addListener(hideEvent, handleHide),
     ];
     return () => subscriptions.forEach((subscription) => subscription.remove());
   }, [padding]);
