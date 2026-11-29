@@ -10,7 +10,7 @@
 - Bundled font paths are relative to `assets/fonts/`. Each of the ten Google Fonts has a regular face, an italic face, and its license. Palatino is an iOS system font. It is not bundled or downloaded.
 - `src/components/reader-settings-sheet.tsx` owns the drawer layout. Cards group controls under Appearance, Reading mode, Text layout, and Margins. Font size, page theme, and font appear first. The gallery uses the same drawer with separate preview state.
 - Reader preferences are shared across all books and persist in the `reader_preferences` table in `antimony-settings.db`. They load before the reader session starts. This storage is separate from app appearance and feature settings. Invalid or outdated values fall back to the configured defaults; storage errors use the app error dialog.
-- `src/reader/reader-html.tsx` applies changes without reloading the chapter. The reader keeps the current page number when it can.
+- `src/reader/reader-html.tsx` captures the browser midpoint before typography or reading-mode changes. It restores that logical location after measurement, rather than preserving a page number. Hyphenation changes replace the document after capture because they strip baked soft hyphens.
 - The line spacing and margin sliders snap to the values in the configuration. The top and bottom margin slider is available in paginated mode. The paragraph switch uses either first-line indents or gaps between paragraphs.
 - Line spacing is a unitless multiple of the font size: 1.2× means each line box is 1.2 × the font size. The floor is 1.2× because lower values overlap ascenders and descenders.
 - Paragraph spacing (gap mode) is 0.9 × the font size (`paragraphGapEm`), independent of line spacing. First-line indent mode uses `paragraphIndentEm` instead.
@@ -20,17 +20,44 @@
 - Floating controls show back, progress, and a disabled AI placeholder at the top. Contents and settings sit at the bottom. A center tap fades the controls without resizing the viewport. The controls use an opaque themed fill.
 - Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
-  - Page turn: Fast fade blends the outgoing page into the incoming page without a blank frame. Instant skips the animation. Reduce Motion and older WebViews also use Instant.
-- The reader shows one spine document at a time. Going back opens the previous chapter at its end.
-- In continuous mode, reaching an edge does not change chapters. Swipe down from the top for the previous chapter, or swipe up from the bottom for the next.
+  - Page turn: Fast fade blends the outgoing page into the incoming page where View Transitions are available. Instant skips the animation. Reduce Motion skips page-turn animation.
+- The reader loads the whole book into one browser document. Chapter and anchor navigation use chapter-scoped coordinates from the accepted layout snapshot.
+- In continuous mode, the browser scrolls through chapter boundaries.
 - The toolbar's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
 - Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.
-- Changing between continuous and paginated reading keeps the nearest visible text when possible.
+- Changing between continuous and paginated reading preserves the captured midpoint, including an image identity and fractional image position. The settings drawer remains open.
 - Changing the page theme wipes the reader content top-to-bottom (`themeWipeMs` in the configuration). Reduce Motion and older WebViews fall back to a short color fade, and the first paint applies without animation.
 - Chapter images are embedded as data URLs so WebView loading does not rely on local-file URL access. Paginated mode caps image height to the usable page and keeps figures together where possible. The default width cap is element-level, so a book's own figure rules (half-page plates, full-width scans) override it.
-- The loading screen shows the book cover with a progress bar beneath it. Progress tracks real work: reading the archive, unzipping the text entries, parsing metadata, then warming every chapter's prepared text (book styles plus hyphenation). Opening chapter images are embedded before the reader appears.
+- The loading screen shows the book cover and progress while the archive, metadata, text, and layout are prepared. Initial image delivery gets a bounded wait before the reader appears; images are not embedded in the initial HTML.
 - Only text entries are unzipped up front (about 235 KB for the sample book). Illustrations are inflated one entry at a time, on first visit to a chapter, and cached for the session — the archive is no longer held expanded in memory.
 - `loadingCoverWidth`, `loadingCoverAspect`, `loadingBarWidth`, `loadingBarHeight`, and `loadingMinMs` under `readerControls` control the loading screen. `loadingMinMs` keeps the cover on screen briefly when loading is fast.
 - Books without a cover show a placeholder block until generated covers land. SVG covers have their own `<style>` rules folded into presentation attributes first, because the SVG renderer ignores stylesheets — without that step, style-driven artwork (such as a cover's title) renders in the default black.
 - The book's own stylesheets are kept and layered under the reader's. Anything the reader does not define comes from the book: small-caps centered chapter headers, verse line indentation, `b`/`strong` styling, and so on. Image filters are the exception — the Tint images switch is the only inversion, because book dark-mode rules would otherwise follow the system setting instead of the page theme.
 - Book CSS is adapted for the WebView's HTML parser: `@charset`/`@namespace` headers are dropped and `epub|type` namespace selectors are rewritten to the literal escaped `epub:type` form, which is how the attribute appears outside XML parsing.
+
+## Reader transaction protocol
+
+- `src/reader/transaction.ts` owns the only pending semantic target and lifecycle phase.
+  - `following` accepts browser gesture and position reports.
+  - `capturing` samples the old document before native or browser geometry changes.
+  - `measuring` prepares the latest flow, typography, and font in one browser operation.
+  - `applying` resolves the target through the accepted snapshot and waits for its acknowledgment.
+- Every asynchronous result carries three identities: `documentId`, `layoutRevision`, and `navigationRevision`.
+  - Native state calls the numeric fields `layoutId` and `navigationId`.
+  - A result must match all three identities before it can change native state.
+  - `layoutCapture` echoes its requested capture identity. Repeated preference changes request a fresh capture before applying the latest layout.
+- Native sends `capturePosition({ layoutRevision, navigationRevision })` before it changes applied preferences.
+  - If capture fails, the current page's measured text or image is used. If no page measurement exists, the last accepted logical location is used.
+  - New explicit navigation supersedes an outstanding capture.
+- Native sends `prepareLayout({ layoutRevision, navigationRevision, flow, vars, font })` only in `measuring`.
+  - Browser font completion and measurements must retain the identity of their operation.
+  - Newer preferences cancel older native font loads and invalidate older measurements.
+- Native issues a placement command only in `applying`.
+  - Pagination uses `showPage(page, turnKey, direction, navigationRevision)`.
+  - Continuous coordinates use `showScroll(top, navigationRevision, navigationRevision, alignment)`.
+  - Continuous text and images use `resolveOffset` or `resolveImage`, then apply the matching returned coordinate with `showScroll`.
+  - `pageApplied` or `scrollApplied` carries the midpoint and visible end and consumes the target. `scrollApplied.commandRevision` must equal `navigationRevision`.
+  - When no viewport sample is available, the reader uses a target-specific fallback with a conservative spoiler boundary.
+- The browser owns swipe, drag, reversal, and settlement. Native records current and prior pages without issuing a return placement command.
+- `geometryChanged` starts another capture-and-layout transaction. It never creates a second pending target.
+- Saved midpoint location and visible endpoint remain separate. The visible endpoint supplies progress and spoiler limits, not reflow placement.

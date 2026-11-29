@@ -13,7 +13,7 @@
  *   ReaderToolbar()  — floating controls and progress
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, View, useWindowDimensions, Linking, Pressable, type StyleProp, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -33,6 +33,7 @@ import { contentsEntries, spineChapters, type ContentsEntry } from '@/reader/cha
 import { bodyMatterIndex, type ReadEntry } from '@/reader/content';
 import type { WholeBook } from '@/reader/book-html';
 import { imageWindow } from '@/reader/image-batch';
+import { aiViewportContext } from '@/reader/ai-viewport';
 import { useImageDelivery } from '@/reader/use-image-delivery';
 import { resolvePath } from '@/epub/parse';
 import { SvgRasterizer, type RasterHandle } from '@/images/rasterizer';
@@ -40,15 +41,21 @@ import { bytesToBase64 } from '@/images/base64';
 import type { RasterJob } from '@/images/raster';
 import { ReaderHtml, type ReaderHtmlMessage } from '@/reader/reader-html';
 import type { ReadingProgress } from '@/reader/reading-runtime';
+import type { ReaderObservation } from '@/reader/observation';
+import type { Identity } from '@/reader/transaction';
 import type { BookMeta } from '@/epub/types';
 import { pageThemes, type PageTheme } from '@/theme/colors';
 import { useAppSettings } from '@/store/settings-store';
-import { useReader } from '@/store/reader-store';
+import { transactionDestination, matchesIdentity, useReader } from '@/store/reader-store';
 import config from '@/theme/config.json';
 
 /** Chrome fade duration (ms) — placeholder, tune freely. */
 const CHROME_FADE_MS = 180;
 const controls = config.readerControls;
+const AI_OBSERVATION_TIMEOUT_MS = 1000;
+type AiEntryPayload =
+  | { kind: 'viewport' }
+  | { kind: 'selection'; chapterIndex: number; charStart: number; charEnd: number; text: string };
 
 /** Fade the floating controls without blocking touches between them. */
 function FadeContents({
@@ -233,52 +240,35 @@ function ReaderScreen({
   const preferences = useReader((state) => state.preferences);
   const chapterIndex = useReader((state) => state.currentChapter());
   const location = useReader((state) => state.location);
-  const pageRevision = useReader((state) => state.pageRevision);
   const turnKey = useReader((state) => state.turnKey);
-  const navigationRevision = useReader((state) => state.navigationRevision);
   const turnDirection = useReader((state) => state.turnDirection);
   const fontReady = useReader((state) => state.fontReady);
   const initialPositionApplied = useReader((state) => state.initialPositionApplied);
-  const layoutPending = useReader((state) => state.layoutPending);
-  const layoutMeasured = useReader((state) => state.layoutMeasured);
-  const layoutRevision = useReader((state) => state.layoutRevision);
-  const scrollCommand = useReader((state) => state.scrollCommand);
-  const resolveRevision = useReader((state) => state.resolveRevision);
-  const anchorChapter = useReader((state) => state.anchorChapter);
-  const offsetJump = useReader((state) => state.offsetJump);
-  const imageJump = useReader((state) => state.imageJump);
+  const transaction = useReader((state) => state.transaction);
+  const snapshot = useReader((state) => state.layoutSnapshot);
+  const appliedPreferences = useReader((state) => state.appliedPreferences);
+  const destination = transaction.phase === 'applying' && snapshot
+    ? transactionDestination(transaction.target, snapshot, appliedPreferences.readingMode) : null;
   const chromeVisible = useReader((state) => state.chromeVisible);
   const progress = useReader((state) => state.progress);
   const aiSelection = useReader((state) => state.aiSelection);
   const gotoOffset = useReader((state) => state.gotoOffset);
   const gotoChapter = useReader((state) => state.gotoChapter);
-  const acceptPageTurn = useReader((state) => state.acceptPageTurn);
-  const acceptProgress = useReader((state) => state.acceptProgress);
-  const reportLocation = useReader((state) => state.reportLocation);
-  const reflowTarget = useReader((state) => state.reflowTarget);
-  const layoutApplied = useReader((state) => state.layoutApplied);
-  const settleScroll = useReader((state) => state.settleScroll);
-  const scrollApplied = useReader((state) => state.scrollApplied);
-  const layout = useReader((state) => state.layout);
-  const continuousLayout = useReader((state) => state.continuousLayout);
   const documentStarted = useReader((state) => state.documentStarted);
-  const initialPositionAppliedNow = useReader((state) => state.initialPositionAppliedNow);
-  const fontReadyNow = useReader((state) => state.fontReadyNow);
   const setPreferences = useReader((state) => state.setPreferences);
   const toggleChrome = useReader((state) => state.toggleChrome);
   const setAiSelection = useReader((state) => state.setAiSelection);
   const begin = useReader((state) => state.begin);
   const selectionChapterRef = useRef<number | null>(null);
+  const nextObservationRequest = useRef(0);
+  const pendingAiRequest = useRef<{ requestId: number; identity: Identity; payload: AiEntryPayload; timeout: ReturnType<typeof setTimeout> } | null>(null);
+  const isReaderFocused = useRef(true);
+  const [observationRequestId, setObservationRequestId] = useState<number | null>(null);
   const webViewFrame = useRef({ x: 0, y: 0 });
   const settingsRef = useRef<ComponentRef<typeof ReaderSettingsSheet>>(null);
   const contentsRef = useRef<ComponentRef<typeof ReaderContentsSheet>>(null);
   const pageTheme = pageThemes[preferences.theme];
   const insets = useSafeAreaInsets();
-  useEffect(() => {
-    if (!layoutPending) return;
-    settingsRef.current?.dismiss();
-    contentsRef.current?.dismiss();
-  }, [layoutPending]);
   const { width: screenWidth } = useWindowDimensions();
 
   // Start the session from the saved position, once per opened book.
@@ -303,24 +293,15 @@ function ReaderScreen({
     ai.setProgressMark({ chapterIndex: position.chapterIndex, chapterLimit: position.chapterIndex, charOffset: position.kind === 'text' ? position.charOffset : 0 });
   }, [meta, files, readImage]);
 
-  // A position link tapped in the AI chat jumps back into the book.
-  useFocusEffect(
-    useCallback(() => {
-      const target = useAi.getState().takePendingJump();
-      if (target) gotoOffset(target.chapterIndex, target.charOffset);
-    }, [gotoOffset]),
-  );
-
   const chapters = useMemo(() => spineChapters(meta, files), [meta, files]);
   const contents = useMemo(() => contentsEntries(meta, chapters), [meta, chapters]);
 
   const documentHtml = useMemo(() => book.body, [book]);
 
   // Load every image in the visible neighborhood, in acknowledged batches.
-  const pendingImageChapter = paging.entryTarget === 'anchor'
-    ? anchorChapter
-    : paging.entryTarget === 'offset' ? offsetJump?.chapterIndex : undefined;
-  const imageChapter = pendingImageChapter ?? chapterIndex;
+  const target = transaction.target;
+  const imageChapter = target && target.kind !== 'page'
+    ? target.kind === 'location' ? target.location.chapterIndex : target.chapterIndex : chapterIndex;
   const imageChapters = useMemo(() => imageWindow(imageChapter, 1), [imageChapter]);
   const imageDelivery = useImageDelivery({ meta, imageChapters: book.imageChapters, readImage, chapters: imageChapters });
   const [initialImagesSettled, setInitialImagesSettled] = useState(false);
@@ -370,69 +351,146 @@ function ReaderScreen({
     gotoChapter(chapter.index, fragment || undefined);
   };
 
+  const persistCommittedObservation = (observation?: ReaderObservation | null): void => {
+    if (observation) { persistObservation(observation); return; }
+    const state = useReader.getState();
+    persistObservation({ location: state.location, fraction: state.locationFraction,
+      viewportEnd: state.visibleEnd ?? state.location,
+      visibleEndChapter: state.visibleEndText?.chapterIndex ?? state.location.chapterIndex,
+      visibleEnd: state.visibleEndText?.charOffset ?? 0 });
+  };
+
+  const persistObservation = (observation: ReaderObservation): void => {
+    const lengths = useReader.getState().layoutSnapshot?.chapterLengths ?? [];
+    const position = normalizeLogicalLocation(observation.location, meta.spine.length);
+    const progressPosition = normalizeReadingPosition({ chapterIndex: observation.visibleEndChapter, charOffset: observation.visibleEnd }, meta.spine.length, lengths[observation.visibleEndChapter] || undefined);
+    if (bookId && position) {
+      void saveLogicalLocation(bookId, position, progressPosition ? calculateBookProgress(progressPosition, lengths) : null)
+        .then(() => { saveErrorShown.current = false; })
+        .catch((error: unknown) => {
+          if (!saveErrorShown.current) {
+            saveErrorShown.current = true;
+            showError({ title: 'Could not save reading position', message: `Your position may not be restored next time.\n\n${errorDetail(error)}` });
+          }
+        });
+    }
+    useAi.getState().setVisibleEnd(observation.visibleEndChapter, observation.visibleEnd);
+  };
+
+  const finishAiRequest = (observation: ReaderObservation | null, accepted: boolean, payload: AiEntryPayload): void => {
+    const current = useReader.getState();
+    const midpoint = accepted && observation ? observation.location : { kind: 'text' as const, chapterIndex: 0, charOffset: 0 };
+    const visibleEnd = accepted && observation
+      ? { chapterIndex: observation.visibleEndChapter, charOffset: observation.visibleEnd }
+      : { chapterIndex: 0, charOffset: 0 };
+    const context = aiViewportContext(midpoint, visibleEnd, accepted ? current.pendingAiLimit : { chapterIndex: 0, charOffset: 0 });
+    const boundary = context.boundary ?? { chapterIndex: context.chapterIndex, charOffset: context.charOffset };
+    useAi.getState().setVisibleEnd(boundary.chapterIndex, boundary.charOffset);
+    if (payload.kind === 'selection') {
+      useAi.getState().setPendingContext({ source: 'selection', chapterIndex: payload.chapterIndex,
+        charStart: payload.charStart, charEnd: payload.charEnd, text: payload.text });
+    } else {
+      useAi.getState().setPendingContext({ source: 'viewport', chapterIndex: context.chapterIndex, charOffset: context.charOffset,
+        fraction: accepted && observation ? observation.fraction : 0 });
+    }
+    router.push('/ai');
+  };
+
+  const cancelAiRequest = useCallback(() => {
+    const pending = pendingAiRequest.current;
+    if (pending) clearTimeout(pending.timeout);
+    pendingAiRequest.current = null;
+    setObservationRequestId(null);
+  }, []);
+
+  const requestAiEntry = useCallback((payload: AiEntryPayload) => {
+    if (pendingAiRequest.current || !isReaderFocused.current) return;
+    const current = useReader.getState();
+    const requestId = ++nextObservationRequest.current;
+    const timeout = setTimeout(() => {
+      const pending = pendingAiRequest.current;
+      if (!pending || pending.requestId !== requestId) return;
+      pendingAiRequest.current = null;
+      setObservationRequestId(null);
+      if (isReaderFocused.current) finishAiRequest(null, false, pending.payload);
+    }, AI_OBSERVATION_TIMEOUT_MS);
+    pendingAiRequest.current = { requestId, identity: {
+      documentId: current.transaction.documentId, layoutId: current.transaction.layoutId,
+      navigationId: current.transaction.navigationId,
+    }, payload, timeout };
+    setObservationRequestId(requestId);
+  }, []);
+
   const onMessage = (message: ReaderHtmlMessage): void => {
     if (message.type === 'documentStarting') {
       documentStarted();
+      const pending = pendingAiRequest.current;
+      if (pending) {
+        clearTimeout(pending.timeout);
+        cancelAiRequest();
+        if (isReaderFocused.current) finishAiRequest(null, false, pending.payload);
+      }
       return;
     }
     if (message.type === 'ready') {
       imageDelivery.onDocumentReady(message.documentId);
-      documentStarted();
+      useReader.getState().browserDocumentReady(message.documentId);
       return;
     }
     if (message.type === 'imagesApplied' || message.type === 'imagesFailed') {
       imageDelivery.onImagesMessage(message);
       return;
     }
-    if (message.type === 'fontReady') {
-      fontReadyNow();
+    const state = useReader.getState();
+    if (message.type === 'observationRequested') {
+      const pending = pendingAiRequest.current;
+      if (!pending || pending.requestId !== message.requestId) return;
+      clearTimeout(pending.timeout);
+      pendingAiRequest.current = null;
+      setObservationRequestId(null);
+      const current = useReader.getState();
+      const identity = { documentId: message.documentId, layoutId: message.layoutRevision, navigationId: message.navigationRevision };
+      const sameRequestIdentity = matchesIdentity(pending.identity, identity);
+      const canAccept = sameRequestIdentity && matchesIdentity(current.transaction, identity)
+        && current.transaction.phase === 'following' && message.observation !== null
+        && current.acceptObservation(identity, message.observation);
+      if (isReaderFocused.current) finishAiRequest(canAccept ? message.observation : null, canAccept, pending.payload);
       return;
     }
-    if (message.type === 'pages') {
-      layout(message, message.layoutRevision);
+    if (message.type === 'layoutCapture') {
+      if (message.documentId && message.layoutRevision !== undefined && message.navigationRevision !== undefined) {
+        state.capturePosition({ documentId: message.documentId, layoutId: message.layoutRevision, navigationId: message.navigationRevision }, message.location);
+      }
       return;
     }
-    if (message.type === 'continuousLayout') {
-      if (useReader.getState().preferences.readingMode !== 'continuous'
-        || message.navigationRevision !== useReader.getState().navigationRevision) return;
-      continuousLayout(message.measurement, message.layoutRevision);
-      reflowTarget(message.layoutRevision);
-      return;
-    }
-    if (message.type === 'location') {
-      if (!reportLocation(message.location ?? { kind: 'text', chapterIndex: message.chapter, charOffset: message.charOffset }, message.fraction, message.navigationRevision, message.viewportEnd ?? { kind: 'text', chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd }, { chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd })) return;
-      const end = useReader.getState().visibleEndText;
-      if (end) useAi.getState().setVisibleEnd(end.chapterIndex, end.charOffset);
-    }
-    if (message.type === 'imageScroll') {
-      settleScroll('offset', message.top, message.navigationRevision);
-      return;
-    }
-    if (message.type === 'progress') acceptProgress(message.progress, message.navigationRevision);
+    if (!message.documentId || message.layoutRevision === undefined || message.navigationRevision === undefined) return;
+    const identity = { documentId: message.documentId, layoutId: message.layoutRevision, navigationId: message.navigationRevision };
+    if (!matchesIdentity(state.transaction, identity)) return;
+    if (message.type === 'geometryChanged') { state.invalidateLayout(identity, message.pendingDragPage); return; }
+    if (message.type === 'fontReady') return;
+    if (message.type === 'pages') { state.acceptLayoutMeasurement(identity, message); return; }
+    if (message.type === 'continuousLayout') { state.acceptLayoutMeasurement(identity, message.measurement); return; }
+    if (message.type === 'progress') state.acceptProgress(message.progress, identity);
     if (message.type === 'pageTurn') {
-      acceptPageTurn(message, message.navigationRevision);
+      const accepted = state.acceptPageTurn(message, identity);
+      if (accepted && message.phase === 'start') {
+        const limit = useReader.getState().pendingAiLimit;
+        if (limit) useAi.getState().setVisibleEnd(limit.chapterIndex, limit.charOffset);
+      }
+      if (accepted && message.phase === 'settled') persistCommittedObservation(message.observation);
       return;
     }
     if (message.type === 'scrollApplied') {
-      scrollApplied(message.commandRevision, message.navigationRevision, message.layoutRevision);
-      const current = useReader.getState();
-      if (current.preferences.readingMode === 'continuous' && current.paging.targetResolved
-        && current.scrollCommand?.revision === message.commandRevision
-        && message.navigationRevision === current.navigationRevision) initialPositionAppliedNow();
+      if (message.commandRevision === identity.navigationId && state.appliedPreferences.readingMode === 'continuous'
+        && state.acknowledgeApplied(identity, message.observation ?? null)) persistCommittedObservation(message.observation);
       return;
     }
-    if (message.type === 'offsetScroll') {
-      settleScroll('offset', message.top, message.navigationRevision);
-    }
     if (message.type === 'pageApplied') {
-      const current = useReader.getState();
-      if (current.preferences.readingMode === 'paginated' && current.paging.targetResolved
-        && current.paging.pages !== null && message.page === current.paging.page
-        && message.pages === current.paging.pages
-        && message.navigationRevision === current.navigationRevision) {
-        initialPositionAppliedNow();
-        layoutApplied(message.layoutRevision);
-      }
+      const resolved = state.transaction.target && state.layoutSnapshot
+        ? transactionDestination(state.transaction.target, state.layoutSnapshot, state.appliedPreferences.readingMode) : null;
+      if (state.appliedPreferences.readingMode === 'paginated' && resolved?.kind === 'page'
+        && message.page === resolved.page && message.pages === state.layoutSnapshot?.pages.length
+        && state.acknowledgeApplied(identity, message.observation ?? null)) persistCommittedObservation(message.observation);
       return;
     }
     if (message.type === 'tap') {
@@ -451,6 +509,7 @@ function ReaderScreen({
       );
     }
     if (message.type === 'location') {
+      if (!state.reportLocation(message.location ?? { kind: 'text', chapterIndex: message.chapter, charOffset: message.charOffset }, message.fraction, identity, message.viewportEnd ?? { kind: 'text', chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd }, { chapterIndex: message.visibleEndChapter ?? message.chapter, charOffset: message.visibleEnd })) return;
       const locationChapter = message.location?.chapterIndex ?? message.chapter;
       const lengths = useReader.getState().layoutSnapshot?.chapterLengths ?? [];
       const rawLocation = message.location ?? { kind: 'text' as const, chapterIndex: locationChapter, charOffset: message.charOffset };
@@ -477,6 +536,18 @@ function ReaderScreen({
     }
   };
 
+  useFocusEffect(
+    useCallback(() => {
+      isReaderFocused.current = true;
+      const target = useAi.getState().takePendingJump();
+      if (target) gotoOffset(target.chapterIndex, target.charOffset);
+      return () => {
+        isReaderFocused.current = false;
+        cancelAiRequest();
+      };
+    }, [gotoOffset, cancelAiRequest]),
+  );
+
   // The document handles paginated gestures; continuous mode uses native scrolling.
   const swipe = useMemo(() => Gesture.Native(), []);
 
@@ -487,7 +558,7 @@ function ReaderScreen({
       <View
         style={{
           flex: 1,
-          paddingTop: Math.max(0, insets.top + (preferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0)),
+          paddingTop: Math.max(0, insets.top + (appliedPreferences.readingMode === 'paginated' ? config.reader.contentTopYOffset : 0)),
         }}
         onLayout={(event) => {
           const { x, y } = event.nativeEvent.layout;
@@ -500,24 +571,15 @@ function ReaderScreen({
               bodyHtml={documentHtml}
               imageBatch={imageDelivery.imageBatch}
               documentKey="book"
-              page={preferences.readingMode === 'paginated' && (!layoutPending || layoutMeasured) && fontReady && paging.targetResolved && paging.pages !== null ? paging.page : undefined}
-              pageRevision={pageRevision}
-              pageAnimKey={turnKey}
-              navigationRevision={navigationRevision}
-              turnDirection={turnDirection}
-              scrollCommand={preferences.readingMode === 'continuous' && fontReady && paging.targetResolved ? scrollCommand : undefined}
-              resolveRevision={resolveRevision}
               language={meta.languages[0]}
-              charOffset={offsetJump?.offset}
-              offsetChapter={offsetJump?.chapterIndex}
-              offsetJump={offsetJump?.bump}
-              offsetAlignment={offsetJump?.alignment}
-              offsetFromSnapshot={offsetJump?.snapshotTop}
-              imageJump={imageJump}
+              transaction={transaction}
+              destination={destination}
+              turnKey={turnKey}
+              turnDirection={turnDirection}
               preferences={preferences}
-              layoutPending={layoutPending}
-              layoutMeasured={layoutMeasured}
-              layoutRevision={layoutRevision}
+              appliedReadingMode={appliedPreferences.readingMode}
+              appliedHyphenate={appliedPreferences.hyphenate}
+              observationRequestId={observationRequestId}
               onMessage={onMessage}
             />
           </Animated.View>
@@ -529,15 +591,10 @@ function ReaderScreen({
           accessibilityRole="button"
           accessibilityLabel="Ask AI about the selection"
           onPress={() => {
+            if (pendingAiRequest.current) return;
             setAiSelection(null);
-            useAi.getState().setPendingContext({
-              source: 'selection',
-              chapterIndex: selectionChapterRef.current ?? chapterIndex,
-              charStart: aiSelection.charStart,
-              charEnd: aiSelection.charEnd,
-              text: aiSelection.text,
-            });
-            router.push('/ai');
+            requestAiEntry({ kind: 'selection', chapterIndex: selectionChapterRef.current ?? chapterIndex,
+              charStart: aiSelection.charStart, charEnd: aiSelection.charEnd, text: aiSelection.text });
           }}
           style={{
             position: 'absolute',
@@ -569,13 +626,7 @@ function ReaderScreen({
         aiEnabled={!disableAi}
         onAi={() => {
           setAiSelection(null);
-          useAi.getState().setPendingContext({
-            source: 'viewport',
-            chapterIndex: location.chapterIndex,
-            charOffset: location.kind === 'text' ? location.charOffset : 0,
-            fraction: useReader.getState().locationFraction,
-          });
-          router.push('/ai');
+          requestAiEntry({ kind: 'viewport' });
         }}
       />
 
@@ -603,12 +654,6 @@ function ReaderScreen({
         onSelect={openChapter}
       />
 
-      {layoutPending && <View
-        accessibilityRole="progressbar"
-        style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', backgroundColor: pageTheme.background }]}
-      >
-        <ActivityIndicator size="large" color={pageTheme.inkDimmed} />
-      </View>}
     </View>
   );
 }

@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { readingRuntime } from '../../../scripts/reader-browser-test';
 
-type Message = { type: string; phase?: 'start' | 'settled'; turnId?: number; cancelled?: boolean; displacement?: number; crossDisplacement?: number; width?: number; velocity?: number; velocityAgeMs?: number; href?: string; navigationRevision?: number; layoutRevision?: number; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; measuredPages?: { textRanges: { chapterIndex: number; startOffset: number; endOffset: number }[]; imageOccurrences: { chapterIndex: number; identity: { kind: string; id?: string; ordinal?: number }; startFraction: number; endFraction: number }[] }[]; anchors?: { chapterIndex: number; name: string; page: number }[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; visibleEndChapter?: number; location?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; viewportEnd?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; progress?: { mode: string; fraction?: number }; measurement?: { chapterStarts: (number | null)[]; chapterLengths: number[]; anchors: { chapterIndex: number; name: string; top: number }[]; scrollTop: number; scrollLimit: number } };
+type Message = { type: string; documentId?: string; pendingDragPage?: number; requestId?: number; observation?: { location: { kind: 'text' | 'image'; chapterIndex: number; charOffset?: number; image?: { kind: string; id?: string; ordinal?: number }; imagePosition?: number }; viewportEnd: { kind: 'text' | 'image'; chapterIndex: number; charOffset?: number; image?: { kind: string; id?: string; ordinal?: number }; imagePosition?: number }; visibleEndChapter: number; visibleEnd: number; fraction: number } | null; phase?: 'start' | 'settled'; turnId?: number; cancelled?: boolean; displacement?: number; crossDisplacement?: number; width?: number; velocity?: number; velocityAgeMs?: number; href?: string; navigationRevision?: number; layoutRevision?: number; pages?: number; page?: number; top?: number; chapters?: number[]; offsets?: number[]; measuredPages?: { textRanges: { chapterIndex: number; startOffset: number; endOffset: number }[]; imageOccurrences: { chapterIndex: number; identity: { kind: string; id?: string; ordinal?: number }; startFraction: number; endFraction: number }[] }[]; anchors?: { chapterIndex: number; name: string; page: number }[]; chapterFirstPage?: number[]; textPages?: boolean[]; chapter?: number; charOffset?: number; visibleEnd?: number; visibleEndChapter?: number; location?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; viewportEnd?: { kind: string; chapterIndex: number; charOffset?: number; imagePosition?: number; image?: { kind: string; id?: string; ordinal?: number } }; progress?: { mode: string; fraction?: number }; measurement?: { chapterStarts: (number | null)[]; chapterLengths: number[]; anchors: { chapterIndex: number; name: string; top: number }[]; scrollTop: number; scrollLimit: number } };
 
 /** A minimal DOM for testing the document's stateless measurement and commands. */
 export function documentRuntime(
@@ -11,6 +11,7 @@ export function documentRuntime(
   deferTimers = false,
   fontReady?: (callback: () => void) => void,
   autoStart = true,
+  documentId = 'test-document',
 ) {
   let width = 377.28125;
   let scrollWidth = 10941;
@@ -52,7 +53,7 @@ export function documentRuntime(
     innerWidth: 377,
     getSelection: () => null,
     ReactNativeWebView: { postMessage: (value: string) => messages.push(JSON.parse(value)) },
-  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void; showScroll: (top: number, revision?: number, commandRevision?: number, alignment?: 'center') => void; setFlow: (value: object, revision?: number, layoutRevision?: number) => void; start: (revision: number) => void; syncNavigation: (revision: number) => void; setFont: (font: { faces: string; stack: string; layoutRevision?: number }) => void; setLayout: (layout: { vars: Record<string, string>; layoutRevision: number; waitForFont?: boolean }) => void; measure: () => void; resolveOffset: (offset: number, chapter: number, revision?: number, alignment?: 'top' | 'center') => boolean; resolveImage: (location: { kind: 'image'; chapterIndex: number; image: { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number }; imagePosition: number }, revision?: number) => boolean } };
+  }) as unknown as EventTarget & { __reader: { showPage: (page: number, animKey?: number, direction?: number, revision?: number) => void; showScroll: (top: number, revision?: number, commandRevision?: number, alignment?: 'center') => void; syncNavigation: (revision: number) => void; prepareLayout: (command: { layoutRevision: number; navigationRevision: number; flow: { readingMode: 'continuous' | 'paginated'; pageDirection: 'horizontal' | 'vertical'; pageTransition: 'instant' | 'slide' | 'fade' }; vars: Record<string, string>; font: { faces: string; stack: string } }) => void; capturePosition: (identity: { layoutRevision: number; navigationRevision: number }) => void; requestObservation: (request: { requestId: number }) => void; measure: () => void; resolveOffset: (offset: number, chapter: number, revision?: number, alignment?: 'top' | 'center') => boolean; resolveImage: (location: { kind: 'image'; chapterIndex: number; image: { kind: 'id'; id: string } | { kind: 'ordinal'; ordinal: number }; imagePosition: number }, revision?: number) => boolean } };
   Object.defineProperty(window, 'innerHeight', { get: () => screenHeight });
   // Text positions are modeled per character so tests can cover a node that
   // spans pages, as browser Range geometry does in the actual reader.
@@ -198,7 +199,7 @@ export function documentRuntime(
     },
     images: [image],
   });
-  runInNewContext(readingRuntime({ readingMode: mode, pageDirection: direction, pageTransition: transition }), {
+  runInNewContext(readingRuntime({ readingMode: mode, pageDirection: direction, pageTransition: transition }, documentId), {
     document, window, Element: Object, performance: { now: () => now },
     setTimeout: (callback: () => void, delay = 0) => {
       const id = ++nextTimer;
@@ -213,7 +214,13 @@ export function documentRuntime(
     cancelAnimationFrame: (id: number) => { frames.delete(id); },
   });
   if (autoStart) {
-    window.__reader.start(0);
+    window.__reader.prepareLayout({
+      layoutRevision: 0,
+      navigationRevision: 0,
+      flow: { readingMode: mode, pageDirection: direction, pageTransition: transition },
+      vars: {},
+      font: { faces: '', stack: 'serif' },
+    });
     const pending = [...frames.values()];
     frames.clear();
     for (const callback of pending) callback(0);

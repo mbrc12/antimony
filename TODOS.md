@@ -18,7 +18,7 @@
 19. Reading statistics: track reading speed, sessions, and per-book history so the app can show, as a function of position, the percentage of the book read, time left in the chapter, and time left in the book. The toolbar progress label and the AI boundary should both read from it.
 
 20. [testing] WebKit handles swipes and drags without per-frame React Native messages. Swipes commit the target before motion and settle the prior page afterward; drags commit both pages on settlement. Confirm gesture feel and interruption in Expo Go.
-21. [partial] All 40 `magic.epub` contents destinations resolve in macOS WKWebView. Books without uncached SVGs no longer wait for the SVG renderer. The missing drawer and reported slowdown still need reproduction on the phone.
+21. [partial] All 40 `magic.epub` contents destinations resolve in macOS WKWebView. Reflow no longer dismisses the contents drawer. Books without uncached SVGs no longer wait for the SVG renderer. Verify the drawer and reported slowdown on the phone.
 22. [testing] Continuous fragment jumps center the target when scroll bounds allow. Runtime and macOS WKWebView checks pass; confirm in Expo Go.
 23a. [testing] Settings shows **Model configuration**, an empty state, and a right-aligned add button. Check the layout in Expo Go.
 23b. [testing] Model configuration uses a section divider and a provider dropdown. App dropdowns share one configured width, and dialogs share a viewport-based width. Check menus and error/configuration dialogs in Expo Go.

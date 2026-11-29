@@ -6,34 +6,16 @@ import { prepareDocumentFont } from './font-snapshot';
 import { imageTintMatrix } from './image-tint';
 import type { ReaderPreferences } from './preferences';
 import { buildReaderDocument } from './reader-document';
-import type { ReadingProgress } from './reading-runtime';
-import type { ContinuousLayoutMeasurement, LayoutMeasurement } from './page-map';
+import type { ReaderMessage } from './web-runtime/runtime';
+import type { Identity, TransactionState } from './transaction';
+import type { Destination } from '@/store/reader-store';
 import { pageThemeVars, readerCss, textLayoutVars } from './theme-css';
 
-export type ReaderHtmlMessage = (
-  | { type: 'ready'; documentId: string }
+export type ReaderHtmlMessage =
   | { type: 'documentStarting' }
-  | { type: 'fontReady' }
-  | { type: 'imagesApplied'; batchId: string; paths: string[] }
-  | { type: 'imagesFailed'; batchId: string; paths: string[]; error: string }
-  | { type: 'tap'; x: number; y: number }
-  | { type: 'pageTurn'; phase: 'start' | 'settled'; page: number; turnId: number }
-  | { type: 'pageApplied'; page: number; pages: number; layoutRevision?: number }
-  | { type: 'progress'; progress: ReadingProgress }
-  | (LayoutMeasurement & { type: 'pages'; layoutRevision?: number })
-  | { type: 'continuousLayout'; measurement: ContinuousLayoutMeasurement; layoutRevision?: number }
-  | { type: 'imageScroll'; top: number }
-  | { type: 'scrollApplied'; commandRevision: number; layoutRevision?: number }
-  | { type: 'offsetScroll'; top: number }
-  /** page turn or outward swipe at a chapter edge */
-  | { type: 'chapter'; direction: 1 | -1 }
-  /** a tapped link and its originating spine chapter */
-  | { type: 'link'; href: string; chapter?: number }
-  /** the reader selected text (empty text = selection cleared) */
-  | { type: 'selection'; text: string; chapter?: number; charStart: number; charEnd: number; rect: { left: number; top: number; width: number; height: number } | null }
-  /** debounced report of the current reading position in chapter-local digest coordinates */
-  | { type: 'location'; chapter: number; charOffset: number; visibleEnd: number; visibleEndChapter?: number; fraction: number; location?: import('@/library/reading-progress').LogicalLocation; viewportEnd?: import('@/library/reading-progress').LogicalLocation }
-) & { navigationRevision?: number };
+  | { type: 'imagesApplied'; documentId: string; batchId: string; paths: string[] }
+  | { type: 'imagesFailed'; documentId: string; batchId: string; paths: string[]; error: string }
+  | (ReaderMessage & { documentId: string; navigationRevision: number; layoutRevision: number });
 
 let nextDocumentId = 0;
 
@@ -42,37 +24,15 @@ interface ReaderHtmlProps {
   /** Identifies the chapter even when two chapters contain identical HTML. */
   documentKey: string | number;
   language: string | undefined;
-  /** Page selected by React Native; omitted until the chapter is measured. */
-  page?: number;
-  /** One bounded image batch; completion is reported as imagesApplied/imagesFailed. */
   imageBatch?: { id: string; entries: { path: string; dataUrl: string }[] };
-  /** Reapply the native page after a layout measurement. */
-  pageRevision?: number;
-  /** Changes once per user turn; the document animates a page change once. */
-  pageAnimKey?: number;
-  /** Identity of the latest native navigation. */
-  navigationRevision: number;
-  /** Direction of the latest turn, for directional transitions. */
-  turnDirection?: 1 | -1;
-  /** Native-owned continuous scroll command. */
-  scrollCommand?: { top: number; alignment?: 'center'; revision: number };
-  /** Re-resolve an entry target after the document reflows. */
-  resolveRevision?: number;
-  /** Digest character offset to jump to once the document is loaded. */
-  charOffset?: number;
-  /** Spine chapter containing `charOffset`. */
-  offsetChapter?: number;
-  /** Bump to apply `charOffset` in the document already loaded. */
-  offsetJump?: number;
-  offsetAlignment?: 'top' | 'center';
-  /** Resolve a chapter-start jump from the accepted continuous layout snapshot. */
-  offsetFromSnapshot?: boolean;
-  imageJump: { location: Extract<import('@/library/reading-progress').LogicalLocation, { kind: 'image' }>; bump: number } | null;
+  transaction: TransactionState;
+  destination: Destination | null;
+  turnKey: number;
+  turnDirection: 1 | -1;
   preferences: ReaderPreferences;
-  /** Keep navigation suspended until the store accepts new layout metrics. */
-  layoutPending: boolean;
-  layoutMeasured: boolean;
-  layoutRevision: number;
+  appliedReadingMode: ReaderPreferences['readingMode'];
+  appliedHyphenate: boolean;
+  observationRequestId: number | null;
   onMessage(message: ReaderHtmlMessage): void;
 }
 
@@ -80,25 +40,8 @@ export function ReaderHtml({
   bodyHtml,
   documentKey,
   language,
-  page,
-  imageBatch,
-  pageRevision,
-  pageAnimKey = 0,
-  navigationRevision,
-  turnDirection = 1,
-  scrollCommand,
-  resolveRevision,
-  charOffset,
-  offsetChapter,
-  offsetJump,
-  offsetAlignment = 'top',
-  offsetFromSnapshot = false,
-  imageJump,
-  preferences,
-  layoutPending,
-  layoutMeasured,
-  layoutRevision,
-  onMessage,
+  imageBatch, transaction, destination, turnKey, turnDirection, preferences, appliedReadingMode, appliedHyphenate,
+  observationRequestId, onMessage,
 }: ReaderHtmlProps) {
   const webRef = useRef<WebViewRefShape>(null);
   const [readyDocumentId, setReadyDocumentId] = useState<string | null>(null);
@@ -108,10 +51,7 @@ export function ReaderHtml({
     layout: ReturnType<typeof textLayoutVars>; source: { html: string };
   } | null>(null);
   const currentFont = useRef<{ id: string; value: Awaited<ReturnType<typeof webFont>> } | null>(null);
-  const flowAppliedTo = useRef<string | null>(null);
-  const layoutAppliedTo = useRef<string | null>(null);
-  const appliedFont = useRef<string | null>(null);
-  const fontDocumentId = useRef<string | null>(null);
+
   const { theme, font, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate } = preferences;
   useEffect(() => {
     let active = true;
@@ -134,9 +74,9 @@ export function ReaderHtml({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const { readingMode, pageDirection, pageTransition } = preferences;
-  const contentKey = JSON.stringify([bodyHtml, documentKey, language, hyphenate]);
-  const selectedFont = useRef(font);
-  selectedFont.current = font;
+  // Hyphenation strips baked characters and therefore replaces the document,
+  // but only after the old document has supplied its exact midpoint.
+  const contentKey = JSON.stringify([bodyHtml, documentKey, language, appliedHyphenate]);
   useEffect(() => {
     if (!initialFont || document?.contentKey === contentKey) return;
     let active = true;
@@ -187,8 +127,8 @@ export function ReaderHtml({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentKey, font, initialFont?.id, document?.contentKey]);
 
-  const documentReady = Boolean(document && readyDocumentId === document.id && initialFont !== null);
-  const lastImageJump = useRef(0);
+  const documentReady = Boolean(document && document.contentKey === contentKey && readyDocumentId === document.id && initialFont !== null);
+
 
   // Give the batch a chance to decode, without blocking the queue on an image.
   useEffect(() => {
@@ -218,70 +158,6 @@ export function ReaderHtml({
   }, [documentReady, imageBatch]);
 
   useEffect(() => {
-    if (!documentReady || !document) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.start(' + JSON.stringify(navigationRevision) + '); true;',
-    );
-  }, [documentReady, document?.id]);
-
-  useEffect(() => {
-    if (!documentReady || readingMode !== 'continuous' || (layoutPending && !layoutMeasured)
-      || !imageJump || imageJump.bump <= lastImageJump.current) return;
-    lastImageJump.current = imageJump.bump;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.resolveImage(' + JSON.stringify(imageJump.location) + ',' + JSON.stringify(navigationRevision) + '); true;',
-    );
-  }, [documentReady, imageJump, navigationRevision, readingMode, layoutPending, layoutMeasured]);
-
-  useEffect(() => {
-    if (!documentReady || !document) return;
-    if (flowAppliedTo.current !== document.id) {
-      flowAppliedTo.current = document.id;
-      if (JSON.stringify(document.flow) === JSON.stringify({ readingMode, pageDirection, pageTransition })) return;
-    }
-    const flow = { readingMode, pageDirection, pageTransition };
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.setFlow(' + JSON.stringify(flow) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(layoutRevision) + '); true;',
-    );
-    // Navigation alone must not restart the flow or interrupt a gesture.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentReady, readingMode, pageDirection, pageTransition]);
-
-  useEffect(() => {
-    if (!documentReady) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.syncNavigation(' + JSON.stringify(navigationRevision) + '); true;',
-    );
-  }, [documentReady, navigationRevision]);
-
-  // Only explicit navigation and measurements command the WebView. A local
-  // turn updates the reported page without triggering this effect.
-  const pageCommandReady = page !== undefined;
-  useEffect(() => {
-    if (!documentReady || page === undefined) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showPage(' + JSON.stringify(page) + ',' + JSON.stringify(pageAnimKey) + ',' + JSON.stringify(turnDirection) + ',' + JSON.stringify(navigationRevision) + '); true;',
-    );
-    // The page value alone is only a report from the WebView.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentReady, pageCommandReady, pageRevision, pageAnimKey, turnDirection, readingMode, navigationRevision]);
-
-  useEffect(() => {
-    if (!documentReady || (layoutPending && !layoutMeasured) || !scrollCommand) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.showScroll(' + JSON.stringify(scrollCommand.top) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(scrollCommand.revision) + ',' + JSON.stringify(scrollCommand.alignment) + '); true;',
-    );
-  }, [documentReady, layoutPending, layoutMeasured, scrollCommand, navigationRevision]);
-
-  // Jump to a digest offset (an AI position link).
-  useEffect(() => {
-    if (!documentReady || (layoutPending && !layoutMeasured) || readingMode !== 'continuous' || !offsetJump || offsetChapter === undefined || offsetFromSnapshot) return;
-    webRef.current?.injectJavaScript(
-      'if (window.__reader) window.__reader.resolveOffset(' + JSON.stringify(charOffset ?? 0) + ',' + JSON.stringify(offsetChapter) + ',' + JSON.stringify(navigationRevision) + ',' + JSON.stringify(offsetAlignment) + '); true;',
-    );
-  }, [documentReady, readingMode, layoutPending, layoutMeasured, offsetJump, offsetAlignment, charOffset, offsetChapter, offsetFromSnapshot, resolveRevision, navigationRevision]);
-
-  useEffect(() => {
     if (!documentReady) return;
     const palette = pageThemes[theme];
     send('setAppearance', {
@@ -290,46 +166,56 @@ export function ReaderHtml({
     });
   }, [documentReady, theme, preferences.tintImages]);
 
+  // Transaction phase is the only source of browser commands. Capture always
+  // precedes loading/applying a new font or changing flow/layout variables.
   useEffect(() => {
-    if (!documentReady || !document) return;
-    if (layoutAppliedTo.current !== document.id) {
-      layoutAppliedTo.current = document.id;
-      const current = textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate });
-      if (JSON.stringify(document.layout) === JSON.stringify(current) && !layoutPending) return;
-      send('setLayout', { vars: current, layoutRevision, waitForFont: appliedFont.current !== font });
-      return;
-    }
-    send('setLayout', { vars: textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }), layoutRevision, waitForFont: appliedFont.current !== font });
-  }, [documentReady, document?.id, fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate, layoutPending, layoutRevision]);
+    if (!documentReady || observationRequestId === null) return;
+    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.requestObservation({requestId:'
+      + JSON.stringify(observationRequestId) + '}); true;');
+  }, [documentReady, document?.id, observationRequestId]);
+
+  const identity: Identity = { documentId: transaction.documentId, layoutId: transaction.layoutId, navigationId: transaction.navigationId };
+  const identityKey = JSON.stringify(identity);
+  useEffect(() => {
+    if (!documentReady || !document || transaction.documentId !== document.id || transaction.phase !== 'capturing') return;
+    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.capturePosition(' + JSON.stringify({
+      layoutRevision: transaction.captureLayoutId, navigationRevision: transaction.navigationId,
+    }) + '); true;');
+  }, [documentReady, document?.id, identityKey, transaction.phase]);
 
   useEffect(() => {
-    if (!documentReady || !document || !initialFont) return;
-    if (fontDocumentId.current !== document.id) {
-      fontDocumentId.current = document.id;
-      appliedFont.current = document.fontId ?? initialFont.id;
-    }
-    if (appliedFont.current === font) return;
+    if (!documentReady || !document || transaction.documentId !== document.id || transaction.phase !== 'measuring') return;
     let active = true;
-    const fontPromise = currentFont.current?.id === font
-      ? Promise.resolve(currentFont.current.value)
-      : webFont(font);
-    fontPromise.then((face) => {
+    const load = currentFont.current?.id === font ? Promise.resolve(currentFont.current.value) : webFont(font);
+    void load.catch((error: unknown) => {
+      console.warn('Could not load reader font:', error);
+      return { faces: '', stack: 'serif' };
+    }).then((face) => {
       if (!active) return;
       currentFont.current = { id: font, value: face };
-      send('setFont', { ...face, layoutRevision });
-      appliedFont.current = font;
-    }).catch((error) => {
-      if (!active) return;
-      console.warn('Could not load reader font:', error);
-      const fallback = { faces: '', stack: 'serif' };
-      currentFont.current = { id: font, value: fallback };
-      send('setFont', { ...fallback, layoutRevision });
-      appliedFont.current = font;
+      const command = {
+        layoutRevision: transaction.layoutId, navigationRevision: transaction.navigationId,
+        flow: { readingMode, pageDirection, pageTransition },
+        vars: textLayoutVars({ fontSize, lineHeight, margin, pageVerticalMargin, indentParagraphs, justify, hyphenate }),
+        font: face,
+      };
+      webRef.current?.injectJavaScript('if (window.__reader) window.__reader.prepareLayout(' + JSON.stringify(command) + '); true;');
     });
     return () => { active = false; };
-  }, [documentReady, document?.id, font, initialFont, layoutPending, layoutRevision]);
+  }, [documentReady, document?.id, identityKey, transaction.phase, font, fontSize, lineHeight, margin,
+    pageVerticalMargin, indentParagraphs, justify, hyphenate, readingMode, pageDirection, pageTransition]);
 
-  function send(method: 'setAppearance' | 'setLayout' | 'setFont', payload: object) {
+  useEffect(() => {
+    if (!documentReady || !document || transaction.documentId !== document.id || transaction.phase !== 'applying' || !destination) return;
+    const nav = transaction.navigationId;
+    const call = destination.kind === 'page' ? 'showPage(' + JSON.stringify(destination.page) + ',' + turnKey + ',' + turnDirection + ',' + nav + ')'
+      : destination.kind === 'scroll' ? 'showScroll(' + destination.top + ',' + nav + ',' + nav + ',' + JSON.stringify(destination.alignment) + ')'
+      : destination.kind === 'offset' ? 'resolveOffset(' + destination.offset + ',' + destination.chapterIndex + ',' + nav + ',' + JSON.stringify(destination.alignment) + ')'
+      : 'resolveImage(' + JSON.stringify(destination.location) + ',' + nav + ')';
+    webRef.current?.injectJavaScript('if (window.__reader) window.__reader.' + call + '; true;');
+  }, [documentReady, document?.id, identityKey, transaction.phase]);
+
+  function send(method: 'setAppearance', payload: object) {
     webRef.current?.injectJavaScript(
       'if (window.__reader) window.__reader.' + method + '(' + JSON.stringify(payload) + '); true;',
     );
@@ -341,7 +227,7 @@ export function ReaderHtml({
       source={document?.source ?? { html: '<!doctype html><html></html>' }}
       originWhitelist={['*']}
       javaScriptEnabled
-      scrollEnabled={readingMode === 'continuous'}
+      scrollEnabled={appliedReadingMode === 'continuous'}
       bounces={false}
       showsVerticalScrollIndicator={false}
       contentInsetAdjustmentBehavior="never"
@@ -356,7 +242,13 @@ export function ReaderHtml({
         if (!message || !document || message.documentId !== document.id) return;
         if (message.type === 'ready') {
           setReadyDocumentId(document.id);
-          onMessage({ type: 'ready', documentId: document.id });
+          onMessage(message);
+          return;
+        }
+        if (message.type === 'offsetScroll' || message.type === 'imageScroll') {
+          if (transaction.phase !== 'applying' || message.navigationRevision !== transaction.navigationId
+            || message.layoutRevision !== transaction.layoutId) return;
+          webRef.current?.injectJavaScript('if (window.__reader) window.__reader.showScroll(' + message.top + ',' + transaction.navigationId + ',' + transaction.navigationId + '); true;');
           return;
         }
         onMessage(message);

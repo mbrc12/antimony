@@ -21,7 +21,7 @@ mock.module('expo-sqlite', () => ({
     runSync: (_sql: string, value: string) => persistedPreferences.set(1, value),
   }),
 }));
-const { useReader } = await import('../reader-store');
+const { useReader, transactionDestination, targetForPage } = await import('../reader-store');
 
 const map: LayoutMeasurement = {
   pages: 8,
@@ -46,751 +46,478 @@ const map: LayoutMeasurement = {
   ],
 };
 
-test('restores canonical image locations and resolves them to the measured page', () => {
-  useReader.getState().begin({ chapterIndex: 1, preferences: testPreferences, saved: {
-    kind: 'image', chapterIndex: 1, image: { kind: 'ordinal', ordinal: 2 }, imagePosition: 0.75,
-  } });
-  assert.deepEqual(useReader.getState().location, { kind: 'image', chapterIndex: 1, image: { kind: 'ordinal', ordinal: 2 }, imagePosition: 0.75 });
-  useReader.getState().layout(map, useReader.getState().layoutRevision);
-  assert.equal(useReader.getState().layoutSnapshot?.pages.length, map.pages);
-  assert.equal(useReader.getState().paging.page, 4, 'the canonical snapshot resolves the saved image identity and fraction');
-});
-
-test('restored text offsets carry center alignment while direct digest links use the default', () => {
-  useReader.getState().begin({ chapterIndex: 1, preferences: testPreferences, saved: { chapterIndex: 1, charOffset: 321 } });
-  assert.equal(useReader.getState().offsetJump?.alignment, 'center');
-  useReader.getState().gotoOffset(1, 321);
-  assert.equal(useReader.getState().offsetJump?.alignment, undefined, 'direct digest links use the runtime top default');
-});
-
-function resetReader(): void {
-  useReader.getState().begin({ chapterIndex: 0, preferences: testPreferences, saved: null });
+const text = { kind: 'text' as const, chapterIndex: 1, charOffset: 850 };
+const image = { kind: 'image' as const, chapterIndex: 1, image: { kind: 'ordinal' as const, ordinal: 2 }, imagePosition: 0.75 };
+const continuous = { chapterStarts: [0, 1000, 2000], chapterLengths: map.chapterLengths,
+  anchors: [{ chapterIndex: 2, name: 'target-id', top: 2300 }], scrollTop: 0, scrollLimit: 3000 };
+const state = () => useReader.getState();
+const identity = () => ({ documentId: state().transaction.documentId, layoutId: state().transaction.layoutId, navigationId: state().transaction.navigationId });
+const observation = () => ({ location: text, viewportEnd: { kind: 'text' as const, chapterIndex: 1, charOffset: 910 }, visibleEndChapter: 1, visibleEnd: 950, fraction: 0.4 });
+function resetReader(mode: ReaderPreferences['readingMode'] = 'paginated', saved: Parameters<ReturnType<typeof state>['begin']>[0]['saved'] = null) {
+  state().begin({ chapterIndex: saved?.chapterIndex ?? 0, preferences: { ...testPreferences, readingMode: mode }, saved });
+  state().browserDocumentReady('test-document');
+}
+function measure(measurement: LayoutMeasurement | typeof continuous = state().appliedPreferences.readingMode === 'paginated' ? map : continuous) {
+  state().acceptLayoutMeasurement(identity(), measurement);
+}
+function settle() { measure(); state().acknowledgeApplied(identity(), observation()); }
+function destination() {
+  const current = state();
+  assert.equal(current.transaction.phase, 'applying');
+  assert.ok(current.transaction.target && current.layoutSnapshot);
+  return transactionDestination(current.transaction.target, current.layoutSnapshot, current.appliedPreferences.readingMode);
+}
+function capture(location = text as import('@/library/reading-progress').LogicalLocation) {
+  const transaction = state().transaction;
+  assert.equal(transaction.phase, 'capturing');
+  if (transaction.phase !== 'capturing') throw new Error('Expected capture');
+  state().capturePosition({ ...identity(), layoutId: transaction.captureLayoutId }, location);
 }
 
-test('reading-mode changes preserve the canonical image target and issue a new bridge command', () => {
-  useReader.getState().begin({ chapterIndex: 1, preferences: testPreferences, saved: {
-    kind: 'image', chapterIndex: 1, image: { kind: 'ordinal', ordinal: 2 }, imagePosition: 0.75,
-  } });
-  useReader.getState().layout(map, useReader.getState().layoutRevision);
-  const firstJump = useReader.getState().imageJump?.bump ?? 0;
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  const state = useReader.getState();
-  assert.deepEqual(state.location, { kind: 'image', chapterIndex: 1, image: { kind: 'ordinal', ordinal: 2 }, imagePosition: 0.75 });
-  assert.deepEqual(state.imageJump?.location, state.location);
-  assert.ok((state.imageJump?.bump ?? 0) > firstJump);
+test('restores canonical image locations and resolves them to the measured page', () => {
+  resetReader('paginated', image); measure();
+  assert.deepEqual(state().location, image);
+  assert.deepEqual(destination(), { kind: 'page', page: 4 });
 });
-
+test('restored text offsets carry center alignment while direct digest links use top alignment', () => {
+  resetReader('continuous', text); measure();
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 1, offset: 850, alignment: 'center' });
+  state().gotoOffset(1, 850); measure();
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 1, offset: 850, alignment: 'top' });
+});
+test('reading-mode changes preserve the exact captured image target and issue a new bridge identity', () => {
+  resetReader(); settle(); const before = identity();
+  state().setPreferences({ readingMode: 'continuous' });
+  assert.equal(state().appliedPreferences.readingMode, 'paginated');
+  capture(image); measure();
+  assert.deepEqual(destination(), { kind: 'image', location: image });
+  assert.notDeepEqual(identity(), before);
+});
 test('image restore gets a fresh identity after acknowledgment and continuous reflow', () => {
-  useReader.getState().begin({ chapterIndex: 1, preferences: testPreferences, saved: {
-    kind: 'image', chapterIndex: 1, image: { kind: 'ordinal', ordinal: 2 }, imagePosition: 0.75,
-  } });
-  const first = useReader.getState().imageJump!.bump;
-  useReader.getState().clearTargets(); // WebView acknowledges by clearing the target.
-  useReader.getState().reportLocation({ kind: 'image', chapterIndex: 1, image: { kind: 'ordinal', ordinal: 2 }, imagePosition: 0.75 }, 0, useReader.getState().navigationRevision);
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  const second = useReader.getState().imageJump!.bump;
-  assert.ok(second > first, 'the reflow request is not suppressed by the WebView last-seen jump identity');
-  useReader.getState().clearTargets(); // The second image target has also been applied.
-  useReader.getState().fontReadyNow();
-  useReader.getState().setPreferences({ fontSize: 20 });
-  useReader.getState().reflowTarget(useReader.getState().layoutRevision);
-  const third = useReader.getState().imageJump!.bump;
-  assert.ok(third > second, 'a later reflow also receives a fresh request identity');
+  resetReader('continuous', image); settle(); const before = identity();
+  state().invalidateLayout(identity()); capture(image); measure();
+  assert.deepEqual(destination(), { kind: 'image', location: image });
+  assert.notDeepEqual(identity(), before);
+});
+test('startup position readiness resets per session and requires matching application acknowledgment', () => {
+  resetReader(); assert.equal(state().initialPositionApplied, false);
+  state().acknowledgeApplied(identity(), observation()); assert.equal(state().initialPositionApplied, false);
+  settle(); assert.equal(state().initialPositionApplied, true);
+  state().documentStarted(); assert.equal(state().initialPositionApplied, true, 'replacement keeps the reader visible');
+  resetReader(); assert.equal(state().initialPositionApplied, false);
+});
+test('successive TOC jumps reuse the accepted snapshot without another measurement', () => {
+  resetReader(); settle();
+  state().gotoChapter(1);
+  const previous = identity();
+  assert.equal(state().transaction.phase, 'applying');
+  state().gotoChapter(2);
+  assert.equal(state().transaction.phase, 'applying');
+  assert.deepEqual(destination(), { kind: 'page', page: 7 });
+  assert.equal(state().acknowledgeApplied(previous, null), false);
 });
 
-test('startup position readiness resets per session and is acknowledged in the store', () => {
-  resetReader();
-  assert.equal(useReader.getState().initialPositionApplied, false);
-  useReader.getState().initialPositionAppliedNow();
-  assert.equal(useReader.getState().initialPositionApplied, true);
-  useReader.getState().documentStarted();
-  assert.equal(useReader.getState().initialPositionApplied, false);
-  useReader.getState().initialPositionAppliedNow();
-  resetReader();
-  assert.equal(useReader.getState().initialPositionApplied, false, 'a new book cannot inherit the prior session acknowledgment');
+test('a direct page jump supersedes an offset and survives page-map measurement', () => {
+  resetReader(); settle(); state().gotoOffset(1, 850); const old = identity();
+  state().goToPage(7); state().acceptLayoutMeasurement(old, map);
+  assert.equal(state().transaction.phase, 'applying');
+  assert.equal(state().paging.page, 7);
+  assert.deepEqual(state().transaction.target, { kind: 'page', page: 7 });
 });
-
-test('a direct page jump survives later page-map remeasurement', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().gotoOffset(1, 850);
-  useReader.getState().goToPage(7);
-
-  const resized: LayoutMeasurement = {
-    ...map,
-    pages: 9,
-    chapters: [0, 0, 0, 1, 1, 1, 2, 2, 2],
-    offsets: [0, 700, 1500, 0, 700, 1500, 0, 900, 1800],
-    chapterFirstPage: Object.assign([], { 0: 1, 1: 4, 2: 7 }) as number[],
-  };
-  useReader.getState().layout(resized);
-
-  assert.equal(useReader.getState().paging.page, 7);
-  assert.equal(useReader.getState().paging.entryTarget, null);
+test('remeasurement preserves an exact image occurrence rather than guessing from duplicate text offsets', () => {
+  resetReader(); settle(); state().invalidateLayout(identity()); capture(image); measure();
+  assert.equal(state().paging.page, 4);
 });
-
-test('remeasurement preserves position among image-only pages sharing an offset', () => {
+test('chapter entry preserves opening image pages while normal offset jumps prefer text', () => {
   resetReader();
-  const imageMap: LayoutMeasurement = {
-    pages: 5,
-    chapters: [0, 0, 0, 0, 0],
-    offsets: [0, 200, 0, 100, 300],
-    chapterFirstPage: Object.assign([], { 0: 1 }) as number[],
-    chapterLengths: Object.assign([], { 0: 400 }) as number[],
-  };
-  useReader.getState().layout(imageMap);
-  useReader.getState().goToPage(3, false);
-
-  useReader.getState().layout({
-    ...imageMap,
-    pages: 6,
-    chapters: [0, 0, 0, 0, 0, 0],
-    offsets: [0, 200, 0, 100, 300, 500],
-  });
-
-  assert.equal(useReader.getState().paging.page, 3, 'the duplicate-offset occurrence remains selected');
+  const imageThenText: LayoutMeasurement = { ...map, pages: 3, chapters: [0, 0, 0], offsets: [0, 0, 200],
+    chapterFirstPage: [1], chapterLengths: [300], textPages: [false, true, true], measuredPages: [
+      { textRanges: [], imageOccurrences: [{ chapterIndex: 0, identity: { kind: 'ordinal', ordinal: 0 }, startFraction: 0, endFraction: 1 }] },
+      { textRanges: [{ chapterIndex: 0, startOffset: 0, endOffset: 200 }] },
+      { textRanges: [{ chapterIndex: 0, startOffset: 200, endOffset: 300 }] },
+    ] };
+  measure(imageThenText); assert.equal(state().paging.page, 1);
+  state().gotoOffset(0, 0); measure(imageThenText); assert.equal(state().paging.page, 2);
 });
-
-test('reflow preserves occurrence zero while normal offset jumps prefer text', () => {
-  resetReader();
-  const imageThenText: LayoutMeasurement = {
-    pages: 3,
-    chapters: [0, 0, 0],
-    offsets: [0, 0, 200],
-    textPages: [false, true, true],
-    chapterFirstPage: Object.assign([], { 0: 1 }) as number[],
-    chapterLengths: Object.assign([], { 0: 300 }) as number[],
-  };
-  useReader.getState().layout(imageThenText);
-  useReader.getState().goToPage(1, false);
-  useReader.getState().layout(imageThenText);
-  assert.equal(useReader.getState().paging.page, 1, 'an explicit zero occurrence keeps the image page');
-
-  useReader.getState().gotoOffset(0, 0);
-  assert.equal(useReader.getState().paging.page, 2, 'an ordinary offset jump chooses the text page');
+test('reflow preserves image identity and fractional position when text offsets move', () => {
+  resetReader(); settle(); state().invalidateLayout(identity()); capture(image);
+  const moved: LayoutMeasurement = { ...map, measuredPages: map.measuredPages?.map((page, index) => ({
+    ...page, imageOccurrences: index === 5 ? map.measuredPages?.[3].imageOccurrences : [],
+  })) };
+  measure(moved); assert.equal(state().paging.page, 6);
 });
-
-test('reflow preserves an image page occurrence when text offsets move', () => {
-  resetReader();
-  useReader.getState().layout({
-    pages: 5,
-    chapters: [0, 0, 0, 0, 0],
-    offsets: [0, 200, 200, 200, 400],
-    textPages: [true, true, false, false, true],
-    chapterFirstPage: Object.assign([], { 0: 1 }) as number[],
-    chapterLengths: Object.assign([], { 0: 500 }) as number[],
-  });
-  useReader.getState().goToPage(4, false);
-
-  useReader.getState().layout({
-    pages: 5,
-    chapters: [0, 0, 0, 0, 0],
-    offsets: [0, 150, 150, 150, 400],
-    textPages: [true, true, false, false, true],
-    chapterFirstPage: Object.assign([], { 0: 1 }) as number[],
-    chapterLengths: Object.assign([], { 0: 500 }) as number[],
-  });
-
-  assert.equal(useReader.getState().paging.page, 4);
+test('chapter-local offset jumps resolve against the whole-book map', () => {
+  resetReader(); state().gotoOffset(1, 850); measure(); assert.equal(state().paging.page, 5);
 });
-
-test('chapter-local offset jump resolves against the whole-book map immediately', () => {
-  resetReader();
-  useReader.getState().layout(map);
-
-  useReader.getState().gotoOffset(1, 850);
-  assert.equal(useReader.getState().chapterIndex, 1);
-  assert.equal(useReader.getState().paging.page, 5);
-  assert.equal(useReader.getState().paging.pages, map.pages, 'known total pages are retained without waiting for layout');
-  assert.equal(useReader.getState().paging.targetResolved, true);
-  const jump = useReader.getState().offsetJump;
-  assert.ok(jump);
-  assert.deepEqual({ chapterIndex: jump.chapterIndex, offset: jump.offset }, { chapterIndex: 1, offset: 850 });
-  assert.equal(useReader.getState().layoutSnapshot?.pages.length, map.pages, 'chapter navigation keeps the whole-book layout snapshot');
-});
-
 test('chapter start navigation uses the chapter first page, not book page one', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().paging.page, 7);
-  assert.equal(useReader.getState().paging.entryTarget, null);
+  resetReader(); state().gotoChapter(2); measure(); assert.equal(state().paging.page, 7);
 });
-
 test('paginated cross-chapter anchors resolve from the measured chapter-scoped snapshot', () => {
-  resetReader();
-  useReader.getState().layout(map);
-
-  useReader.getState().gotoAnchor('target-id', 2);
-  const pending = useReader.getState();
-  assert.equal(pending.anchor, 'target-id');
-  assert.equal(pending.anchorChapter, 2);
-  assert.equal(pending.paging.entryTarget, 'anchor');
-  assert.equal(pending.paging.targetResolved, true);
-  assert.equal(pending.paging.page, 8, 'Zustand resolves the exact measured anchor page immediately');
-  assert.equal(pending.paging.pages, map.pages, 'chapter entry retains whole-book geometry');
+  resetReader(); state().gotoAnchor('target-id', 2); measure(); assert.equal(state().paging.page, 8);
+  state().gotoAnchor('missing', 1); measure(); assert.equal(state().paging.page, 4);
 });
-
-test('layout re-applies the same native page after geometry changes', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().goToPage(5, false);
-  const revision = useReader.getState().pageRevision;
-
-  useReader.getState().layout({
-    ...map,
-    offsets: [0, 800, 1600, 0, 700, 1500, 0, 1000],
-  });
-
-  assert.equal(useReader.getState().paging.page, 5);
-  assert.equal(useReader.getState().pageRevision, revision + 1, 'geometry invalidates the native page even when its number is unchanged');
+test('layout invalidation reapplies the same native page with a fresh identity', () => {
+  resetReader('paginated', text); settle(); const before = identity();
+  state().invalidateLayout(before); capture(text); measure();
+  assert.equal(state().paging.page, 5); assert.notDeepEqual(identity(), before);
 });
-
-test('progress reports are gated by the current reading mode', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const revision = useReader.getState().navigationRevision;
-  useReader.getState().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, revision);
-  assert.deepEqual(useReader.getState().progress, { mode: 'paginated', page: 2, pages: 8 });
-
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, revision);
-  useReader.getState().acceptProgress({ mode: 'paginated', page: 4, pages: 9 }, useReader.getState().navigationRevision);
-  useReader.getState().acceptProgress({ mode: 'continuous', fraction: 0.5 }, useReader.getState().navigationRevision);
-  assert.deepEqual(useReader.getState().progress, { mode: 'continuous', fraction: 0.5 });
-
-  useReader.getState().setPreferences({ readingMode: 'paginated' });
-  const progressAfterSwitch = useReader.getState().progress;
-  useReader.getState().acceptProgress({ mode: 'continuous', fraction: 0.9 }, useReader.getState().navigationRevision);
-  assert.deepEqual(useReader.getState().progress, progressAfterSwitch, 'late progress from the previous mode is ignored');
+test('progress reports are gated by reading mode and transaction identity', () => {
+  resetReader(); settle(); const previous = state().progress;
+  state().acceptProgress({ mode: 'continuous', fraction: 0.5 }, identity()); assert.equal(state().progress, previous);
+  state().acceptProgress({ mode: 'paginated', page: 2, pages: 8 }, { ...identity(), layoutId: -1 });
+  assert.equal(state().progress, previous);
 });
-
-test('visible logical endpoint is stored independently from the midpoint location', () => {
-  const state = useReader.getState();
-  state.begin({ chapterIndex: 0, preferences: { ...testPreferences, readingMode: 'continuous' } as ReaderPreferences, saved: null });
-  const revision = useReader.getState().navigationRevision;
-  assert.equal(useReader.getState().reportLocation(
-    { kind: 'text', chapterIndex: 0, charOffset: 40 }, 0.2, revision,
-    { kind: 'text', chapterIndex: 1, charOffset: 80 },
-  ), true);
-  assert.deepEqual(useReader.getState().location, { kind: 'text', chapterIndex: 0, charOffset: 40 });
-  assert.deepEqual(useReader.getState().visibleEnd, { kind: 'text', chapterIndex: 1, charOffset: 80 });
-  const imageEnd = { kind: 'image' as const, chapterIndex: 2, image: { kind: 'ordinal' as const, ordinal: 0 }, imagePosition: 0.75 };
-  assert.equal(useReader.getState().reportLocation(
-    { kind: 'text', chapterIndex: 0, charOffset: 42 }, 0.21, revision, imageEnd,
-    { chapterIndex: 2, charOffset: 0 },
-  ), true);
-  assert.deepEqual(useReader.getState().visibleEnd, imageEnd);
-  assert.deepEqual(useReader.getState().visibleEndText, { chapterIndex: 2, charOffset: 0 });
-  assert.deepEqual(useReader.getState().location, { kind: 'text', chapterIndex: 0, charOffset: 42 });
+test('visible logical endpoint is stored independently from midpoint and spoiler text projection', () => {
+  resetReader(); settle(); const end = { ...text, charOffset: 1100 };
+  assert.equal(state().reportLocation(image, 0.2, identity(), end, { chapterIndex: 1, charOffset: 1100 }), true);
+  assert.deepEqual(state().location, image); assert.deepEqual(state().visibleEnd, end);
+  assert.deepEqual(state().visibleEndText, { chapterIndex: 1, charOffset: 1100 });
 });
-
 test('reported location and current chapter follow session entry and active mode', () => {
-  useReader.getState().begin({
-    chapterIndex: 2,
-    preferences: testPreferences,
-    saved: { chapterIndex: 2, charOffset: 321 },
-  });
-  assert.deepEqual(useReader.getState().location, { kind: 'text', chapterIndex: 2, charOffset: 321 });
-  assert.equal(useReader.getState().locationFraction, 0);
-  assert.equal(useReader.getState().currentChapter(), 2);
-
-  useReader.getState().layout(map);
-  useReader.getState().goToPage(5, false);
-  assert.equal(useReader.getState().currentChapter(), 1, 'paginated chapter comes from the selected page');
-
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().reportLocation({ chapterIndex: 2, charOffset: 777, fraction: 0.4 }, useReader.getState().navigationRevision);
-  assert.equal(useReader.getState().currentChapter(), 2);
-  const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().setPreferences({ readingMode: 'paginated' });
-  const chapterAfterModeChange = useReader.getState().currentChapter();
-  useReader.getState().reportLocation({ chapterIndex: 0, charOffset: 12, fraction: 0.1 }, oldRevision);
-  assert.equal(useReader.getState().currentChapter(), chapterAfterModeChange, 'a late continuous location does not override paginated page ownership');
+  resetReader('continuous', text); settle(); state().reportLocation({ ...text, chapterIndex: 2 }, 0.5, identity());
+  assert.equal(state().currentChapter(), 2);
+  resetReader(); state().gotoChapter(2); measure(); assert.equal(state().currentChapter(), 2);
 });
-
-test('offset and anchor scroll results are accepted only for the active continuous target', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().gotoOffset(2, 400);
-  useReader.getState().settleScroll('anchor', 20, useReader.getState().navigationRevision);
-  assert.equal(useReader.getState().paging.entryTarget, 'offset');
-  useReader.getState().settleScroll('offset', 250, useReader.getState().navigationRevision);
-  assert.equal(useReader.getState().paging.entryTarget, 'offset');
-  assert.equal(useReader.getState().paging.targetResolved, true);
-  assert.equal(useReader.getState().scrollCommand?.top, 250);
-  assert.equal(useReader.getState().visibleChapter, 2);
+test('continuous offset targets remain pending until their matching application acknowledgment', () => {
+  resetReader('continuous'); settle(); state().gotoOffset(2, 400); measure();
+  assert.equal(state().transaction.phase, 'applying');
+  state().acknowledgeApplied({ ...identity(), navigationId: -1 }, observation()); assert.equal(state().transaction.phase, 'applying');
+  state().acknowledgeApplied(identity(), observation()); assert.equal(state().transaction.phase, 'following');
+  assert.equal(state().transaction.target, null);
 });
-
-test('chapter-scoped anchors use paginated pages or wait for continuous coordinates', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().gotoAnchor('new', 2);
-  assert.equal(useReader.getState().paging.page, 7);
-  assert.equal(useReader.getState().anchor, 'new');
-  assert.equal(useReader.getState().anchorChapter, 2);
-
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().gotoAnchor('old', 1);
-  assert.equal(useReader.getState().anchor, 'old');
-  assert.equal(useReader.getState().anchorChapter, 1);
-  assert.equal(useReader.getState().scrollCommand, undefined, 'a paginated snapshot cannot resolve a continuous coordinate');
-  assert.equal(useReader.getState().paging.page, 7, 'continuous anchor jumps do not use paginated page selection');
+test('chapter-scoped anchors use paginated pages or fresh continuous coordinates', () => {
+  resetReader('continuous'); state().gotoAnchor('target-id', 2); measure();
+  assert.deepEqual(destination(), { kind: 'scroll', top: 2300, alignment: 'center' });
+  state().gotoAnchor('missing', 1); measure(); assert.deepEqual(destination(), { kind: 'scroll', top: 1000, alignment: 'center' });
 });
-
 test('reader preferences load once and persist edits in shared storage', () => {
-  persistedPreferences.clear();
-  persistedPreferences.set(1, JSON.stringify({ readingMode: 'continuous' }));
-  useReader.setState({ preferencesLoaded: false });
-
-  assert.equal(useReader.getState().loadPreferences(), null);
-  assert.equal(useReader.getState().preferences.readingMode, 'continuous');
-  persistedPreferences.set(1, JSON.stringify({ readingMode: 'paginated' }));
-  assert.equal(useReader.getState().loadPreferences(), null);
-  assert.equal(useReader.getState().preferences.readingMode, 'continuous', 'a second load does not overwrite live state');
-
-  assert.equal(useReader.getState().setPreferences({ readingMode: 'paginated' }), null);
-  assert.equal(JSON.parse(persistedPreferences.get(1)!).readingMode, 'paginated');
+  state().preferencesLoaded = false; persistedPreferences.set(1, JSON.stringify({ readingMode: 'continuous' }));
+  assert.equal(state().loadPreferences(), null); assert.equal(state().preferences.readingMode, 'continuous');
+  persistedPreferences.set(1, JSON.stringify({ readingMode: 'paginated' })); state().loadPreferences();
+  assert.equal(state().preferences.readingMode, 'continuous');
+  state().setPreferences({ fontSize: 22 }); assert.equal(JSON.parse(persistedPreferences.get(1)!).fontSize, 22);
+});
+test('new native navigation rejects delayed measurement and application results', () => {
+  resetReader(); state().gotoOffset(1, 850); const old = identity(); state().gotoAnchor('new', 2);
+  state().acceptLayoutMeasurement(old, map); assert.equal(state().transaction.phase, 'measuring');
+  measure(); state().acknowledgeApplied(old, observation()); assert.equal(state().transaction.phase, 'applying');
+  assert.equal(state().paging.page, 7);
+});
+test('new continuous offset rejects delayed reports from an earlier target', () => {
+  resetReader('continuous'); state().gotoOffset(1, 850); measure(); const old = identity();
+  state().gotoOffset(2, 20); state().acknowledgeApplied(old, observation()); assert.equal(state().transaction.phase, 'applying');
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 2, offset: 20, alignment: 'top' });
+});
+test('continuous targets are consumed, not retained as a second location authority', () => {
+  resetReader('continuous', image); settle();
+  assert.equal(state().transaction.target, null);
+  assert.equal('offsetJump' in state(), false); assert.equal('imageJump' in state(), false);
+  assert.equal('entryTarget' in state().paging, false); assert.equal('layoutPending' in state(), false);
+});
+test('drag interrupted by resize becomes semantic target without moving current or prior page until applied', () => {
+  resetReader('paginated', { kind: 'text', chapterIndex: 1, charOffset: 850 }); settle();
+  const before = { ...identity() };
+  const currentPage = state().paging.page;
+  const priorPage = state().priorPage;
+  const dragPage = currentPage - 1;
+  const projected = targetForPage(state().layoutSnapshot!, dragPage);
+  state().invalidateLayout(before, dragPage);
+  assert.deepEqual(state().transaction.target, projected);
+  assert.equal(state().transaction.phase, 'measuring');
+  assert.equal(state().paging.page, currentPage);
+  assert.equal(state().priorPage, priorPage);
+  measure();
+  assert.equal(state().transaction.phase, 'applying');
+  assert.equal(state().paging.page, currentPage, 'remeasurement cannot publish the drag destination early');
+  state().acknowledgeApplied(identity(), null);
+  assert.equal(state().paging.page, dragPage);
+  assert.equal(state().priorPage, dragPage);
 });
 
-test('new native navigation rejects delayed page and anchor results', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, oldRevision);
-  useReader.getState().goToPage(7, false);
-  const pageRevision = useReader.getState().navigationRevision;
-  useReader.getState().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, oldRevision);
-  assert.equal(useReader.getState().paging.page, 7);
-  useReader.getState().goToPage(7, false);
-  assert.ok(useReader.getState().navigationRevision > pageRevision, 'same-page jumps issue a new command');
-
-  useReader.getState().gotoAnchor('old', 1);
-  const oldAnchorRevision = useReader.getState().navigationRevision;
-  useReader.getState().gotoAnchor('new', 2);
-  assert.ok(useReader.getState().navigationRevision > oldAnchorRevision);
-  assert.equal(useReader.getState().paging.page, 7, 'the latest chapter-scoped anchor wins without a WebView resolver');
+test('viewport request observations are accepted only for the current following identity', () => {
+  resetReader('continuous'); settle();
+  const current = identity();
+  const sample = { location: image, viewportEnd: text, visibleEndChapter: 1, visibleEnd: 900, fraction: 0.72 };
+  assert.equal(state().acceptObservation({ ...current, navigationId: current.navigationId - 1 }, sample), false);
+  state().gotoOffset(2, 300);
+  assert.equal(state().acceptObservation(current, sample), false, 'navigation invalidates a pending viewport request');
+  assert.equal(state().transaction.phase, 'applying');
 });
 
-test('new continuous offset rejects a delayed result for an earlier target', () => {
-  resetReader();
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().gotoOffset(1, 10);
-  const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().gotoOffset(2, 20);
-  useReader.getState().settleScroll('offset', 42, oldRevision);
-  assert.equal(useReader.getState().scrollCommand, undefined);
-  useReader.getState().settleScroll('offset', 250, useReader.getState().navigationRevision);
-  assert.equal(useReader.getState().scrollCommand?.top, 250);
+test('placement acknowledgment atomically commits image midpoint and independent visible endpoint', () => {
+  resetReader('paginated', image); measure();
+  const current = identity();
+  const observed = { location: image, viewportEnd: { kind: 'text' as const, chapterIndex: 2, charOffset: 1800 },
+    visibleEndChapter: 2, visibleEnd: 1900, fraction: 0.67 };
+  assert.equal(state().transaction.phase, 'applying');
+  assert.equal(state().acknowledgeApplied({ ...current, navigationId: current.navigationId - 1 }, observed), false);
+  assert.equal(state().transaction.phase, 'applying');
+  assert.equal(state().acknowledgeApplied(current, null), true);
+  assert.equal(state().transaction.phase, 'following', 'matching null observation uses conservative fallback');
+  assert.deepEqual(state().visibleEndText, { chapterIndex: 1, charOffset: 0 });
+  resetReader('paginated', image); measure();
+  assert.equal(state().acknowledgeApplied(identity(), observed), true);
+  assert.deepEqual(state().location, image);
+  assert.equal(state().locationFraction, 0.67);
+  assert.deepEqual(state().visibleEnd, observed.viewportEnd);
+  assert.deepEqual(state().visibleEndText, { chapterIndex: 2, charOffset: 1900 });
+  assert.equal(state().transaction.phase, 'following');
+  assert.equal(state().reportLocation(image, 0.67, current, observed.viewportEnd, { chapterIndex: 2, charOffset: 1900 }), false,
+    'delayed duplicate location report is ignored');
 });
 
-test('continuous targets clear only after their matching scroll command is applied', () => {
-  resetReader();
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().gotoOffset(2, 0);
-  const revision = useReader.getState().navigationRevision;
-  useReader.getState().settleScroll('offset', 500, revision);
-  const command = useReader.getState().scrollCommand!;
-  useReader.getState().scrollApplied(command.revision, revision - 1);
-  assert.equal(useReader.getState().paging.entryTarget, 'offset');
-  useReader.getState().scrollApplied(command.revision, revision);
-  assert.equal(useReader.getState().paging.entryTarget, null);
-  useReader.getState().reportLocation({ chapterIndex: 2, charOffset: 1500, fraction: 0.3 }, revision);
-  useReader.getState().reflowTarget();
-  assert.equal(useReader.getState().offsetJump, null, 'completed jump is not replayed after scrolling');
+test('a same-chapter backward swipe limits AI to the target page start', () => {
+  resetReader('paginated', { kind: 'text', chapterIndex: 1, charOffset: 1600 }); settle();
+  state().acceptPageTurn({ phase: 'start', page: 4, turnId: 1 }, identity());
+  assert.deepEqual(state().pendingAiLimit, { chapterIndex: 1, charOffset: 0 });
+});
+
+test('explicit navigation immediately installs conservative pending AI cutoff', () => {
+  resetReader('paginated', { kind: 'text', chapterIndex: 2, charOffset: 1600 }); settle();
+  state().gotoOffset(0, 700);
+  assert.deepEqual(state().pendingAiLimit, { chapterIndex: 0, charOffset: 700 });
+  state().setPreferences({ fontSize: 22 });
+  assert.deepEqual(state().pendingAiLimit, { chapterIndex: 0, charOffset: 700 });
+});
+
+test('null placement observations commit deterministic conservative startup and local-turn fallbacks', () => {
+  resetReader('paginated', { kind: 'text', chapterIndex: 1, charOffset: 850 });
+  measure();
+  assert.equal(state().acknowledgeApplied(identity(), null), true);
+  assert.equal(state().transaction.phase, 'following');
+  assert.deepEqual(state().location, text);
+  assert.deepEqual(state().visibleEndText, { chapterIndex: 1, charOffset: 0 });
+
+  state().acceptPageTurn({ phase: 'start', page: 3, turnId: 1 }, identity());
+  assert.equal(state().acceptPageTurn({ phase: 'settled', page: 3, turnId: 1 }, identity()), true);
+  assert.equal(state().localTurn?.pending, false);
+  assert.deepEqual(state().visibleEndText, { chapterIndex: 0, charOffset: 0 });
+});
+
+test('backward swipe start installs a conservative AI limit until settled observation', () => {
+  resetReader('paginated', { kind: 'text', chapterIndex: 2, charOffset: 100 }); settle();
+  const priorLocation = state().location;
+  state().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, identity());
+  assert.deepEqual(state().pendingAiLimit, { chapterIndex: 0, charOffset: 0 });
+  assert.deepEqual(state().location, priorLocation, 'observed position remains unchanged until placement');
+  state().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1, observation: {
+    location: text, viewportEnd: text, visibleEndChapter: 1, visibleEnd: 900, fraction: 0.2,
+  } }, identity());
+  assert.equal(state().pendingAiLimit, null);
+  assert.deepEqual(state().location, text);
 });
 
 test('page turns are rejected outside pagination and at book boundaries', () => {
-  resetReader();
-  useReader.getState().turnPage(1);
-  assert.equal(useReader.getState().paging.page, 1, 'unmeasured pages cannot turn');
-  useReader.getState().layout(map);
-  useReader.getState().turnPage(-1);
-  assert.equal(useReader.getState().paging.page, 1, 'first page is a boundary');
-  useReader.getState().turnPage(1);
-  assert.equal(useReader.getState().paging.page, 2);
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  const pageAfterModeChange = useReader.getState().paging.page;
-  useReader.getState().turnPage(1);
-  assert.equal(useReader.getState().paging.page, pageAfterModeChange, 'continuous scrolling does not turn paginated pages');
+  resetReader(); settle(); const before = identity(); state().turnPage(-1); assert.deepEqual(identity(), before);
+  state().goToPage(8); settle(); const end = identity(); state().turnPage(1); assert.deepEqual(identity(), end);
+  resetReader('continuous'); settle(); const flow = identity(); state().turnPage(1); assert.deepEqual(identity(), flow);
 });
-
 test('stale locations cannot replace the latest reported position', () => {
-  resetReader();
-  const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().gotoOffset(2, 100);
-  const currentRevision = useReader.getState().navigationRevision;
-  assert.equal(useReader.getState().reportLocation({ chapterIndex: 2, charOffset: 100, fraction: 0.5 }, currentRevision), true);
-  assert.equal(useReader.getState().reportLocation({ chapterIndex: 0, charOffset: 0, fraction: 0 }, oldRevision), false);
-  assert.equal(useReader.getState().location.chapterIndex, 2);
+  resetReader(); settle(); const old = identity(); state().gotoOffset(1, 850); settle();
+  assert.equal(state().reportLocation(image, 0.2, old), false);
+  assert.equal(state().reportLocation(text, 0.2, identity()), true); assert.deepEqual(state().location, text);
 });
-
 test('progress from an earlier navigation cannot overwrite the current preview', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const oldRevision = useReader.getState().navigationRevision;
-  useReader.getState().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, oldRevision);
-  useReader.getState().goToPage(7, false);
-  useReader.getState().acceptProgress({ mode: 'paginated', page: 2, pages: 8 }, oldRevision);
-  assert.deepEqual(useReader.getState().progress, { mode: 'paginated', page: 7, pages: 8 });
+  resetReader(); settle(); const old = identity(); state().goToPage(7); settle();
+  state().acceptProgress({ mode: 'paginated', page: 2, pages: 8 }, old); assert.equal(state().paging.page, 7);
+  assert.deepEqual(state().progress, { mode: 'paginated', page: 7, pages: 8 });
 });
-
-test('mode changes use the selected page when its location report is still pending', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().goToPage(5, false);
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  assert.deepEqual(
-    { chapter: useReader.getState().offsetJump?.chapterIndex, offset: useReader.getState().offsetJump?.offset },
-    { chapter: 1, offset: 800 },
-  );
+test('mode changes capture the browser midpoint even when its debounced location report is pending', () => {
+  resetReader(); settle(); state().acceptPageTurn({ phase: 'settled', page: 5, turnId: 1, observation: observation() }, identity());
+  state().setPreferences({ readingMode: 'continuous' }); capture(text); measure();
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 1, offset: 850, alignment: 'center' });
 });
-
-test('continuous typography reflow returns to the latest reported text, not an old jump', () => {
-  resetReader();
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().gotoOffset(2, 0);
-  let revision = useReader.getState().navigationRevision;
-  useReader.getState().settleScroll('offset', 500, revision);
-  useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision, revision);
-  useReader.getState().reportLocation({ chapterIndex: 2, charOffset: 1500, fraction: 0.4 }, revision);
-  useReader.getState().fontReadyNow();
-  useReader.getState().setPreferences({ fontSize: 20 });
-  useReader.getState().reflowTarget(useReader.getState().layoutRevision);
-  assert.equal(useReader.getState().layoutPending, true, 'measurement alone keeps the overlay active');
-  assert.deepEqual(
-    { chapter: useReader.getState().offsetJump?.chapterIndex, offset: useReader.getState().offsetJump?.offset },
-    { chapter: 2, offset: 1500 },
-  );
-  revision = useReader.getState().navigationRevision;
-  useReader.getState().settleScroll('offset', 900, revision);
-  assert.equal(useReader.getState().scrollCommand?.top, 900);
-  useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision, revision, useReader.getState().layoutRevision);
-  assert.equal(useReader.getState().layoutPending, false, 'the applied scroll, not the measurement, ends reflow');
+test('continuous typography reflow returns to the captured midpoint, not an old jump or saved report', () => {
+  resetReader('continuous'); state().gotoOffset(0, 1); settle();
+  state().reportLocation({ ...text, charOffset: 10 }, 0.2, identity());
+  state().setPreferences({ fontSize: 25 }); capture(text); measure();
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 1, offset: 850, alignment: 'center' });
 });
-
 test('chapter selection is resolved in the store for both reading modes', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const turnKey = useReader.getState().turnKey;
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().paging.page, 7);
-  assert.equal(useReader.getState().turnKey, turnKey, 'contents jumps do not animate');
-  useReader.getState().gotoChapter(1, 'section');
-  assert.equal(useReader.getState().anchorChapter, 1);
-  assert.equal(useReader.getState().anchor, 'section');
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().offsetJump?.chapterIndex, 2);
-  assert.equal(useReader.getState().offsetJump?.offset, 0);
-});
-
-test('continuous chapter and scoped anchor jumps use the current layout snapshot', () => {
-  useReader.getState().begin({ chapterIndex: 0, preferences: { ...testPreferences, readingMode: 'continuous' }, saved: null });
-  useReader.getState().continuousLayout({
-    chapterStarts: [0, 1200, 2400], chapterLengths: [100, 200, 300], scrollTop: 0, scrollLimit: 4000,
-    anchors: [{ chapterIndex: 1, name: 'part', top: 1450 }, { chapterIndex: 2, name: 'part', top: 2750 }],
-  }, useReader.getState().layoutRevision);
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().scrollCommand?.top, 2400);
-  assert.equal(useReader.getState().scrollCommand?.alignment, 'center', 'a TOC entry without a fragment centers the chapter start');
-  useReader.getState().gotoChapter(1, 'part');
-  assert.equal(useReader.getState().scrollCommand?.top, 1450);
-  assert.equal(useReader.getState().scrollCommand?.alignment, 'center');
-  useReader.getState().gotoChapter(2, 'part');
-  assert.equal(useReader.getState().scrollCommand?.top, 2750);
-  assert.equal(useReader.getState().scrollCommand?.alignment, 'center');
-  assert.deepEqual(useReader.getState().layoutSnapshot?.chapterLengths, [100, 200, 300]);
-});
-
-test('offset navigation publishes its target and page as one state transition', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const snapshots: { chapter?: number; offset?: number; page: number }[] = [];
-  const unsubscribe = useReader.subscribe((state) => snapshots.push({
-    chapter: state.offsetJump?.chapterIndex, offset: state.offsetJump?.offset, page: state.paging.page,
-  }));
-  try {
-    useReader.getState().gotoOffset(1, 850);
-  } finally {
-    unsubscribe();
+  for (const mode of ['paginated', 'continuous'] as const) {
+    resetReader(mode); state().gotoChapter(2); measure();
+    assert.deepEqual(destination(), mode === 'paginated' ? { kind: 'page', page: 7 } : { kind: 'scroll', top: 2000, alignment: 'center' });
   }
-  assert.deepEqual(snapshots, [{ chapter: 1, offset: 850, page: 5 }]);
 });
-
-test('mode switch publishes its new flow and location target together', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().goToPage(5, false);
-  const snapshots: { mode: string; chapter?: number; offset?: number }[] = [];
-  const unsubscribe = useReader.subscribe((state) => snapshots.push({
-    mode: state.preferences.readingMode, chapter: state.offsetJump?.chapterIndex, offset: state.offsetJump?.offset,
-  }));
-  try {
-    useReader.getState().setPreferences({ readingMode: 'continuous' });
-  } finally {
-    unsubscribe();
+test('continuous chapter and scoped anchor jumps use the accepted layout snapshot', () => {
+  resetReader('continuous'); state().gotoChapter(1); measure(); assert.deepEqual(destination(), { kind: 'scroll', top: 1000, alignment: 'center' });
+  state().gotoAnchor('target-id', 2); measure(); assert.deepEqual(destination(), { kind: 'scroll', top: 2300, alignment: 'center' });
+});
+test('offset navigation publishes one semantic intent without a duplicate legacy target', () => {
+  resetReader(); settle(); const observed: unknown[] = [];
+  const unsubscribe = useReader.subscribe((next) => observed.push(next.transaction));
+  state().gotoOffset(2, 200); unsubscribe(); assert.equal(observed.length, 1);
+  assert.deepEqual(state().transaction.target, { kind: 'location', location: { kind: 'text', chapterIndex: 2, charOffset: 200 }, alignment: 'top' });
+});
+test('mode switch publishes desired settings and capture phase atomically without changing applied flow', () => {
+  resetReader(); settle(); const seen: unknown[] = [];
+  const unsubscribe = useReader.subscribe((next) => seen.push([next.preferences.readingMode, next.appliedPreferences.readingMode, next.transaction.phase]));
+  state().setPreferences({ readingMode: 'continuous' }); unsubscribe();
+  assert.deepEqual(seen, [['continuous', 'paginated', 'capturing']]);
+});
+test('contents chosen before measurement preserves a semantic chapter start including its opening illustration', () => {
+  resetReader(); state().gotoChapter(2); assert.deepEqual(state().transaction.target, { kind: 'chapter-start', chapterIndex: 2 });
+  measure(); assert.equal(state().paging.page, 7);
+});
+test('continuous chapter jumps during typography changes wait for fresh layout metrics', () => {
+  resetReader('continuous'); settle(); state().setPreferences({ fontSize: 25 }); state().gotoChapter(2);
+  assert.equal(state().transaction.phase, 'measuring');
+  measure({ ...continuous, chapterStarts: [0, 1500, 3000], scrollLimit: 4000 });
+  assert.deepEqual(destination(), { kind: 'scroll', top: 3000, alignment: 'center' });
+});
+test('changing reading mode starts a revisioned capture, measure, and apply lifecycle', () => {
+  resetReader(); settle(); const before = identity(); state().setPreferences({ readingMode: 'continuous' });
+  assert.equal(state().transaction.phase, 'capturing'); assert.ok(identity().layoutId > before.layoutId);
+  capture(); assert.equal(state().transaction.phase, 'measuring');
+  measure(); assert.equal(state().transaction.phase, 'applying');
+  state().acknowledgeApplied(identity(), observation()); assert.equal(state().transaction.phase, 'following');
+});
+test('font and geometry changes use the same transaction in both reading modes', () => {
+  for (const mode of ['paginated', 'continuous'] as const) {
+    resetReader(mode); settle(); state().setPreferences({ fontSize: 26, font: 'serif' as ReaderPreferences['font'] });
+    assert.equal(state().transaction.phase, 'capturing'); capture(); settle();
+    assert.equal(state().transaction.phase, 'following');
   }
-  assert.deepEqual(snapshots, [{ mode: 'continuous', chapter: 1, offset: 800 }]);
 });
-
-test('contents chosen before measurement includes an opening illustration', () => {
-  resetReader();
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().offsetJump?.chapterStart, true);
-  useReader.getState().layout({
-    pages: 4,
-    chapters: [0, 0, 2, 2],
-    offsets: [0, 100, 0, 0],
-    textPages: [true, true, false, true],
-    chapterFirstPage: Object.assign([], { 0: 1, 2: 3 }) as number[],
-    chapterLengths: Object.assign([], { 0: 200, 2: 100 }) as number[],
-  });
-  assert.equal(useReader.getState().paging.page, 3, 'the chapter opening, not its first text page');
+test('a new chapter target wins over a pending continuous typography capture', () => {
+  resetReader('continuous'); settle(); state().setPreferences({ fontSize: 27 }); const old = identity();
+  state().gotoChapter(2); state().capturePosition(old, image); measure();
+  assert.deepEqual(destination(), { kind: 'scroll', top: 2000, alignment: 'center' });
 });
-
-test('continuous chapter jumps after a typography change wait for fresh layout metrics', () => {
-  resetReader();
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().fontReadyNow();
-  useReader.getState().reportLocation({ chapterIndex: 0, charOffset: 700, fraction: 0.3 }, useReader.getState().navigationRevision);
-  useReader.getState().setPreferences({ fontSize: 20 });
-  assert.equal(useReader.getState().layoutPending, true);
-
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().offsetJump?.chapterIndex, 2);
-  assert.equal(useReader.getState().layoutPending, true, 'new target does not cancel layout readiness');
-  const measurementRevision = useReader.getState().layoutRevision;
-  useReader.getState().reflowTarget(measurementRevision - 1);
-  assert.equal(useReader.getState().layoutPending, true, 'stale metrics cannot release navigation');
-  useReader.getState().continuousLayout({
-    chapterStarts: [0, 600, 1200], chapterLengths: [100, 200, 300], anchors: [], scrollTop: 0, scrollLimit: 1800,
-  }, measurementRevision);
-  useReader.getState().reflowTarget(measurementRevision);
-  assert.equal(useReader.getState().layoutPending, true, 'measurement prepares navigation but keeps the spinner visible');
-  assert.equal(useReader.getState().layoutMeasured, true);
-  assert.equal(useReader.getState().offsetJump?.chapterIndex, 2, 'measurement preserves the new chapter target');
-  const revision = useReader.getState().navigationRevision;
-  assert.equal(useReader.getState().scrollCommand?.top, 1200, 'use the chapter start from the fresh snapshot');
-  assert.equal(useReader.getState().scrollCommand?.alignment, 'center');
-  useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision, revision, measurementRevision);
-  assert.equal(useReader.getState().layoutPending, false, 'the completed scroll releases the spinner without deadlock');
+test('continuous snapshots provide chapter starts, scoped anchors, and lengths from one accepted measurement', () => {
+  resetReader('continuous'); measure(); const snapshot = state().layoutSnapshot!;
+  assert.deepEqual(snapshot.continuousChapterStarts, [0, 1000, 2000]);
+  assert.equal(snapshot.continuousAnchorsByChapter.get(2)?.get('target-id'), 2300);
+  assert.deepEqual(snapshot.chapterLengths, map.chapterLengths);
 });
-
-test('changing reading mode starts a revisioned layout lifecycle', () => {
-  resetReader();
-  useReader.getState().fontReadyNow();
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  assert.equal(useReader.getState().layoutPending, true);
-  assert.equal(useReader.getState().layoutRevision, 1);
-  useReader.getState().reflowTarget(0);
-  assert.equal(useReader.getState().layoutPending, true, 'old-flow measurements cannot complete the mode switch');
-  useReader.getState().reflowTarget(1);
-  assert.equal(useReader.getState().layoutPending, true, 'matching metrics wait for position application');
-  assert.equal(useReader.getState().layoutMeasured, true);
+test('continuous reflow replaces its snapshot and stays applying until its exact target is acknowledged', () => {
+  resetReader('continuous'); settle(); const previous = state().layoutSnapshot;
+  state().invalidateLayout(identity()); capture(); measure({ ...continuous, chapterStarts: [0, 1400, 2500] });
+  assert.notEqual(state().layoutSnapshot, previous); assert.equal(state().transaction.phase, 'applying');
+  state().acknowledgeApplied(identity(), observation()); assert.equal(state().transaction.phase, 'following');
 });
-
-test('font and geometry changes use the same layout gate in both reading modes', () => {
-  resetReader();
-  useReader.getState().fontReadyNow();
-  useReader.getState().setPreferences({ fontSize: 20 });
-  assert.equal(useReader.getState().layoutPending, true, 'paginated geometry changes block until page-map measurement');
-  const revision = useReader.getState().layoutRevision;
-  useReader.getState().layout(map, revision - 1);
-  assert.equal(useReader.getState().layoutPending, true, 'an older page map cannot unlock the overlay');
-  useReader.getState().layout(map, revision);
-  assert.equal(useReader.getState().layoutPending, true, 'page-map arrival is not page application');
-  assert.equal(useReader.getState().layoutMeasured, true);
-  useReader.getState().layoutApplied(revision);
-  assert.equal(useReader.getState().layoutPending, false);
-
-  useReader.getState().setPreferences({ font: 'serif' });
-  assert.equal(useReader.getState().layoutPending, true, 'font selection uses the same gate');
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  assert.equal(useReader.getState().layoutPending, true, 'changing mode does not discard an in-flight layout');
-  const continuousLayoutRevision = useReader.getState().layoutRevision;
-  useReader.getState().reflowTarget(continuousLayoutRevision);
-  assert.equal(useReader.getState().layoutPending, true, 'continuous metrics wait for the resolved scroll to apply');
-  assert.equal(useReader.getState().layoutMeasured, true);
-  const navigationRevision = useReader.getState().navigationRevision;
-  useReader.getState().settleScroll('offset', 0, navigationRevision);
-  const commandRevision = useReader.getState().scrollCommand!.revision;
-  useReader.getState().scrollApplied(commandRevision, navigationRevision, continuousLayoutRevision);
-  assert.equal(useReader.getState().layoutPending, false);
-});
-
-test('a new chapter target wins over a pending continuous typography reflow', () => {
-  resetReader();
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  useReader.getState().fontReadyNow();
-  useReader.getState().reportLocation({ chapterIndex: 2, charOffset: 500, fraction: 0.5 }, useReader.getState().navigationRevision);
-  useReader.getState().setPreferences({ fontSize: 20 });
-  useReader.getState().gotoChapter(1);
-  useReader.getState().reflowTarget();
-  assert.equal(useReader.getState().offsetJump?.chapterIndex, 1);
-  assert.equal(useReader.getState().offsetJump?.offset, 0);
-});
-
-test('continuous snapshots provide chapter starts, scoped anchors, lengths, and direct TOC commands', () => {
-  resetReader();
-  const continuousPreferences = { ...testPreferences, readingMode: 'continuous' } as ReaderPreferences;
-  useReader.getState().begin({ chapterIndex: 0, preferences: continuousPreferences, saved: null });
-  useReader.getState().continuousLayout({
-    chapterStarts: [0, 420, 990], chapterLengths: [100, 200, 300], scrollTop: 0, scrollLimit: 1600,
-    anchors: [
-      { chapterIndex: 1, name: 'same', top: 570 },
-      { chapterIndex: 2, name: 'same', top: 1180 },
-      { chapterIndex: 2, name: 'named', top: 1200 },
-    ],
-  });
-  const snapshot = useReader.getState().layoutSnapshot!;
-  assert.equal(snapshot.pages.length, 0);
-  assert.deepEqual(snapshot.chapterLengths, [100, 200, 300]);
-  assert.equal(snapshot.continuousChapterStarts[2], 990);
-
-  useReader.getState().gotoChapter(2);
-  assert.equal(useReader.getState().scrollCommand?.top, 990);
-  assert.equal(useReader.getState().offsetJump?.snapshotTop, true);
-  assert.equal(useReader.getState().paging.targetResolved, true);
-  const command = useReader.getState().scrollCommand!;
-  useReader.getState().scrollApplied(command.revision, useReader.getState().navigationRevision);
-
-  useReader.getState().gotoAnchor('same', 1);
-  assert.equal(useReader.getState().scrollCommand?.top, 570);
-  useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision, useReader.getState().navigationRevision);
-  useReader.getState().gotoAnchor('same', 2);
-  assert.equal(useReader.getState().scrollCommand?.top, 1180, 'same fragment names use chapter-scoped coordinates');
-  useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision, useReader.getState().navigationRevision);
-  useReader.getState().gotoAnchor('named', 2);
-  assert.equal(useReader.getState().scrollCommand?.top, 1200, 'legacy name anchors are measured too');
-});
-
-test('continuous reflow replaces its snapshot and holds the spinner until its snapshot target is applied', () => {
-  resetReader();
-  const continuousPreferences = { ...testPreferences, readingMode: 'continuous' } as ReaderPreferences;
-  useReader.getState().begin({ chapterIndex: 0, preferences: continuousPreferences, saved: null });
-  useReader.getState().continuousLayout({
-    chapterStarts: [0, 400, 900], chapterLengths: [100, 200, 300], scrollTop: 0, scrollLimit: 1400,
-    anchors: [{ chapterIndex: 2, name: 'section', top: 1050 }],
-  });
-  useReader.getState().fontReadyNow();
-  useReader.getState().setPreferences({ fontSize: 20 });
-  const revision = useReader.getState().layoutRevision;
-  useReader.getState().gotoAnchor('section', 2);
-  useReader.getState().continuousLayout({
-    chapterStarts: [0, 450, 1000], chapterLengths: [100, 210, 310], scrollTop: 0, scrollLimit: 1700,
-    anchors: [{ chapterIndex: 2, name: 'section', top: 1170 }],
-  }, revision);
-  assert.equal(useReader.getState().layoutPending, true);
-  assert.equal(useReader.getState().layoutMeasured, true);
-  const acceptedSnapshot = useReader.getState().layoutSnapshot;
-  assert.deepEqual(acceptedSnapshot?.chapterLengths, [100, 210, 310]);
-  useReader.getState().continuousLayout({
-    chapterStarts: [0, 1, 2], chapterLengths: [1, 1, 1], scrollTop: 0, scrollLimit: 10, anchors: [],
-  }, revision - 1);
-  assert.equal(useReader.getState().layoutSnapshot, acceptedSnapshot, 'stale layout revisions cannot replace the coordinate table');
-  useReader.getState().reflowTarget(revision);
-  assert.equal(useReader.getState().scrollCommand?.top, 1170);
-  useReader.getState().scrollApplied(useReader.getState().scrollCommand!.revision,
-    useReader.getState().navigationRevision, revision);
-  assert.equal(useReader.getState().layoutPending, false);
-});
-
 test('paginated layout messages cannot mutate a continuous session', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  useReader.getState().setPreferences({ readingMode: 'continuous' });
-  const before = useReader.getState();
-  useReader.getState().layout({ ...map, pages: 20 });
-  assert.equal(useReader.getState().layoutSnapshot, before.layoutSnapshot);
-  assert.equal(useReader.getState().pageRevision, before.pageRevision);
+  resetReader('continuous'); state().acceptLayoutMeasurement(identity(), map);
+  assert.equal(state().layoutSnapshot, null); assert.equal(state().transaction.phase, 'measuring');
 });
-
-test('a swipe updates the current page before settling the prior page without a native command', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const before = useReader.getState();
-  before.acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, before.navigationRevision);
-  const turning = useReader.getState();
-  assert.equal(turning.paging.page, 2);
-  assert.equal(turning.priorPage, 1);
-  assert.equal(turning.pageRevision, before.pageRevision);
-  assert.equal(turning.navigationRevision, before.navigationRevision);
-  assert.equal(turning.turnKey, before.turnKey);
-  assert.deepEqual(turning.progress, { mode: 'paginated', page: 2, pages: 8 });
-  const location = { kind: 'text' as const, chapterIndex: 0, charOffset: 950 };
-  assert.equal(turning.reportLocation(location, 0.5, before.navigationRevision), false, 'transient positions cannot replace saved progress');
-  before.acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, before.navigationRevision);
-  assert.equal(useReader.getState().priorPage, 2);
-  assert.equal(turning.reportLocation(location, 0.5, before.navigationRevision), true);
+test('a swipe updates current before settling prior without changing the native transaction identity', () => {
+  resetReader(); settle(); const before = identity();
+  state().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, before);
+  assert.equal(state().paging.page, 2); assert.equal(state().priorPage, 1);
+  assert.equal(state().reportLocation(text, 0.2, before), false);
+  state().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1, observation: observation() }, before);
+  assert.equal(state().priorPage, 2); assert.deepEqual(identity(), before);
+  assert.equal(state().transaction.phase, 'following');
 });
-
 test('a release-only flick updates the store without any return command from React Native', () => {
+  resetReader(); settle(); const transaction = state().transaction;
+  state().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1, observation: observation() }, identity());
+  assert.equal(state().paging.page, 2); assert.equal(state().priorPage, 2); assert.equal(state().transaction, transaction);
+});
+test('rapid swipes promote the last target to prior and ignore stale settlement', () => {
+  resetReader(); settle(); const current = identity();
+  state().acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, current);
+  state().acceptPageTurn({ phase: 'start', page: 3, turnId: 2 }, current);
+  state().acceptPageTurn({ phase: 'settled', page: 2, turnId: 1, observation: observation() }, current);
+  assert.equal(state().paging.page, 3); assert.equal(state().priorPage, 2);
+  state().acceptPageTurn({ phase: 'settled', page: 3, turnId: 2, observation: observation() }, current); assert.equal(state().priorPage, 3);
+});
+test('a settled drag updates both pages and late paginated reports cannot affect continuous mode', () => {
+  resetReader(); settle(); const old = identity(); state().acceptPageTurn({ phase: 'settled', page: 3, turnId: 1, observation: observation() }, old);
+  assert.equal(state().priorPage, 3); state().setPreferences({ readingMode: 'continuous' }); capture(); settle();
+  state().acceptPageTurn({ phase: 'settled', page: 4, turnId: 2, observation: observation() }, old); assert.equal(state().paging.page, 3);
+});
+test('store transaction rejects stale captures and newer navigation replaces an old image target', () => {
+  resetReader('continuous', image); state().gotoOffset(2, 50);
+  state().capturePosition({ ...identity(), documentId: 'obsolete' }, image); measure();
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 2, offset: 50, alignment: 'top' });
+});
+test('a page turn requests animation while a direct chapter jump does not', () => {
+  resetReader(); settle(); state().turnPage(1); assert.ok(state().turnKey > 0);
+  settle(); const previousKey = state().turnKey;
+  state().gotoChapter(2);
+  assert.equal(state().turnKey, previousKey);
+  assert.equal(state().transaction.phase, 'applying', 'a valid snapshot does not trigger a new layout');
+});
+test('latest settings win while one exact pre-layout capture is pending', () => {
+  resetReader(); settle(); state().setPreferences({ fontSize: 24 });
+  const transaction = state().transaction;
+  if (transaction.phase !== 'capturing') throw new Error('Expected capture');
+  const originalCapture = { ...identity(), layoutId: transaction.captureLayoutId };
+  state().setPreferences({ fontSize: 30, readingMode: 'continuous' });
+  state().capturePosition(originalCapture, image);
+  const latest = state().transaction;
+  if (latest.phase !== 'capturing') throw new Error('Expected latest capture');
+  state().capturePosition({ ...identity(), layoutId: latest.captureLayoutId }, image);
+  assert.equal(state().appliedPreferences.fontSize, 30); assert.equal(state().appliedPreferences.readingMode, 'continuous');
+  measure(); assert.deepEqual(destination(), { kind: 'image', location: image });
+});
+test('missing capture falls back to the current page instead of leaving reflow pending', () => {
+  resetReader(); settle(); state().invalidateLayout(identity()); state().capturePosition(identity(), null);
+  assert.equal(state().transaction.phase, 'measuring');
+  assert.deepEqual(state().transaction.target, { kind: 'location', location: { kind: 'text', chapterIndex: 0, charOffset: 450 } });
+});
+test('stale document, layout, and navigation identities cannot mutate reports or snapshots', () => {
+  resetReader(); settle(); const current = identity();
+  for (const stale of [{ ...current, documentId: 'old' }, { ...current, layoutId: current.layoutId - 1 }, { ...current, navigationId: current.navigationId - 1 }]) {
+    const before = state(); state().invalidateLayout(stale); state().acceptLayoutMeasurement(stale, map);
+    state().acceptPageTurn({ phase: 'settled', page: 5, turnId: 1, observation: observation() }, stale);
+    assert.equal(state().reportLocation(image, 0.8, stale), false); assert.equal(state(), before);
+  }
+});
+test('a replacement document does not bring back the opening overlay', () => {
+  resetReader(); settle();
+  assert.equal(state().initialPositionApplied, true);
+  state().documentStarted();
+  assert.equal(state().initialPositionApplied, true);
+});
+
+test('runtime startup, placement and local turns carry the accepted transaction identity', () => {
   resetReader();
-  useReader.getState().layout(map);
-  const before = useReader.getState();
-  const doc = documentRuntime('paginated', 'slide');
-  doc.window.__reader.showPage(before.paging.page, before.turnKey, before.turnDirection, before.navigationRevision);
+  const doc = documentRuntime('paginated', 'slide', 'horizontal', false, undefined, false);
+  const start = state().transaction;
+  doc.window.__reader.prepareLayout({ layoutRevision: start.layoutId, navigationRevision: start.navigationId,
+    flow: { readingMode: 'paginated', pageDirection: 'horizontal', pageTransition: 'slide' },
+    vars: {}, font: { faces: '', stack: 'serif' } });
+  const measurement = doc.messages.findLast((message) => message.type === 'pages');
+  assert.ok(measurement);
+  assert.equal(measurement.documentId, start.documentId);
+  assert.equal(measurement.layoutRevision, start.layoutId);
+  assert.equal(measurement.navigationRevision, start.navigationId);
+  state().acceptLayoutMeasurement(identity(), measurement as unknown as LayoutMeasurement);
+  const target = destination();
+  assert.equal(target.kind, 'page');
+  if (target.kind !== 'page') throw new Error('Expected page');
+  doc.window.__reader.showPage(target.page, state().turnKey, state().turnDirection, start.navigationId);
+  const applied = doc.messages.findLast((message) => message.type === 'pageApplied');
+  assert.ok(applied);
+  assert.equal(applied.layoutRevision, start.layoutId);
+  state().acknowledgeApplied(identity(), observation());
+  assert.equal(state().transaction.phase, 'following');
   const point = (clientX: number) => ({ identifier: 1, clientX, clientY: 200 });
-  const relayReports = () => {
-    for (const message of doc.messages.splice(0)) {
-      if (message.type !== 'pageTurn') continue;
-      const { phase, page, turnId, navigationRevision } = message;
-      assert.ok(phase && page !== undefined && turnId !== undefined);
-      before.acceptPageTurn({ phase, page, turnId }, navigationRevision);
-    }
-  };
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
   doc.frame(10);
-  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(220)] }));
-  relayReports();
-  assert.equal(useReader.getState().paging.page, 2);
-  assert.equal(useReader.getState().priorPage, 1);
-  doc.frame(70);
-  assert.ok(doc.viewport.scrollLeft > 0 && doc.viewport.scrollLeft < 377.28125);
-  doc.frame(1000);
-  relayReports();
-  assert.equal(useReader.getState().priorPage, 2);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(100)] }));
+  const turn = doc.messages.findLast((message) => message.type === 'pageTurn');
+  assert.ok(turn?.phase && turn.page && turn.turnId && turn.documentId);
+  assert.equal(turn.layoutRevision, start.layoutId);
+  state().acceptPageTurn({ phase: turn.phase, page: turn.page, turnId: turn.turnId, ...(turn.phase === 'settled' ? { observation: observation() } : {}) }, {
+    documentId: turn.documentId, layoutId: turn.layoutRevision!, navigationId: turn.navigationRevision!,
+  });
+  assert.equal(state().paging.page, target.page + 1);
 });
 
-test('rapid swipes promote the last target to prior and ignore stale settlement', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const { acceptPageTurn, navigationRevision } = useReader.getState();
-  acceptPageTurn({ phase: 'start', page: 2, turnId: 1 }, navigationRevision);
-  acceptPageTurn({ phase: 'start', page: 3, turnId: 2 }, navigationRevision);
-  acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, navigationRevision);
-  assert.equal(useReader.getState().paging.page, 3);
-  assert.equal(useReader.getState().priorPage, 2);
-  acceptPageTurn({ phase: 'settled', page: 3, turnId: 2 }, navigationRevision);
-  assert.equal(useReader.getState().priorPage, 3);
-});
-
-test('a settled drag updates both pages and late paginated reports cannot affect continuous mode', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const before = useReader.getState();
-  before.acceptPageTurn({ phase: 'settled', page: 2, turnId: 1 }, before.navigationRevision);
-  assert.equal(useReader.getState().paging.page, 2);
-  assert.equal(useReader.getState().priorPage, 2);
-  before.acceptPageTurn({ phase: 'start', page: 3, turnId: 1 }, before.navigationRevision);
-  assert.equal(useReader.getState().paging.page, 2, 'a duplicate id cannot reopen a settled turn');
-  before.setPreferences({ readingMode: 'continuous' });
-  const continuous = useReader.getState();
-  continuous.acceptPageTurn({ phase: 'settled', page: 3, turnId: 2 }, continuous.navigationRevision);
-  assert.equal(useReader.getState().paging, continuous.paging);
-});
-
-test('a page turn requests an animation while a direct jump does not', () => {
-  resetReader();
-  useReader.getState().layout(map);
-  const start = useReader.getState().turnKey;
-  useReader.getState().turnPage(1);
-  assert.equal(useReader.getState().paging.page, 2);
-  assert.equal(useReader.getState().turnKey, start + 1, 'a tap or swipe animates the turn');
-  useReader.getState().goToPage(6, false);
-  assert.equal(useReader.getState().turnKey, start + 1, 'a contents jump stays instant');
-  useReader.getState().goToPage(7);
-  assert.equal(useReader.getState().turnKey, start + 2);
+test('runtime midpoint capture and atomic preparation feed the native transaction end to end', () => {
+  resetReader(); settle(); state().setPreferences({ readingMode: 'continuous' });
+  const doc = documentRuntime('continuous'); const current = state().transaction;
+  if (current.phase !== 'capturing') throw new Error('Expected capture');
+  doc.window.__reader.capturePosition({ layoutRevision: current.captureLayoutId, navigationRevision: current.navigationId });
+  const result = doc.messages.find((message) => message.type === 'layoutCapture');
+  assert.ok(result); assert.equal(result.navigationRevision, current.navigationId);
+  assert.deepEqual(result.location, { kind: 'text', chapterIndex: 0, charOffset: 0 });
+  state().capturePosition({ ...identity(), layoutId: current.captureLayoutId }, {
+    kind: 'text', chapterIndex: result.location!.chapterIndex, charOffset: result.location!.charOffset!,
+  });
+  measure();
+  assert.deepEqual(destination(), { kind: 'offset', chapterIndex: 0, offset: 0, alignment: 'center' });
 });
