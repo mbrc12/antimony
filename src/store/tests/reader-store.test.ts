@@ -1286,11 +1286,15 @@ test('continuous runtime boundary gesture drives store measurement and chapter p
   state().acknowledgeApplied(identity(), null);
 
   const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.setTime(0);
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  for (let step = 1; step <= 20; step++) {
-    doc.setTime(step * 100);
+  for (let step = 1; step <= 29; step++) {
+    doc.setTime(step * 10);
     doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
   }
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false,
+    'the full boundary charge is not posted before release');
+  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0', '200ms of outward dragging fills the circle');
   doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(240)] }));
   const boundary = doc.messages.findLast((message) => message.type === 'chapterBoundary');
   assert.ok(boundary?.type === 'chapterBoundary');

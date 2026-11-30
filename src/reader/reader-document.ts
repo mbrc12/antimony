@@ -84,9 +84,10 @@ html[data-page-transition="fade"]::view-transition-new(reader-page) {
 </svg>
 <div id="reader-scroll"><div id="reader-content">${initialBody}</div></div>
 <div id="reader-boundary-progress" hidden aria-hidden="true">
+  <div class="boundary-backdrop"></div>
   <svg viewBox="0 0 64 64" width="64" height="64">
-    <circle class="boundary-track" cx="32" cy="32" r="30"/>
-    <circle class="boundary-arc" cx="32" cy="32" r="30" pathLength="1"/>
+    <circle class="boundary-track" cx="32" cy="32" r="28"/>
+    <circle class="boundary-arc" cx="32" cy="32" r="28" pathLength="1"/>
   </svg>
 </div>
 <script>${readingRuntime(readerRuntimeOptions(flow.pageDirection, documentId, initialChapter))}</script>

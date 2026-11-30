@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ContinuousBoundaryController, type BoundaryTouch } from '../web-runtime/continuous-boundary';
 
-const controller = (durationMs = 2000, pauseMs = 120) => new ContinuousBoundaryController({ durationMs, pauseMs });
+const controller = (durationMs = 200, pauseMs = 120) => new ContinuousBoundaryController({ durationMs, pauseMs });
 const input = (y: number, timeMs: number, scrollTop = 0, maxScroll = 100, extra: Partial<BoundaryTouch> = {}): BoundaryTouch => ({
   x: 10, y, scrollTop, maxScroll, timeMs, ...extra,
 });
@@ -10,18 +10,20 @@ const input = (y: number, timeMs: number, scrollTop = 0, maxScroll = 100, extra:
 test('progress charges elapsed time during continuous outward dragging', () => {
   const c = controller();
   c.begin(input(0, 0));
-  c.update(input(5, 100));
-  assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.05 });
-  c.update(input(10, 2100));
-  assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.05 });
-  c.update(input(15, 2200));
-  assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.1 });
+  c.update(input(5, 40));
+  assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.2 });
+  c.update(input(10, 2040));
+  assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.2 });
+  c.update(input(15, 2080));
+  assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.4 });
 });
 
-test('completes at two seconds before release, once only', () => {
+test('completes at 200 milliseconds before release, once only', () => {
   const c = controller();
   c.begin(input(0, 0));
-  for (let time = 100; time <= 2000; time += 100) c.update(input(time / 100, time));
+  for (let time = 40; time < 200; time += 40) c.update(input(time / 40, time));
+  assert.equal(c.takeCompleted(), null);
+  c.update(input(5, 200));
   assert.deepEqual(c.progress(), { direction: 'previous', fraction: 1 });
   assert.equal(c.takeCompleted(), 'previous');
   assert.equal(c.takeCompleted(), null);

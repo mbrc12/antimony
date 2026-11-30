@@ -24,8 +24,10 @@
 - The reader loads the whole book into one browser document. Paginated mode lays out the current readable spine item and its neighbors. Continuous mode lays out only the current item.
 - The toolbar shows the page number within the current spine item and a separate percentage for the book. Chapter and anchor navigation use chapter-scoped coordinates.
 - Continuous mode adds space below the chapter equal to half the viewport width.
-- At either boundary, continued outward touch fills a centered circular progress indicator. A full indicator requests the next or previous readable item without waiting for release.
+- At either boundary, continued outward touch fills a centered circular progress indicator. Its 8-pixel ring fits within a 64-pixel square. An 8-pixel backdrop blur covers the reading viewport while the indicator is visible. The ring has a transparent center.
+  - After the indicator fills, release to open the next or previous readable item.
 - `reader.chapterBoundaryDurationMs` sets the required outward drag time. Pauses do not advance the indicator.
+  - `reader.chapterBoundaryIndicatorDelayFraction` sets the initial portion of the drag during which the indicator and blur remain hidden. The visible arc fills over the remaining portion.
 - The toolbar's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
 - Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.
 - Changing between continuous and paginated reading preserves the captured midpoint, including an image identity and fractional image position. The settings drawer remains open.

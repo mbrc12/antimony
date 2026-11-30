@@ -1955,22 +1955,87 @@ test('continuous boundary gesture requests the neighboring chapter only after re
   const doc = documentRuntime('continuous');
   const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
   doc.window.__reader.showScroll(1200, 0);
+  doc.setTime(0);
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  for (let step = 1; step <= 10; step++) {
-    doc.setTime(step * 100);
+  for (let step = 1; step <= 8; step++) {
+    doc.setTime(step * 10);
     doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
   }
-  assert.equal(doc.boundaryIndicator.hidden, false);
-  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0.5');
+  assert.equal(doc.boundaryIndicator.hidden, true, 'the first 80ms has no indicator');
   assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false);
-  for (let step = 11; step <= 20; step++) {
-    doc.setTime(step * 100);
+  for (let step = 9; step <= 10; step++) {
+    doc.setTime(step * 10);
     doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
   }
+  assert.equal(doc.boundaryIndicator.hidden, false, 'the indicator appears after the 30% delay');
+  assert.ok(Number(doc.boundaryArc.style.strokeDashoffset) > 0.9 && Number(doc.boundaryArc.style.strokeDashoffset) < 1,
+    'the arc starts near zero and advances only after reveal');
+  for (let step = 11; step <= 29; step++) {
+    doc.setTime(step * 10);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false,
+    'a full charge does not post the boundary before release');
+  assert.equal(doc.boundaryIndicator.hidden, false, 'the full circle remains visible through the held gesture');
+  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0', 'the arc fills after the reveal delay plus 200ms');
+  const release = Object.assign(new Event('touchend', { cancelable: true }), { touches: [], changedTouches: [point(220)] });
+  doc.document.dispatchEvent(release);
   assert.equal(doc.messages.findLast((message) => message.type === 'chapterBoundary')?.direction, 1);
-  assert.equal(doc.boundaryIndicator.hidden, true);
+  assert.equal(Object.hasOwn(doc.root.dataset, 'boundaryTouchLocked'), false);
+  const beforeScroll = doc.scroller.scrollTop;
+  doc.scroller.scrollTop = beforeScroll + 40;
+  doc.window.dispatchEvent(new Event('scroll'));
+  assert.equal(doc.scroller.scrollTop, beforeScroll + 40, 'the newly placed chapter uses ordinary native scrolling');
+});
+
+test('releasing before the delayed boundary charge completes does not navigate', () => {
+  const doc = documentRuntime('continuous');
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.window.__reader.showScroll(1200, 0);
+  doc.setTime(0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  for (let step = 1; step <= 8; step++) {
+    doc.setTime(step * 10);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  assert.equal(doc.boundaryIndicator.hidden, true, 'no ring appears before 30% of the hold');
+  doc.setTime(90);
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(273)] }));
+  assert.equal(doc.boundaryIndicator.hidden, false);
+  assert.ok(Number(doc.boundaryArc.style.strokeDashoffset) > 0.9, 'the arc has only just begun');
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(273)] }));
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false);
+});
+
+test('a full boundary charge posts only on touchend and never locks native scrolling', () => {
+  const doc = documentRuntime('continuous');
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.window.__reader.showScroll(1200, 0);
+  doc.setTime(0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  for (let step = 1; step <= 8; step++) {
+    doc.setTime(step * 10);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  assert.equal(doc.boundaryIndicator.hidden, true, 'the ring remains hidden before the reveal threshold');
+  for (let step = 9; step <= 29; step++) {
+    doc.setTime(step * 10);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  assert.equal(doc.boundaryIndicator.hidden, false, 'the ring appears after the delay');
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false,
+    'full charge is held until release');
+  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0');
   doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(240)] }));
-  assert.equal(doc.messages.filter((message) => message.type === 'chapterBoundary').length, 1);
+  assert.equal(doc.messages.findLast((message) => message.type === 'chapterBoundary')?.direction, 1);
+  assert.equal(Object.hasOwn(doc.root.dataset, 'boundaryTouchLocked'), false);
+  const ordinaryMove = Object.assign(new Event('touchmove', { cancelable: true }), { touches: [point(220)] });
+  doc.document.dispatchEvent(ordinaryMove);
+  assert.equal(ordinaryMove.defaultPrevented, false, 'native scrolling remains available');
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  const click = Object.assign(new Event('click', { cancelable: true }), { clientX: 100, clientY: 240 });
+  doc.document.dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true);
 });
 
 test('a long hold after boundary completion still suppresses its release click', () => {
@@ -1978,8 +2043,8 @@ test('a long hold after boundary completion still suppresses its release click',
   const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
   doc.window.__reader.showScroll(1200, 0);
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
-  for (let step = 1; step <= 20; step++) {
-    doc.setTime(step * 100);
+  for (let step = 1; step <= 29; step++) {
+    doc.setTime(step * 10);
     doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
   }
   doc.setTime(4_000);
@@ -1997,17 +2062,33 @@ test('continuous boundary indicator also charges toward the previous chapter', (
   doc.window.__reader.showScroll(0, 1);
   const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
   doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(200)] }));
-  for (let step = 1; step <= 10; step++) {
-    doc.setTime(step * 100);
+  for (let step = 1; step <= 8; step++) {
+    doc.setTime(step * 10);
     doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(200 + step * 3)] }));
   }
-  assert.equal(doc.boundaryIndicator.hidden, false);
-  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0.5');
-  for (let step = 11; step <= 20; step++) {
-    doc.setTime(step * 100);
+  assert.equal(doc.boundaryIndicator.hidden, true, 'reverse gesture also stays hidden before reveal');
+  for (let step = 9; step <= 29; step++) {
+    doc.setTime(step * 10);
     doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(200 + step * 3)] }));
   }
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false,
+    'reverse full charge also waits for release');
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(260)] }));
   assert.equal(doc.messages.findLast((message) => message.type === 'chapterBoundary')?.direction, -1);
+});
+
+test('canceling a fully charged boundary gesture does not navigate', () => {
+  const doc = documentRuntime('continuous');
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.window.__reader.showScroll(1200, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  for (let step = 1; step <= 29; step++) {
+    doc.setTime(step * 10);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  doc.document.dispatchEvent(new Event('touchcancel'));
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false);
+  assert.equal(doc.boundaryIndicator.hidden, true);
 });
 
 test('continuous programmatic placement cancels an unfinished boundary gesture', () => {

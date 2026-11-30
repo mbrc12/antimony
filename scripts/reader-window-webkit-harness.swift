@@ -50,6 +50,7 @@ final class Runner: NSObject, WKNavigationDelegate {
           changedTouches:{value:[point]},
         });
         document.dispatchEvent(event);
+        return event.defaultPrevented;
       };
       (async () => {
         prepare('paginated', 1, 1);
@@ -110,27 +111,47 @@ final class Runner: NSObject, WKNavigationDelegate {
         let touchClock = performance.now();
         Object.defineProperty(performance, 'now', { configurable:true, value:() => touchClock });
         touch('touchstart', 100, 250);
-        for (let step = 1; step <= 20; step++) {
-          touchClock += 50;
+        for (let step = 1; step <= 17; step++) {
+          touchClock += 5;
           touch('touchmove', 100, 250 - step * 2);
         }
         const indicator = document.querySelector('#reader-boundary-progress');
-        const indicatorRect = indicator.getBoundingClientRect();
+        const beforeReveal = {
+          hidden:indicator.hidden,
+          overlayDisplay:getComputedStyle(indicator).display,
+        };
+        for (let step = 18; step <= 20; step++) {
+          touchClock += 5;
+          touch('touchmove', 100, 250 - step * 2);
+        }
+        const indicatorRect = indicator.querySelector('svg').getBoundingClientRect();
+        const backdropRect = indicator.querySelector('.boundary-backdrop').getBoundingClientRect();
         const progress = {
           hidden:indicator.hidden, dashOffset:indicator.querySelector('.boundary-arc').style.strokeDashoffset,
           rect:{left:indicatorRect.left, top:indicatorRect.top, width:indicatorRect.width, height:indicatorRect.height},
-          viewport:{width:innerWidth, height:innerHeight},
+          backdrop:{left:backdropRect.left, top:backdropRect.top, width:backdropRect.width, height:backdropRect.height},
+          viewport:{width:innerWidth, height:innerHeight}, beforeReveal,
         };
-        for (let step = 21; step <= 45; step++) {
-          touchClock += 50;
+        for (let step = 21; step <= 58; step++) {
+          touchClock += 5;
           touch('touchmove', 100, 250 - step * 2);
-          if (messages.slice(boundaryAt).some(message => message.type === 'chapterBoundary')) break;
         }
-        delete performance.now;
+        const fullProgress = {
+          hidden:indicator.hidden, dashOffset:indicator.querySelector('.boundary-arc').style.strokeDashoffset,
+        };
+        const completedBeforeRelease = messages.slice(boundaryAt).some(message => message.type === 'chapterBoundary');
+        const continuousVisible = visible();
+        touch('touchend', 100, 166);
         const boundary = messages.slice(boundaryAt).find(message => message.type === 'chapterBoundary');
-        const completedBeforeRelease = Boolean(boundary);
-        touch('touchend', 100, 160);
-        window.webkit.messageHandlers.done.postMessage(JSON.stringify({initial, forward, backward, toc, remote, continuous:{visible:visible(), boundary, completedBeforeRelease, progress, gap}}));
+        delete performance.now;
+        prepare('continuous', 5, 3);
+        reader.showScroll(100, 0);
+        const placedTop = scroller.scrollTop;
+        const normalOverflow = getComputedStyle(document.documentElement).overflowY;
+        scroller.scrollTop = placedTop + 20;
+        window.dispatchEvent(new Event('scroll'));
+        const ordinaryScrollTop = scroller.scrollTop;
+        window.webkit.messageHandlers.done.postMessage(JSON.stringify({initial, forward, backward, toc, remote, continuous:{visible:continuousVisible, boundary, completedBeforeRelease, progress, fullProgress, gap, placedTop, normalOverflow, ordinaryScrollTop}}));
       })().catch(error => { window.webkit.messageHandlers.done.postMessage(JSON.stringify({error:String(error)})); });
       return true;
     })()

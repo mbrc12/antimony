@@ -141,19 +141,29 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   }
   #reader-boundary-progress {
     position: fixed;
-    left: 50vw;
-    top: 50vh;
-    transform: translate(-50%, -50%);
+    left: 0;
+    top: 0;
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     pointer-events: none;
     z-index: 5;
     color: var(--ink);
   }
   #reader-boundary-progress[hidden] { display: none; }
-  #reader-boundary-progress svg { display: block; }
+  #reader-boundary-progress .boundary-backdrop {
+    position: absolute;
+    inset: 0;
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  #reader-boundary-progress svg { position: relative; display: block; }
   #reader-boundary-progress circle {
     fill: none;
     stroke: currentColor;
-    stroke-width: 4px;
+    stroke-width: 8px;
   }
   #reader-boundary-progress .boundary-track { opacity: 0.2; }
   #reader-boundary-progress .boundary-arc {

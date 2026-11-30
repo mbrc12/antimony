@@ -45,6 +45,7 @@ export function readerRuntimeOptions(
   return {
     pageDirection, documentId, initialChapter,
     boundaryDurationMs: config.reader.chapterBoundaryDurationMs,
+    boundaryIndicatorDelayFraction: config.reader.chapterBoundaryIndicatorDelayFraction,
     boundaryPauseMs: config.reader.chapterBoundaryPauseMs,
     ...config.pagination,
   };

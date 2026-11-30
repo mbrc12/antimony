@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { browserRuntime } from '../reading-runtime';
 import { resolveGesture } from '../web-runtime/gesture';
 
-const options = { pageDirection: 'horizontal' as const, documentId: '</script><!--', slideMs: 240, crossfadeMs: 220, boundaryDurationMs: 2000, boundaryPauseMs: 120 };
+const options = { pageDirection: 'horizontal' as const, documentId: '</script><!--', slideMs: 240, crossfadeMs: 220, boundaryDurationMs: 2000, boundaryIndicatorDelayFraction: 0.3, boundaryPauseMs: 120 };
 
 test('browser module graph executes dependencies and escapes inline script terminators', () => {
   const dependency = { code: 'exports.value = 7;', dependencies: [] };

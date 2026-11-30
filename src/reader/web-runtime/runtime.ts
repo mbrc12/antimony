@@ -37,6 +37,8 @@ export interface ReaderOptions {
   initialChapter?: number;
   /** Outward drag time required to cross a continuous chapter boundary. */
   boundaryDurationMs: number;
+  /** Fraction of the boundary drag completed before showing progress. */
+  boundaryIndicatorDelayFraction: number;
   /** Gaps between touch updates beyond this do not count as dragging. */
   boundaryPauseMs: number;
   /** Slide page-turn duration in milliseconds. */
@@ -808,11 +810,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
     pauseMs: options.boundaryPauseMs,
   });
   let continuousTouchId: number | null = null;
-  let completedContinuousTouchId: number | null = null;
+  let pendingContinuousBoundary: -1 | 1 | null = null;
 
   function cancelContinuousTouch(): void {
     continuousBoundary.cancel();
     continuousTouchId = null;
+    pendingContinuousBoundary = null;
     if (boundaryIndicator) boundaryIndicator.hidden = true;
   }
   let pendingDragPage: number | null = null;
@@ -2029,12 +2032,14 @@ export function installReader(options: ReaderOptions): ReaderApi {
       cancelContinuousTouch();
       return;
     }
-    if (boundaryIndicator) boundaryIndicator.hidden = false;
-    if (boundaryArc) boundaryArc.style.strokeDashoffset = String(1 - progress.fraction);
-    if (!continuousBoundary.takeCompleted()) return;
-    completedContinuousTouchId = continuousTouchId;
-    cancelContinuousTouch();
-    post({ type: 'chapterBoundary', direction });
+    const delay = options.boundaryIndicatorDelayFraction;
+    const visible = progress.fraction >= delay;
+    if (boundaryIndicator) boundaryIndicator.hidden = !visible;
+    if (visible && boundaryArc) {
+      const visibleFraction = (progress.fraction - delay) / (1 - delay);
+      boundaryArc.style.strokeDashoffset = String(1 - visibleFraction);
+    }
+    if (continuousBoundary.takeCompleted()) pendingContinuousBoundary = direction;
   }
 
   document.addEventListener('touchstart', (event) => {
@@ -2052,36 +2057,26 @@ export function installReader(options: ReaderOptions): ReaderApi {
   document.addEventListener('touchmove', (event) => {
     if (continuousTouchId == null) return;
     const touch = Array.from(event.touches).find((item) => item.identifier === continuousTouchId);
-    if (!touch || event.touches.length !== 1) {
-      cancelContinuousTouch();
-      return;
-    }
-    updateContinuousBoundary(touch, event.touches.length);
+    if (!touch || event.touches.length !== 1) cancelContinuousTouch();
+    else updateContinuousBoundary(touch, event.touches.length);
   }, { passive: true });
 
   document.addEventListener('touchend', (event) => {
-    if (completedContinuousTouchId != null) {
-      const released = Array.from(event.changedTouches ?? []).find((item) => item.identifier === completedContinuousTouchId);
-      if (released) {
-        suppressedClicks.push({ x: released.clientX, y: released.clientY, expires: performance.now() + 450 });
-        completedContinuousTouchId = null;
-      } else if (!event.touches.length) {
-        completedContinuousTouchId = null;
-      }
-    }
     if (continuousTouchId == null) return;
-    const touch = Array.from(event.changedTouches ?? []).find((item) => item.identifier === continuousTouchId);
-    if (!touch) {
+    const released = Array.from(event.changedTouches ?? []).find((item) => item.identifier === continuousTouchId);
+    if (!released) {
       if (!event.touches.length) cancelContinuousTouch();
       return;
     }
-    updateContinuousBoundary(touch, 1);
+    updateContinuousBoundary(released, 1);
+    const direction = pendingContinuousBoundary;
     cancelContinuousTouch();
-  });
-  document.addEventListener('touchcancel', () => {
-    completedContinuousTouchId = null;
-    cancelContinuousTouch();
-  });
+    if (direction == null) return;
+    if (event.cancelable) event.preventDefault();
+    suppressedClicks.push({ x: released.clientX, y: released.clientY, expires: performance.now() + 450 });
+    post({ type: 'chapterBoundary', direction });
+  }, { passive: false });
+  document.addEventListener('touchcancel', cancelContinuousTouch);
 
   document.addEventListener(
     'touchstart',

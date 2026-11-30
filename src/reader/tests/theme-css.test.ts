@@ -29,7 +29,10 @@ test('paginated vertical margin is a live CSS variable for both edges and images
   assert.match(css, /html\[data-reading-mode="paginated"\] body\s*\{\s*padding-block: var\(--page-pad-y\)/);
   assert.match(css, /max-height: calc\(100vh - 2 \* var\(--page-pad-y\) - 4em\)/);
   assert.match(css, /html\[data-reading-mode="continuous"\] body\s*\{\s*padding-bottom: 50vw/);
-  assert.match(css, /#reader-boundary-progress\s*\{[^}]*position: fixed;[^}]*left: 50vw;[^}]*top: 50vh/);
+  assert.match(css, /#reader-boundary-progress\s*\{[^}]*position: fixed;[^}]*width: 100vw;[^}]*height: 100vh;[^}]*align-items: center;[^}]*justify-content: center/);
+  assert.match(css, /#reader-boundary-progress \.boundary-backdrop\s*\{[^}]*position: absolute;[^}]*inset: 0;[^}]*-webkit-backdrop-filter: blur\(8px\);[^}]*backdrop-filter: blur\(8px\)/);
+  assert.match(css, /#reader-boundary-progress circle\s*\{[^}]*fill: none/);
+  assert.match(css, /#reader-boundary-progress circle\s*\{[^}]*stroke-width: 8px/);
   assert.match(css, /html body\s*\{[^}]*margin: 0;[^}]*width: 100%;/);
   assert.match(css, /column-width: var\(--page-width, 100vw\)/);
   assert.match(css, /\[data-window-visible\] ~ \[data-window-visible\]\s*\{\s*break-before: column/);

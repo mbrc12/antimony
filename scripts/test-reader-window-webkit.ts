@@ -24,7 +24,7 @@ const preferences = {
   indentParagraphs: false, justify: false, hyphenate: false,
 } as ReaderPreferences;
 const css = readerCss(Object.values(pageThemes)[0], preferences);
-const html = `<!doctype html><html data-pending data-reading-mode="paginated" data-page-transition="instant"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><style id="reader-font"></style></head><body><div id="reader-scroll"><div id="reader-content">${chapters}</div></div><div id="reader-boundary-progress" hidden aria-hidden="true"><svg viewBox="0 0 64 64" width="64" height="64"><circle class="boundary-track" cx="32" cy="32" r="30"/><circle class="boundary-arc" cx="32" cy="32" r="30" pathLength="1"/></svg></div><script>
+const html = `<!doctype html><html data-pending data-reading-mode="paginated" data-page-transition="instant"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><style id="reader-font"></style></head><body><div id="reader-scroll"><div id="reader-content">${chapters}</div></div><div id="reader-boundary-progress" hidden aria-hidden="true"><div class="boundary-backdrop"></div><svg viewBox="0 0 64 64" width="64" height="64"><circle class="boundary-track" cx="32" cy="32" r="28"/><circle class="boundary-arc" cx="32" cy="32" r="28" pathLength="1"/></svg></div><script>
 window.visibleLines = function(chapter) {
   const section = document.querySelector('[data-chapter="' + chapter + '"]');
   if (!section) return [];
@@ -98,17 +98,27 @@ try {
     assert.deepEqual(report.remote.visible, [2, 3], 'remote TOC-style prepare selects a distant chapter and its neighbor');
     assert.deepEqual(report.continuous.visible, [2], 'continuous mode lays out only its selected chapter');
     assert.ok(Math.abs(report.continuous.gap - 377 / 2) < 1, 'trailing gap is half the viewport width');
-    assert.equal(report.continuous.progress.hidden, false, 'partial boundary charge shows the overlay');
-    assert.ok(Number(report.continuous.progress.dashOffset) > 0.35 && Number(report.continuous.progress.dashOffset) < 0.6,
-      'about one second of dragging fills about half the arc');
+    assert.equal(report.continuous.progress.beforeReveal.hidden, true, 'first 85ms shows no ring');
+    assert.equal(report.continuous.progress.beforeReveal.overlayDisplay, 'none', 'first 85ms has no visible page blur');
+    assert.equal(report.continuous.progress.hidden, false, 'the overlay appears after the 30% delay');
+    assert.ok(Math.abs(Number(report.continuous.progress.dashOffset) - (1 - (100 - 600 / 7) / 200)) < 0.015,
+      `the arc advances from zero over the remaining 200ms: ${JSON.stringify(report.continuous.progress)}`);
+    assert.deepEqual(report.continuous.progress.backdrop, {
+      left: 0, top: 0, width: report.continuous.progress.viewport.width, height: report.continuous.progress.viewport.height,
+    }, 'the blur covers the viewport');
     assert.equal(report.continuous.progress.rect.width, 64);
     assert.equal(report.continuous.progress.rect.height, 64);
     assert.ok(Math.abs(report.continuous.progress.rect.left + 32 - report.continuous.progress.viewport.width / 2) < 1,
       `indicator horizontal placement: ${JSON.stringify(report.continuous.progress)}`);
     assert.ok(Math.abs(report.continuous.progress.rect.top + 32 - report.continuous.progress.viewport.height / 2) < 1,
       `indicator vertical placement: ${JSON.stringify(report.continuous.progress)}`);
-    assert.equal(report.continuous.completedBeforeRelease, true, 'full charge crosses before touch release');
-    assert.equal(report.continuous.boundary?.direction, 1, 'outward scrolling at the bottom requests the next chapter');
+    assert.equal(report.continuous.completedBeforeRelease, false, 'full charge does not post before touch release');
+    assert.equal(report.continuous.fullProgress.hidden, false, 'the filled circle remains visible until release');
+    assert.equal(parseFloat(report.continuous.fullProgress.dashOffset), 0, '200ms of outward dragging fills the circle');
+    assert.equal(report.continuous.boundary?.direction, 1, 'release requests the next chapter');
+    assert.equal(report.continuous.placedTop, 100, 'the host can place the new chapter');
+    assert.equal(report.continuous.normalOverflow, 'auto', 'the new chapter uses ordinary native scrolling');
+    assert.equal(report.continuous.ordinaryScrollTop, 120, 'native scrolling changes the chapter position normally');
     console.log(`WKWebView chapter windows passed at 377 × ${height} CSS pixels`);
   }
 } finally { await rm(directory, { recursive: true, force: true }); }
