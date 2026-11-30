@@ -24,7 +24,7 @@ const preferences = {
   indentParagraphs: false, justify: false, hyphenate: false,
 } as ReaderPreferences;
 const css = readerCss(Object.values(pageThemes)[0], preferences);
-const html = `<!doctype html><html data-pending data-reading-mode="paginated" data-page-transition="instant"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><style id="reader-font"></style></head><body><div id="reader-scroll"><div id="reader-content">${chapters}</div></div><script>
+const html = `<!doctype html><html data-pending data-reading-mode="paginated" data-page-transition="instant"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><style id="reader-font"></style></head><body><div id="reader-scroll"><div id="reader-content">${chapters}</div></div><div id="reader-boundary-progress" hidden aria-hidden="true"><svg viewBox="0 0 64 64" width="64" height="64"><circle class="boundary-track" cx="32" cy="32" r="30"/><circle class="boundary-arc" cx="32" cy="32" r="30" pathLength="1"/></svg></div><script>
 window.visibleLines = function(chapter) {
   const section = document.querySelector('[data-chapter="' + chapter + '"]');
   if (!section) return [];
@@ -73,7 +73,7 @@ try {
   const harnessPath = fileURLToPath(new URL('./reader-window-webkit-harness.swift', import.meta.url));
   for (const height of [300, 700]) {
     const result = spawnSync('swift', [harnessPath, fixturePath, String(height)], { encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024 });
-    if (result.error) throw result.error;
+    if (result.error) throw new Error(`${result.error.message}\n${result.stderr}`);
     assert.equal(result.status, 0, `WKWebView harness exited ${result.status}:\n${result.stderr}`);
     const report = JSON.parse(result.stdout) as any;
     assert.equal(report.error, undefined, `WKWebView fixture error at ${height}px: ${report.error}`);
@@ -96,7 +96,19 @@ try {
     assert.deepEqual(report.toc.visible, [0, 1, 2], 'a jump into a neighbor selects its surrounding window');
     assert.equal(report.toc.rebased, true, 'the instant jump publishes the new page window');
     assert.deepEqual(report.remote.visible, [2, 3], 'remote TOC-style prepare selects a distant chapter and its neighbor');
-    assert.deepEqual(report.continuous.visible, [0, 1, 2, 3]);
+    assert.deepEqual(report.continuous.visible, [2], 'continuous mode lays out only its selected chapter');
+    assert.ok(Math.abs(report.continuous.gap - 377 / 2) < 1, 'trailing gap is half the viewport width');
+    assert.equal(report.continuous.progress.hidden, false, 'partial boundary charge shows the overlay');
+    assert.ok(Number(report.continuous.progress.dashOffset) > 0.35 && Number(report.continuous.progress.dashOffset) < 0.6,
+      'about one second of dragging fills about half the arc');
+    assert.equal(report.continuous.progress.rect.width, 64);
+    assert.equal(report.continuous.progress.rect.height, 64);
+    assert.ok(Math.abs(report.continuous.progress.rect.left + 32 - report.continuous.progress.viewport.width / 2) < 1,
+      `indicator horizontal placement: ${JSON.stringify(report.continuous.progress)}`);
+    assert.ok(Math.abs(report.continuous.progress.rect.top + 32 - report.continuous.progress.viewport.height / 2) < 1,
+      `indicator vertical placement: ${JSON.stringify(report.continuous.progress)}`);
+    assert.equal(report.continuous.completedBeforeRelease, true, 'full charge crosses before touch release');
+    assert.equal(report.continuous.boundary?.direction, 1, 'outward scrolling at the bottom requests the next chapter');
     console.log(`WKWebView chapter windows passed at 377 × ${height} CSS pixels`);
   }
 } finally { await rm(directory, { recursive: true, force: true }); }

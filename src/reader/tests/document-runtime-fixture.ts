@@ -29,6 +29,7 @@ type Message = {
   phase?: 'start' | 'settled';
   turnId?: number;
   cancelled?: boolean;
+  direction?: -1 | 1;
   displacement?: number;
   crossDisplacement?: number;
   width?: number;
@@ -169,6 +170,7 @@ export function documentRuntime(
         };
         vars: Record<string, string>;
         font: { faces: string; stack: string };
+        windowChapter?: number;
       }) => void;
       capturePosition: (identity: { layoutRevision: number; navigationRevision: number }) => void;
       requestObservation: (request: { requestId: number }) => void;
@@ -304,7 +306,7 @@ export function documentRuntime(
     },
   };
   const imageAttributes = new Map([['data-src', 'images/test.svg'], ['data-image-loading', 'true']]);
-  let imageRect = { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 };
+  const imageRect = { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 };
   const image = Object.assign(new EventTarget(), {
     getAttribute: (name: string) => imageAttributes.get(name) ?? null,
     setAttribute: (name: string, value: string) => imageAttributes.set(name, value),
@@ -335,6 +337,11 @@ export function documentRuntime(
     getBoundingClientRect: () => ({ width: 377.28125, left: 0, top: 0, bottom: 700 }),
   };
   const fontSheet = { textContent: '' };
+  const boundaryArc = { style: { strokeDashoffset: '' } };
+  const boundaryIndicator = {
+    hidden: true,
+    querySelector: (selector: string) => selector === '.boundary-arc' ? boundaryArc : null,
+  };
   const document = Object.assign(new EventTarget(), {
     fonts: {
       ready: {
@@ -352,9 +359,11 @@ export function documentRuntime(
           ? content
           : id === 'reader-font'
             ? fontSheet
-            : id === 'duplicate'
-              ? anchor
-              : null,
+            : id === 'reader-boundary-progress'
+              ? boundaryIndicator
+              : id === 'duplicate'
+                ? anchor
+                : null,
     getElementsByName: () => [],
     caretRangeFromPoint: (x: number, y: number) => {
       caretPoints.push({ x, y });
@@ -489,21 +498,9 @@ export function documentRuntime(
     imageAttributes,
     windowImage,
     windowImageAttributes,
-    setImageRect(rect: typeof imageRect) {
-      imageRect = rect;
-    },
-    addVisibleImage(path: string, rect: typeof imageRect, loading = true) {
-      const attributes = new Map<string, string>([['data-src', path]]);
-      if (loading) attributes.set('data-image-loading', 'true');
-      const extra = Object.assign(new EventTarget(), {
-        getAttribute: (name: string) => attributes.get(name) ?? null,
-        setAttribute: (name: string, value: string) => attributes.set(name, value),
-        removeAttribute: (name: string) => attributes.delete(name),
-        getBoundingClientRect: () => rect,
-      });
-      documentImages.push(extra);
-      return extra;
-    },
+    boundaryIndicator,
+    boundaryArc,
+    sections: [section, section2, imageSection] as Array<{ hidden?: boolean; dataset: { chapter: string; windowVisible?: string } }>,
     caretPoints,
     measuredTextNodes,
     root,

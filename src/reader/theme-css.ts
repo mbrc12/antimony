@@ -119,7 +119,7 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
   html[data-reading-mode="paginated"] #reader-content > [data-window-visible] ~ [data-window-visible] {
     break-before: column;
   }
-  html[data-reading-mode="paginated"] #reader-content > [data-chapter][hidden] {
+  #reader-content > [data-chapter][hidden] {
     display: none !important;
   }
 
@@ -137,7 +137,30 @@ export function readerCss(theme: PageTheme, preferences: ReaderPreferences): str
     overflow: visible;
   }
   html[data-reading-mode="continuous"] body {
-    padding-bottom: 0;
+    padding-bottom: 50vw;
+  }
+  #reader-boundary-progress {
+    position: fixed;
+    left: 50vw;
+    top: 50vh;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 5;
+    color: var(--ink);
+  }
+  #reader-boundary-progress[hidden] { display: none; }
+  #reader-boundary-progress svg { display: block; }
+  #reader-boundary-progress circle {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 4px;
+  }
+  #reader-boundary-progress .boundary-track { opacity: 0.2; }
+  #reader-boundary-progress .boundary-arc {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    transform: rotate(-90deg);
+    transform-origin: center;
   }
   html[data-reading-mode="continuous"] #reader-content {
     column-width: auto;

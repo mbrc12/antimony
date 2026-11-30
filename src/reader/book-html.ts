@@ -18,7 +18,7 @@ export interface WholeBookInput {
   meta: BookMeta;
   /** unzipped text entries */
   files: Record<string, Uint8Array>;
-  /** lazily read image entries */
+  /** Retained for callers; book preparation does not read images from the archive. */
   readImage?: ReadEntry;
 }
 
@@ -81,7 +81,7 @@ function createBuilderState(): BookBuilderState {
 }
 
 function appendChapter(input: WholeBookInput, state: BookBuilderState, spineIndex: number): void {
-  const { meta, files, readImage } = input;
+  const { meta, files } = input;
   const item = meta.spine[spineIndex];
   if (!item || !item.linear || !item.resolved || !/html/i.test(item.mediaType) || !files[item.path]) return;
   let prepared: string;
@@ -92,7 +92,7 @@ function appendChapter(input: WholeBookInput, state: BookBuilderState, spineInde
   }
   for (const match of prepared.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) state.styles.add(match[1]);
   const markup = prepared.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '');
-  const body = reserveImages(markup, { meta, files, readImage, spineIndex, imageChapters: state.imageChapters });
+  const body = reserveImages(markup, { meta, files, spineIndex, imageChapters: state.imageChapters });
   state.sections.push(`<section data-chapter="${spineIndex}" id="ch-${spineIndex}">${body}</section>`);
 }
 
@@ -111,19 +111,23 @@ function reserveImages(
   context: {
     meta: BookMeta;
     files: Record<string, Uint8Array>;
-    readImage?: ReadEntry;
     spineIndex: number;
     imageChapters: Map<string, Set<number>>;
   },
 ): string {
-  const { meta, files, readImage, spineIndex, imageChapters } = context;
+  const { meta, files, spineIndex, imageChapters } = context;
   const item = meta.spine[spineIndex];
   const base = item && item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
   return markup.replace(/<img\b[^>]*>/gi, (tag) => {
+    // Chapter delivery controls loading. Browser lazy loading can otherwise
+    // wait for a hidden chapter that is itself waiting for its images.
+    tag = tag.replace(/\s+loading\s*=\s*(?:["'][^"']*["']|[^\s>]+)/gi, '');
     const source = /(?:^|\s)src\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
     if (!source || source.startsWith('data:')) return tag;
     const path = resolveRelative(base, source);
-    const bytes = files[path] ?? readImage?.(path);
+    // Only inspect image bytes already in the in-memory file map. Reading a
+    // missing image here would decompress every referenced image up front.
+    const bytes = files[path];
     const dims = bytes ? imageDimensions(bytes) : undefined;
     const owners = imageChapters.get(path) ?? new Set<number>();
     owners.add(spineIndex);

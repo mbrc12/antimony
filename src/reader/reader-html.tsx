@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { TypedWebView, type WebViewRefShape } from '@/components/typed-webview';
 import { pageThemes } from '@/theme/colors';
 import { webFont } from './fonts';
 import { prepareDocumentFont } from './font-snapshot';
 import { imageTintMatrix } from './image-tint';
+import { IMAGE_BATCH_TIMEOUT_MS, imageBatchScripts } from './image-injection';
 import type { ReaderPreferences } from './preferences';
 import { buildReaderDocument } from './reader-document';
 import type { ReaderMessage } from './web-runtime/runtime';
@@ -111,7 +112,10 @@ export function ReaderHtml({
   const { readingMode, pageDirection, pageTransition } = preferences;
   // Hyphenation strips baked characters and therefore replaces the document,
   // but only after the old document has supplied its exact midpoint.
-  const contentKey = JSON.stringify([bodyHtml, documentKey, language, appliedHyphenate]);
+  const contentKey = useMemo(
+    () => JSON.stringify([bodyHtml, documentKey, language, appliedHyphenate]),
+    [bodyHtml, documentKey, language, appliedHyphenate],
+  );
   useEffect(() => {
     if (!initialFont || document?.contentKey === contentKey) return;
     let active = true;
@@ -150,6 +154,7 @@ export function ReaderHtml({
               hyphenate,
               id,
               fontSnapshot.value,
+              windowChapter,
             ),
           },
         };
@@ -188,6 +193,7 @@ export function ReaderHtml({
               hyphenate,
               id,
               fallback.value,
+              windowChapter,
             ),
           },
         });
@@ -216,35 +222,17 @@ export function ReaderHtml({
     `);
   }, [documentReady, document?.id, unavailablePaths]);
 
-  // Give the batch a chance to decode, without blocking the queue on an image.
+  // The host deadline also covers a script that never reaches the WebView.
   useEffect(() => {
     if (!documentReady || !document || !imageBatch?.entries.length) return;
     const { id, entries } = imageBatch;
     const paths = entries.map(({ path }) => path);
-    const payload = JSON.stringify(entries);
-    const batchId = JSON.stringify(id);
-    const documentId = JSON.stringify(document.id);
-    webRef.current?.injectJavaScript(`
-      (function() {
-        var entries = ${payload};
-        var paths = ${JSON.stringify(paths)};
-        try {
-          if (!window.__reader || typeof window.__reader.setImages !== 'function') throw new Error('Reader image API is unavailable');
-          var timer;
-          var deadline = new Promise(function(resolve) { timer = setTimeout(resolve, 750); });
-          Promise.race([window.__reader.setImages(entries), deadline]).then(function() {
-            clearTimeout(timer);
-            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesApplied', batchId: ${batchId}, paths: paths, documentId: ${documentId} }));
-          }, function(error) {
-            clearTimeout(timer);
-            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesFailed', batchId: ${batchId}, paths: paths, error: String(error), documentId: ${documentId} }));
-          });
-        } catch (error) {
-          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'imagesFailed', batchId: ${batchId}, paths: paths, error: String(error), documentId: ${documentId} }));
-        }
-      })(); true;
-    `);
-  }, [documentReady, imageBatch]);
+    const timer = setTimeout(() => {
+      onMessage({ type: 'imagesFailed', batchId: id, paths, documentId: document.id, error: 'Image delivery timed out' });
+    }, IMAGE_BATCH_TIMEOUT_MS);
+    for (const script of imageBatchScripts(id, document.id, entries)) webRef.current?.injectJavaScript(script);
+    return () => clearTimeout(timer);
+  }, [documentReady, document?.id, imageBatch]);
 
   useEffect(() => {
     if (!documentReady) return;

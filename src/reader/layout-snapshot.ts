@@ -275,6 +275,11 @@ export function continuousChapterStart(snapshot: LayoutSnapshot, chapterIndex: n
   return snapshot.continuousChapterStarts[chapterIndex] ?? null;
 }
 
+/** Whether this chapter is present in the current continuous measurement. */
+export function continuousChapterMeasured(snapshot: LayoutSnapshot, chapterIndex: number): boolean {
+  return snapshot.continuousChapterStarts[chapterIndex] != null;
+}
+
 /** Return a chapter-scoped absolute anchor coordinate. */
 export function continuousAnchorTop(snapshot: LayoutSnapshot, chapterIndex: number, name: string): number | null {
   return snapshot.continuousAnchorsByChapter.get(chapterIndex)?.get(name) ?? null;

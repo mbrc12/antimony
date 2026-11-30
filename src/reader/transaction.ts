@@ -3,6 +3,8 @@ import type { LogicalLocation } from '../library/reading-progress';
 /** Semantic destination; logical locations preserve digest offsets and image positions. */
 export type SemanticTarget =
   | { kind: 'chapter-start'; chapterIndex: number }
+  | { kind: 'chapter-boundary-start'; chapterIndex: number }
+  | { kind: 'chapter-end'; chapterIndex: number }
   | { kind: 'anchor'; chapterIndex: number; name: string }
   | { kind: 'location'; location: LogicalLocation; alignment?: 'top' | 'center' }
   | { kind: 'page'; page: number };
@@ -25,7 +27,7 @@ export type NavigationEvent =
   | { type: 'navigate'; target: SemanticTarget; snapshotReady?: boolean }
   | { type: 'document-changed'; documentId: string; target?: SemanticTarget }
   | { type: 'layout-invalidated' }
-  | ({ type: 'captured'; location: LogicalLocation } & Identity)
+  | ({ type: 'captured'; location: LogicalLocation; semanticTarget?: SemanticTarget } & Identity)
   | ({ type: 'measurement-ready' } & Identity)
   | ({ type: 'applied' } & Identity)
   | ({ type: 'placement-failed' } & Identity);
@@ -88,7 +90,7 @@ export function reduceTransaction(state: TransactionState, event: NavigationEven
             documentId: state.documentId,
             layoutId: state.layoutId,
             navigationId: state.navigationId,
-            target: { kind: 'location', location: event.location },
+            target: event.semanticTarget ?? { kind: 'location', location: event.location },
           }
         : state;
     case 'measurement-ready':

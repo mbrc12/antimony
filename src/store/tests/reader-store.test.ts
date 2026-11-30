@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 // @ts-ignore Bun supplies this test-only module; the app uses Expo's TypeScript types.
 import { mock, test } from 'bun:test';
 import type { ReaderPreferences } from '@/reader/preferences';
-import type { LayoutMeasurement } from '@/reader/page-map';
+import type { ContinuousLayoutMeasurement, LayoutMeasurement } from '@/reader/page-map';
 import { documentRuntime } from '@/reader/tests/document-runtime-fixture';
 
 // The store only needs the reading-mode default from preferences. Mock this
@@ -61,7 +61,7 @@ const image = {
   image: { kind: 'ordinal' as const, ordinal: 2 },
   imagePosition: 0.75,
 };
-const continuous = {
+const continuous: ContinuousLayoutMeasurement = {
   chapterStarts: [0, 1000, 2000],
   chapterLengths: map.chapterLengths,
   anchors: [{ chapterIndex: 2, name: 'target-id', top: 2300 }],
@@ -93,7 +93,7 @@ function resetReader(
   state().browserDocumentReady('test-document');
 }
 function measure(
-  measurement: LayoutMeasurement | typeof continuous = state().appliedPreferences.readingMode === 'paginated'
+  measurement: LayoutMeasurement | ContinuousLayoutMeasurement = state().appliedPreferences.readingMode === 'paginated'
     ? map
     : continuous,
 ) {
@@ -802,6 +802,240 @@ test('continuous snapshots provide chapter starts, scoped anchors, and lengths f
   assert.deepEqual(snapshot.chapterLengths, map.chapterLengths);
 });
 
+test('blank continuous placement survives reflow, mode switch, and document replacement until a real sample', () => {
+  resetReader('continuous');
+  settle();
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 0, charOffset: 18 },
+    viewportEnd: { kind: 'text', chapterIndex: 0, charOffset: 34 },
+    visibleEndChapter: 0, visibleEnd: 34, fraction: 0.1,
+  });
+  const observedLocation = state().location;
+  assert.equal(state().crossChapterBoundary(1, identity(), [0, 1, 2]), true);
+  measure();
+  assert.equal(state().acknowledgeApplied(identity(), null), true);
+  assert.deepEqual(state().displayedTarget, { kind: 'chapter-boundary-start', chapterIndex: 1 });
+
+  const stale = identity();
+  state().setPreferences({ fontSize: state().preferences.fontSize + 1 });
+  assert.equal(state().transaction.phase, 'capturing');
+  const captureIdentity = identity();
+  state().capturePosition({ ...stale, layoutId: captureIdentity.layoutId }, null);
+  assert.equal(state().transaction.phase, 'capturing', 'stale capture cannot replace displayed semantic intent');
+  state().capturePosition(captureIdentity, null);
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-boundary-start', chapterIndex: 1 });
+  measure();
+  assert.equal(state().acknowledgeApplied(identity(), null), true);
+  assert.equal(state().visibleChapter, 1);
+  assert.deepEqual(state().location, observedLocation);
+
+  state().setPreferences({ readingMode: 'paginated' });
+  const modeCapture = identity();
+  assert.equal(state().transaction.phase, 'capturing');
+  state().capturePosition(modeCapture, null);
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-boundary-start', chapterIndex: 1 });
+  measure(map);
+  assert.deepEqual(destination(), { kind: 'page', page: 4 });
+  state().acknowledgeApplied(identity(), null);
+
+  state().setPreferences({ readingMode: 'continuous' });
+  const backCapture = identity();
+  state().capturePosition(backCapture, null);
+  measure();
+  state().acknowledgeApplied(identity(), null);
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 1, charOffset: 12 },
+    viewportEnd: { kind: 'text', chapterIndex: 1, charOffset: 28 },
+    visibleEndChapter: 1, visibleEnd: 28, fraction: 0.2,
+  });
+  assert.equal(state().displayedTarget, null, 'a real observation supersedes the unsampled semantic target');
+  const validLocation = state().location;
+
+  state().crossChapterBoundary(-1, identity(), [0, 1, 2]);
+  measure();
+  state().acknowledgeApplied(identity(), null);
+  assert.deepEqual(state().displayedTarget, { kind: 'chapter-end', chapterIndex: 0 });
+  state().browserDocumentReady('replacement-document');
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-end', chapterIndex: 0 });
+  assert.deepEqual(state().location, validLocation, 'replacement retains the last real logical location');
+});
+
+test('blank-boundary AI cutoff survives reflow and replacement and unsampled paginated apply preserves reports', () => {
+  resetReader('continuous', { chapterIndex: 2, charOffset: 700 });
+  settle();
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 2, charOffset: 700 },
+    viewportEnd: { kind: 'text', chapterIndex: 2, charOffset: 900 },
+    visibleEndChapter: 2, visibleEnd: 900, fraction: 0.8,
+  });
+  const oldLocation = state().location;
+  assert.equal(state().crossChapterBoundary(-1, identity(), [1, 2]), true);
+  measure();
+  state().acknowledgeApplied(identity(), null);
+  const safeLimit = state().pendingAiLimit;
+  assert.deepEqual(safeLimit, { chapterIndex: 1, charOffset: 0 });
+  state().setPreferences({ fontSize: state().preferences.fontSize + 1 });
+  assert.deepEqual(state().pendingAiLimit, safeLimit);
+  state().capturePosition(identity(), null);
+  measure();
+  state().acknowledgeApplied(identity(), null);
+  assert.deepEqual(state().pendingAiLimit, safeLimit);
+  assert.deepEqual(state().location, oldLocation);
+
+  state().setPreferences({ readingMode: 'paginated' });
+  state().capturePosition(identity(), null);
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-end', chapterIndex: 1 });
+  measure(map);
+  state().acknowledgeApplied(identity(), null);
+  assert.deepEqual(state().location, oldLocation, 'null pageApplied does not fabricate a logical position');
+  assert.deepEqual(state().pendingAiLimit, safeLimit);
+  assert.deepEqual(state().displayedTarget, { kind: 'chapter-end', chapterIndex: 1 });
+  state().browserDocumentReady('replacement-ai-document');
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-end', chapterIndex: 1 });
+  assert.deepEqual(state().pendingAiLimit, safeLimit);
+});
+
+test('valid capture clears displayed target before a failed placement can be retried', () => {
+  resetReader('continuous');
+  settle();
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 2, charOffset: 400 },
+    viewportEnd: { kind: 'text', chapterIndex: 2, charOffset: 600 },
+    visibleEndChapter: 2, visibleEnd: 600, fraction: 0.5,
+  });
+  state().crossChapterBoundary(-1, identity(), [1, 2]);
+  measure();
+  state().acknowledgeApplied(identity(), null);
+  assert.ok(state().displayedTarget);
+  state().invalidateLayout(identity());
+  const fresh = identity();
+  const measuredLocation = { kind: 'text' as const, chapterIndex: 2, charOffset: 450 };
+  state().capturePosition(fresh, measuredLocation);
+  assert.equal(state().displayedTarget, null);
+  assert.deepEqual(state().transaction.target, { kind: 'location', location: measuredLocation });
+  measure();
+  assert.equal(state().placementFailed(identity()), true);
+  state().browserDocumentReady('after-failed-placement');
+  assert.deepEqual(state().transaction.target, { kind: 'location', location: { kind: 'text', chapterIndex: 2, charOffset: 400 } });
+});
+
+test('continuous null-observation placements advance semantic chapter while preserving logical reports', () => {
+  resetReader('continuous');
+  settle();
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 0, charOffset: 12 },
+    viewportEnd: { kind: 'text', chapterIndex: 0, charOffset: 30 },
+    visibleEndChapter: 0, visibleEnd: 30, fraction: 0.1,
+  });
+  const previousLocation = state().location;
+  const previousEnd = state().visibleEnd;
+  const previousEndText = state().visibleEndText;
+
+  assert.equal(state().crossChapterBoundary(1, identity(), [0, 1, 2]), true);
+  measure();
+  assert.equal(state().acknowledgeApplied(identity(), null), true);
+  assert.equal(state().visibleChapter, 1);
+  assert.deepEqual(state().location, previousLocation);
+  assert.deepEqual(state().visibleEnd, previousEnd);
+  assert.deepEqual(state().visibleEndText, previousEndText);
+
+  assert.equal(state().crossChapterBoundary(-1, identity(), [0, 1, 2]), true);
+  measure();
+  assert.equal(state().acknowledgeApplied(identity(), null), true);
+  assert.equal(state().visibleChapter, 0);
+  assert.deepEqual(state().location, previousLocation);
+
+  for (const target of [
+    { kind: 'chapter-start' as const, chapterIndex: 2 },
+    { kind: 'anchor' as const, chapterIndex: 1, name: 'unmeasured-fragment' },
+    { kind: 'location' as const, location: { kind: 'text' as const, chapterIndex: 2, charOffset: 0 } },
+  ]) {
+    state().gotoChapter(0);
+    measure();
+    state().acknowledgeApplied(identity(), null);
+    if (target.kind === 'chapter-start') state().gotoChapter(target.chapterIndex);
+    else if (target.kind === 'anchor') state().gotoAnchor(target.name, target.chapterIndex);
+    else state().gotoOffset(target.location.chapterIndex, target.location.charOffset);
+    if (state().transaction.phase === 'measuring') measure();
+    assert.equal(state().transaction.phase, 'applying');
+    assert.equal(state().acknowledgeApplied(identity(), null), true);
+    assert.equal(state().visibleChapter, target.kind === 'location' ? target.location.chapterIndex : target.chapterIndex);
+    assert.deepEqual(state().location, previousLocation);
+  }
+});
+
+test('continuous boundary action follows readable-index gaps and enters measured neighbors from the correct edge', () => {
+  resetReader('continuous');
+  const gapMeasurement = {
+    ...continuous,
+    chapterStarts: [null, 0, null, 1000, null, null, null, null, 2000],
+    scrollLimit: 3000,
+  };
+  measure(gapMeasurement);
+  state().acknowledgeApplied(identity(), null);
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 3, charOffset: 20 }, viewportEnd: text,
+    visibleEndChapter: 1, visibleEnd: 40, fraction: 0,
+  });
+  assert.equal(state().visibleChapter, 3);
+  assert.equal(state().crossChapterBoundary(1, identity(), [1, 3, 8]), true);
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-boundary-start', chapterIndex: 8 });
+  assert.deepEqual(destination(), { kind: 'scroll', top: 2000, alignment: 'top' });
+  state().acknowledgeApplied(identity(), observation());
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 8, charOffset: 0 }, viewportEnd: text,
+    visibleEndChapter: 8, visibleEnd: 0, fraction: 0,
+  });
+  assert.equal(state().crossChapterBoundary(-1, identity(), [1, 3, 8]), true);
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-end', chapterIndex: 3 });
+  assert.deepEqual(destination(), { kind: 'scroll', top: 3000, alignment: 'top' });
+});
+
+test('continuous boundary action rejects stale, in-flight, wrong-mode, and missing-neighbor events', () => {
+  resetReader('continuous');
+  settle();
+  const currentIdentity = identity();
+  state().acceptObservation(currentIdentity, {
+    location: { kind: 'text', chapterIndex: 1, charOffset: 0 }, viewportEnd: text,
+    visibleEndChapter: 1, visibleEnd: 0, fraction: 0,
+  });
+  assert.equal(state().crossChapterBoundary(1, { ...currentIdentity, navigationId: -1 }, [1, 2]), false);
+  assert.equal(state().crossChapterBoundary(-1, currentIdentity, [1, 2]), false);
+  assert.equal(state().crossChapterBoundary(1, currentIdentity, [1, 2]), true);
+  assert.equal(state().crossChapterBoundary(1, identity(), [0, 1]), false);
+
+  resetReader('paginated');
+  settle();
+  assert.equal(state().crossChapterBoundary(1, identity(), [0, 1]), false);
+});
+
+test('continuous boundary targets absent from measured geometry measure first and backward entry uses the true bottom', () => {
+  resetReader('continuous');
+  const partial = { ...continuous, chapterStarts: [null, 1000, null], scrollLimit: 1700 };
+  measure(partial);
+  assert.deepEqual(state().layoutSnapshot?.continuousChapterStarts, [null, 1000, null]);
+  assert.equal(state().layoutSnapshot?.continuousChapterStarts[0], null);
+  state().acknowledgeApplied(identity(), null);
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 1, charOffset: 20 }, viewportEnd: text,
+    visibleEndChapter: 1, visibleEnd: 40, fraction: 0,
+  });
+  assert.equal(state().crossChapterBoundary(1, identity(), [1, 4]), true);
+  assert.equal(state().transaction.phase, 'measuring');
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-boundary-start', chapterIndex: 4 });
+  measure({ ...partial, chapterStarts: [null, null, null, null, 2500], scrollLimit: 4321 });
+  assert.deepEqual(destination(), { kind: 'scroll', top: 2500, alignment: 'top' });
+  state().acknowledgeApplied(identity(), null);
+  state().acceptObservation(identity(), {
+    location: { kind: 'text', chapterIndex: 4, charOffset: 0 }, viewportEnd: text,
+    visibleEndChapter: 4, visibleEnd: 0, fraction: 0,
+  });
+  assert.equal(state().crossChapterBoundary(-1, identity(), [1, 4]), true);
+  assert.equal(state().transaction.phase, 'measuring');
+  measure({ ...partial, chapterStarts: [null, 1000, null, null, null], scrollLimit: 4321 });
+  assert.deepEqual(destination(), { kind: 'scroll', top: 4321, alignment: 'top' });
+});
+
 test('continuous reflow replaces its snapshot and stays applying until its exact target is acknowledged', () => {
   resetReader('continuous');
   settle();
@@ -1032,6 +1266,67 @@ test('runtime resolution failure releases the matching continuous transaction wi
   );
   assert.equal(state().transaction.phase, 'following');
   assert.deepEqual(state().location, previous);
+});
+
+test('continuous runtime boundary gesture drives store measurement and chapter placement end to end', () => {
+  resetReader('continuous');
+  const doc = documentRuntime('continuous', 'instant', 'horizontal', false, undefined, false);
+  const initial = state().transaction;
+  doc.window.__reader.prepareLayout({
+    layoutRevision: initial.layoutId, navigationRevision: initial.navigationId,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {}, font: { faces: '', stack: 'serif' }, windowChapter: 0,
+  });
+  const initialLayout = doc.messages.findLast((message) => message.type === 'continuousLayout');
+  if (initialLayout?.type !== 'continuousLayout') throw new Error('Expected initial continuous layout');
+  const initialMeasurement = initialLayout.measurement as ContinuousLayoutMeasurement;
+  state().acceptLayoutMeasurement(identity(), initialMeasurement);
+  const scrollLimit = initialMeasurement.scrollLimit;
+  doc.window.__reader.showScroll(scrollLimit);
+  state().acknowledgeApplied(identity(), null);
+
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  for (let step = 1; step <= 20; step++) {
+    doc.setTime(step * 100);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(240)] }));
+  const boundary = doc.messages.findLast((message) => message.type === 'chapterBoundary');
+  assert.ok(boundary?.type === 'chapterBoundary');
+  assert.equal(boundary.direction, 1);
+  assert.equal(state().crossChapterBoundary(boundary.direction, {
+    documentId: boundary.documentId!, layoutId: boundary.layoutRevision!,
+    navigationId: boundary.navigationRevision!,
+  }, [0, 1, 2]), true);
+  assert.equal(state().transaction.phase, 'measuring');
+  assert.deepEqual(state().transaction.target, { kind: 'chapter-boundary-start', chapterIndex: 1 });
+
+  const next = state().transaction;
+  doc.window.__reader.prepareLayout({
+    layoutRevision: next.layoutId, navigationRevision: next.navigationId,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {}, font: { faces: '', stack: 'serif' }, windowChapter: 1,
+  });
+  const nextLayout = doc.messages.findLast((message) => message.type === 'continuousLayout');
+  if (nextLayout?.type !== 'continuousLayout') throw new Error('Expected target continuous layout');
+  const targetMeasurement = nextLayout.measurement as ContinuousLayoutMeasurement;
+  state().acceptLayoutMeasurement(identity(), targetMeasurement);
+  const target = destination();
+  assert.deepEqual(target, { kind: 'scroll', top: targetMeasurement.chapterStarts[1], alignment: 'top' });
+  if (target.kind !== 'scroll') throw new Error('Expected continuous scroll destination');
+  doc.window.__reader.showScroll(target.top, next.navigationId, next.navigationId);
+  const scrollApplied = doc.messages.findLast((message) => message.type === 'scrollApplied');
+  assert.ok(scrollApplied?.type === 'scrollApplied');
+  const appliedIdentity = identity();
+  assert.equal(state().acknowledgeApplied(
+    appliedIdentity,
+    (scrollApplied.observation ?? null) as import('@/reader/observation').ReaderObservation | null,
+    scrollApplied.progress as Extract<import('@/reader/reading-runtime').ReadingProgress, { mode: 'continuous' }> | undefined,
+  ), true);
+  assert.equal(state().transaction.phase, 'following');
+  assert.equal(state().transaction.navigationId, next.navigationId);
+  assert.deepEqual(state().location, scrollApplied.observation?.location ?? state().location);
 });
 
 test('runtime midpoint capture and atomic preparation feed the native transaction end to end', () => {

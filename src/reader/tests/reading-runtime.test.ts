@@ -295,7 +295,7 @@ test('image mutation of a visible chapter is deferred until the active slide end
   assert.equal(doc.windowImage.getAttribute('src'), 'data:image/svg+xml;base64,AA==');
 });
 
-test('continuous preparation restores all chapter sections after a paginated window', () => {
+test('continuous preparation displays only the target chapter', () => {
   const doc = documentRuntime('paginated');
   const prepareLayout = doc.window.__reader.prepareLayout as unknown as (command: {
     layoutRevision: number; navigationRevision: number;
@@ -309,8 +309,53 @@ test('continuous preparation restores all chapter sections after a paginated win
       vars: {}, font: { faces: '', stack: 'serif' }, windowChapter,
     });
   prepare('paginated', 1, 2);
-  prepare('continuous', 2);
+  prepare('continuous', 2, 1);
+  assert.deepEqual(doc.sections.map((section) => section.hidden), [true, false, true]);
   assert.ok(doc.messages.some((message) => message.type === 'continuousLayout'));
+});
+
+test('continuous preparation waits for target chapter images before measuring', () => {
+  const doc = documentRuntime('continuous');
+  doc.windowImageAttributes.set('data-image-loading', 'true');
+  const before = doc.messages.filter((message) => message.type === 'continuousLayout').length;
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 1, navigationRevision: 1, windowChapter: 1,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {}, font: { faces: '', stack: 'serif' },
+  });
+  assert.equal(doc.messages.filter((message) => message.type === 'continuousLayout').length, before);
+  assert.deepEqual(doc.sections.map((section) => section.hidden), [false, true, true]);
+  doc.windowImage.dispatchEvent(new Event('load'));
+  assert.equal(doc.messages.filter((message) => message.type === 'continuousLayout').length, before + 1);
+  assert.deepEqual(doc.sections.map((section) => section.hidden), [true, false, true]);
+});
+
+test('unavailable target images release a waiting continuous chapter', () => {
+  const doc = documentRuntime('continuous');
+  doc.windowImageAttributes.set('data-image-loading', 'true');
+  const before = doc.messages.filter((message) => message.type === 'continuousLayout').length;
+  doc.window.__reader.prepareLayout({
+    layoutRevision: 1, navigationRevision: 1, windowChapter: 1,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {}, font: { faces: '', stack: 'serif' },
+  });
+  doc.window.__reader.markImagesUnavailable(['images/window.svg']);
+  assert.equal(doc.messages.filter((message) => message.type === 'continuousLayout').length, before + 1);
+  assert.deepEqual(doc.sections.map((section) => section.hidden), [true, false, true]);
+});
+
+test('a newer chapter target supersedes a preparation waiting for images', () => {
+  const doc = documentRuntime('continuous');
+  doc.windowImageAttributes.set('data-image-loading', 'true');
+  const flow = { readingMode: 'continuous' as const, pageDirection: 'horizontal' as const, pageTransition: 'instant' as const };
+  doc.window.__reader.prepareLayout({ layoutRevision: 1, navigationRevision: 1, windowChapter: 1,
+    flow, vars: {}, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.prepareLayout({ layoutRevision: 2, navigationRevision: 2, windowChapter: 2,
+    flow, vars: {}, font: { faces: '', stack: 'serif' } });
+  assert.deepEqual(doc.sections.map((section) => section.hidden), [true, true, false]);
+  doc.windowImage.dispatchEvent(new Event('load'));
+  assert.deepEqual(doc.sections.map((section) => section.hidden), [true, true, false]);
+  assert.equal(doc.messages.findLast((message) => message.type === 'continuousLayout')?.navigationRevision, 2);
 });
 
 test('atomic preparation applies font, flow, variables, and a fresh geometry revision together', () => {
@@ -600,13 +645,14 @@ test('continuous layout emits absolute chapter starts, chapter-scoped anchors, a
   doc.window.__reader.prepareLayout({
     layoutRevision: 0,
     navigationRevision: 4,
+    windowChapter: 2,
     flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'slide' },
     vars: {},
     font: { faces: '', stack: 'serif' },
   });
   const layout = doc.messages.find((message) => message.type === 'continuousLayout');
   assert.equal(layout?.layoutRevision, 0);
-  assert.deepEqual(layout?.measurement?.chapterStarts, [0, 788, 1088]);
+  assert.deepEqual(layout?.measurement?.chapterStarts, [null, null, 1088]);
   assert.deepEqual(layout?.measurement?.chapterLengths, [81, 42, 0]);
   assert.deepEqual(layout?.measurement?.anchors, [
     { chapterIndex: 2, name: 'section', top: 1213 },
@@ -736,68 +782,7 @@ test('anchors keep chapter scope and use individual fragmented rect pages', () =
   );
 });
 
-test('visible pending images report on placement, deduplicate paths, and carry document identity', () => {
-  const doc = documentRuntime('paginated');
-  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
-  doc.addVisibleImage('images/test.svg', {
-    left: 130, right: 230, width: 100, top: 50, bottom: 150, height: 100,
-  });
-  doc.addVisibleImage('images/loaded.svg', {
-    left: 150, right: 250, width: 100, top: 50, bottom: 150, height: 100,
-  }, false);
-  doc.addVisibleImage('images/no-geometry.svg', {
-    left: 0, right: 0, width: 0, top: 50, bottom: 50, height: 0,
-  });
-  doc.window.__reader.showPage(1, 0);
-  const report = doc.messages.find((message) => message.type === 'visibleImages');
-  assert.deepEqual(report?.paths, ['images/test.svg']);
-  assert.equal(report?.documentId, 'test-document');
-  assert.equal(report?.layoutRevision, 0);
-  assert.equal(report?.navigationRevision, 0);
-});
-
-test('visible pending images update once per changed visible set after scrolling', () => {
-  const doc = documentRuntime('continuous');
-  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
-  doc.window.__reader.showScroll(0);
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, [
-    'images/test.svg',
-  ]);
-  const before = doc.messages.filter((message) => message.type === 'visibleImages').length;
-  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
-  doc.window.dispatchEvent(new Event('scroll'));
-  doc.frame(16);
-  assert.equal(
-    doc.messages.filter((message) => message.type === 'visibleImages').length,
-    before,
-    'unchanged visible identities do not send another message',
-  );
-  doc.setImageRect({ left: 20, right: 120, width: 100, top: 800, bottom: 900, height: 100 });
-  doc.window.dispatchEvent(new Event('scroll'));
-  doc.frame(16);
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, []);
-});
-
-test('placement checks image visibility again on the next frame without scrolling', () => {
-  const doc = documentRuntime('continuous');
-  doc.setImageRect({ left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 });
-  doc.window.__reader.showScroll(0, 0, 0);
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, []);
-  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
-  doc.frame(16);
-  assert.deepEqual(doc.messages.filter((message) => message.type === 'visibleImages').at(-1)?.paths, ['images/test.svg']);
-});
-
-test('the same visible images are reported again after navigation changes', () => {
-  const doc = documentRuntime('continuous');
-  doc.setImageRect({ left: 20, right: 120, width: 100, top: 40, bottom: 140, height: 100 });
-  doc.window.__reader.showScroll(0, 0, 0);
-  doc.window.__reader.showScroll(0, 1, 1);
-  const reports = doc.messages.filter((message) => message.type === 'visibleImages');
-  assert.equal(reports.length, 2);
-  assert.equal(reports[1].navigationRevision, 1);
-  assert.deepEqual(reports[1].paths, ['images/test.svg']);
-});
+// Images are delivered by chapter; the runtime does not scan their viewport positions.
 
 test('continuous scroll acknowledgments report actual progress for changed and unchanged positions', () => {
   const doc = documentRuntime('continuous');
@@ -1966,15 +1951,86 @@ test('multitouch completes an in-flight fallback slide at its commanded destinat
   );
 });
 
-test('continuous scrolling only reports position and never requests a chapter', () => {
+test('continuous boundary gesture requests the neighboring chapter only after resistance', () => {
+  const doc = documentRuntime('continuous');
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.window.__reader.showScroll(1200, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  for (let step = 1; step <= 10; step++) {
+    doc.setTime(step * 100);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  assert.equal(doc.boundaryIndicator.hidden, false);
+  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0.5');
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false);
+  for (let step = 11; step <= 20; step++) {
+    doc.setTime(step * 100);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  assert.equal(doc.messages.findLast((message) => message.type === 'chapterBoundary')?.direction, 1);
+  assert.equal(doc.boundaryIndicator.hidden, true);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(240)] }));
+  assert.equal(doc.messages.filter((message) => message.type === 'chapterBoundary').length, 1);
+});
+
+test('a long hold after boundary completion still suppresses its release click', () => {
+  const doc = documentRuntime('continuous');
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.window.__reader.showScroll(1200, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  for (let step = 1; step <= 20; step++) {
+    doc.setTime(step * 100);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(300 - step * 3)] }));
+  }
+  doc.setTime(4_000);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(240)] }));
+  const click = Object.assign(new Event('click', { cancelable: true }), { clientX: 100, clientY: 240 });
+  doc.document.dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true);
+});
+
+test('continuous boundary indicator also charges toward the previous chapter', () => {
+  const doc = documentRuntime('continuous');
+  doc.window.__reader.prepareLayout({ layoutRevision: 1, navigationRevision: 1, windowChapter: 1,
+    flow: { readingMode: 'continuous', pageDirection: 'horizontal', pageTransition: 'instant' },
+    vars: {}, font: { faces: '', stack: 'serif' } });
+  doc.window.__reader.showScroll(0, 1);
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(200)] }));
+  for (let step = 1; step <= 10; step++) {
+    doc.setTime(step * 100);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(200 + step * 3)] }));
+  }
+  assert.equal(doc.boundaryIndicator.hidden, false);
+  assert.equal(doc.boundaryArc.style.strokeDashoffset, '0.5');
+  for (let step = 11; step <= 20; step++) {
+    doc.setTime(step * 100);
+    doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(200 + step * 3)] }));
+  }
+  assert.equal(doc.messages.findLast((message) => message.type === 'chapterBoundary')?.direction, -1);
+});
+
+test('continuous programmatic placement cancels an unfinished boundary gesture', () => {
+  const doc = documentRuntime('continuous');
+  const point = (clientY: number) => ({ identifier: 1, clientX: 100, clientY });
+  doc.window.__reader.showScroll(1200, 0);
+  doc.document.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [point(300)] }));
+  doc.setTime(100);
+  doc.document.dispatchEvent(Object.assign(new Event('touchmove'), { touches: [point(276)] }));
+  assert.equal(doc.boundaryIndicator.hidden, false);
+  doc.window.__reader.showScroll(0, 0);
+  assert.equal(doc.boundaryIndicator.hidden, true);
+  doc.document.dispatchEvent(Object.assign(new Event('touchend'), { touches: [], changedTouches: [point(276)] }));
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false);
+});
+
+test('continuous scrolling does not publish chapter transitions or per-frame progress', () => {
   const doc = documentRuntime('continuous');
   doc.scroller.scrollTop = 1200;
+  const previousProgress = doc.messages.filter((message) => message.type === 'progress').length;
   doc.window.dispatchEvent(new Event('scroll'));
-  assert.equal(doc.messages.filter((message) => message.type === 'progress').at(-1)?.progress?.fraction, 1);
-  assert.equal(
-    doc.messages.some((message) => message.type === 'chapter'),
-    false,
-  );
+  assert.equal(doc.messages.filter((message) => message.type === 'progress').length, previousProgress);
+  assert.equal(doc.messages.some((message) => message.type === 'chapterBoundary'), false);
 });
 
 test('a fresh navigation stays instant unless the animation key changes', () => {

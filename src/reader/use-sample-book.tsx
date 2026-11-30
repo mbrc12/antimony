@@ -2,11 +2,11 @@
  * Loads the bundled or imported EPUB and prepares it for reading.
  *
  * Only text entries are unzipped up front; illustrations stay in the archive.
- * SVG illustrations are expensive for the WebView to draw as vectors, so they
- * are rendered to PNG once, before the reader opens, and cached per book.
+ * SVG illustrations are rendered to PNG on demand for nearby chapters and
+ * cached per book.
  *
  * Work happens in stages so the loading screen shows real progress:
- *   asset → bytes → unzip → metadata → render illustrations → book document
+ *   asset → bytes → unzip → metadata → book document
  */
 import { useEffect, useState } from 'react';
 import { Asset } from 'expo-asset';
@@ -18,7 +18,8 @@ import type { ReadEntry } from '@/reader/content';
 import { buildWholeBookAsync, type WholeBook } from '@/reader/book-html';
 import { bookCover, type BookCover } from '@/reader/cover';
 import { loadingWaitMs } from '@/reader/loading-timing';
-import { archiveHash, isPng, rasterCacheKey, rasterSize, svgLogicalSize, svgPaths, type RasterJob } from '@/images/raster';
+import { archiveHash, rasterCacheKey, rasterSize, svgLogicalSize, svgPaths, type RasterJob } from '@/images/raster';
+import { isValidCachedPng, runWhileCurrent } from './chapter-image-scheduler';
 import config from '@/theme/config.json';
 
 const controls = config.readerControls;
@@ -60,6 +61,11 @@ export type SampleBookPhase =
       zipBytes: Uint8Array;
       book: WholeBook;
       readImage: ReadEntry;
+      prepareChapterImages(
+        chapters: readonly number[],
+        imageChapters: ReadonlyMap<string, ReadonlySet<number>>,
+        shouldContinue?: () => boolean,
+      ): Promise<void>;
       cover?: BookCover;
     };
 
@@ -130,12 +136,11 @@ export function useSampleBook(
         }
         if (cancelled) return;
 
-        const rerendered = await prerenderIllustrations({
-          meta, zipBytes, bookUri, renderSvg, waitForRenderer, step, paint, isCancelled: () => cancelled,
-        });
-        if (cancelled) return;
-
+        const rerendered = new Map<string, Uint8Array>();
         const readImage: ReadEntry = (path) => rerendered.get(path) ?? readArchiveImage(path);
+        const prepareChapterImages = createChapterImagePreparer({
+          meta, zipBytes, bookUri, renderSvg, waitForRenderer, rendered: rerendered,
+        });
 
         step(0.82, 'Building pages', cover);
         await paint();
@@ -160,7 +165,7 @@ export function useSampleBook(
         if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
         if (cancelled) return;
 
-        setPhase({ status: 'ready', meta, files, zipBytes, book, readImage, cover });
+        setPhase({ status: 'ready', meta, files, zipBytes, book, readImage, prepareChapterImages, cover });
       } catch (e) {
         if (!cancelled) {
           setPhase({ status: 'error', message: e instanceof Error ? e.message : String(e) });
@@ -176,76 +181,86 @@ export function useSampleBook(
   return { phase };
 }
 
-/**
- * Render every SVG illustration to a validated PNG cache entry. Cached files
- * are reused (and still reported, so progress moves), and a failed render
- * leaves the original SVG in place rather than blocking the book.
- */
-async function prerenderIllustrations(input: {
+/** Lazily converts only SVGs owned by chapters requested by image delivery. */
+function createChapterImagePreparer(input: {
   meta: BookMeta;
   zipBytes: Uint8Array;
   bookUri: string;
   renderSvg: SvgRenderer | undefined;
   waitForRenderer?: () => Promise<boolean>;
-  step: (progress: number, detail?: string, cover?: BookCover) => void;
-  paint: () => Promise<unknown>;
-  isCancelled: () => boolean;
-}): Promise<Map<string, Uint8Array>> {
-  const { meta, zipBytes, bookUri, renderSvg, step, paint, isCancelled } = input;
-  const rendered = new Map<string, Uint8Array>();
-  const paths = svgPaths(meta);
-  if (!paths.length || !renderSvg) return rendered;
-
-  // Durable, not `Paths.cache`: the OS may purge caches at any time, and
-  // books are reopened constantly. Keyed by archive and renderer version.
-  const directory = new Directory(Paths.document, 'illustrations', rasterCacheKey(archiveHash(bookUri)));
-  directory.create({ intermediates: true, idempotent: true });
-  // A broken renderer would otherwise cost one timeout per illustration.
+  rendered: Map<string, Uint8Array>;
+}): (chapters: readonly number[], imageChapters: ReadonlyMap<string, ReadonlySet<number>>, shouldContinue?: () => boolean) => Promise<void> {
+  const { meta, zipBytes, bookUri, renderSvg, rendered } = input;
+  const svgSet = new Set(svgPaths(meta));
+  const attempted = new Set<string>();
+  let queue = Promise.resolve();
+  let rendererReady: Promise<boolean> | undefined;
   let failures = 0;
-  let rendererChecked = false;
+  let cacheAvailable: boolean | undefined;
+  const directory = new Directory(Paths.document, 'illustrations', rasterCacheKey(archiveHash(bookUri)));
 
-  for (let index = 0; index < paths.length; index++) {
-    if (isCancelled()) return rendered;
-    const path = paths[index];
-    const label = `Illustration ${index + 1} of ${paths.length}`;
-    const file = new File(directory, `${fileKey(path)}.png`);
-    const cached = file.exists ? await file.bytes() : undefined;
-    if (cached && isPng(cached)) {
-      rendered.set(path, cached);
-      step(0.42 + 0.4 * (index + 1) / paths.length, `${label} · cached`);
-      await paint();
-      continue;
+  return (chapters, imageChapters, shouldContinue = () => true) => {
+    const wanted = new Set<string>();
+    for (const [path, owners] of imageChapters) {
+      if (svgSet.has(path) && chapters.some((chapter) => owners.has(chapter))) wanted.add(path);
     }
-
-    if (!rendererChecked && input.waitForRenderer) {
-      if (!await input.waitForRenderer() || isCancelled()) return rendered;
-      rendererChecked = true;
-    }
-    let state = 'converted';
-    try {
-      // Inflate only what is actually converted: cached illustrations cost
-      // no decompression, and one image at a time keeps the UI responsive.
-      const bytes = unzipSync(zipBytes, { filter: (entry) => entry.name === path })[path];
-      if (!bytes) throw new Error('missing from the archive');
-      const logical = svgLogicalSize(bytes) ?? { width: 1024, height: 1024 };
-      const png = await renderSvg({ path, bytes, width: logical.width, height: logical.height }, rasterSize(logical));
-      if (!isPng(png)) throw new Error('the renderer returned no PNG');
-      file.write(png);
-      rendered.set(path, png);
-    } catch (error) {
-      failures++;
-      const reason = error instanceof Error ? error.message : String(error);
-      console.warn(`Illustration ${path} was not converted: ${reason}`);
-      state = `using original (${reason})`;
-      if (failures >= 3) {
-        step(0.42 + 0.4 * (index + 1) / paths.length, 'Illustrations left as SVG');
-        return rendered;
+    queue = queue.catch(() => undefined).then(async () => {
+      if (!wanted.size || !renderSvg || !shouldContinue()) return;
+      if (cacheAvailable === undefined) {
+        try {
+          directory.create({ intermediates: true, idempotent: true });
+          cacheAvailable = true;
+        } catch (error) {
+          cacheAvailable = false;
+          console.warn(`Illustration cache unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
-    }
-    step(0.42 + 0.4 * (index + 1) / paths.length, `${label} · ${state}`);
-    await paint();
-  }
-  return rendered;
+      await runWhileCurrent([...wanted], shouldContinue, async (path) => {
+        if (rendered.has(path) || attempted.has(path)) return;
+        const file = cacheAvailable ? new File(directory, `${fileKey(path)}.png`) : undefined;
+        let cached: Uint8Array | undefined;
+        if (file) {
+          try {
+            if (file.exists) cached = await file.bytes();
+          } catch (error) {
+            console.warn(`Could not read cached illustration ${path}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        if (cached && isValidCachedPng(cached)) {
+          attempted.add(path);
+          rendered.set(path, cached);
+          return;
+        }
+        if (!shouldContinue() || failures >= 3) return;
+        try {
+          if (input.waitForRenderer) {
+            rendererReady ??= input.waitForRenderer();
+            if (!await rendererReady) return;
+          }
+          if (!shouldContinue()) return;
+          attempted.add(path);
+          const bytes = unzipSync(zipBytes, { filter: (entry) => entry.name === path })[path];
+          if (!bytes) throw new Error('missing from the archive');
+          const logical = svgLogicalSize(bytes) ?? { width: 1024, height: 1024 };
+          const png = await renderSvg({ path, bytes, width: logical.width, height: logical.height }, rasterSize(logical));
+          if (!isValidCachedPng(png)) throw new Error('the renderer returned an invalid PNG');
+          rendered.set(path, png);
+          if (file) {
+            try {
+              file.write(png);
+            } catch (error) {
+              console.warn(`Could not cache illustration ${path}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+        } catch (error) {
+          failures++;
+          const reason = error instanceof Error ? error.message : String(error);
+          console.warn(`Illustration ${path} was not converted: ${reason}`);
+        }
+      });
+    });
+    return queue;
+  };
 }
 
 /** Stable per-file cache name, safe on every filesystem. */

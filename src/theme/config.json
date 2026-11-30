@@ -216,6 +216,8 @@
     "pageVerticalMargin": 64,
     "pageVerticalMarginSteps": [0, 8, 12, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96],
     "contentTopYOffset": -25,
+    "chapterBoundaryDurationMs": 2000,
+    "chapterBoundaryPauseMs": 120,
     "pagePaddingTop": 12,
     "pagePaddingBottom": 16,
     "indentParagraphs": false,

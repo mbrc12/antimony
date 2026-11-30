@@ -35,7 +35,7 @@ import { errorDetail, useErrorDialog } from '@/components/error-dialog';
 import { BookCover } from '@/components/book-cover';
 import { ReaderContentsSheet } from '@/components/reader-contents-sheet';
 import { ReaderSettingsSheet } from '@/components/reader-settings-sheet';
-import { useSampleBook } from '@/reader/use-sample-book';
+import { useSampleBook, type SampleBookPhase } from '@/reader/use-sample-book';
 import { loadLogicalLocation, saveLogicalLocation } from '@/library';
 import {
   calculateBookProgress,
@@ -113,8 +113,7 @@ export default function Reader() {
       rasterWaiters.current.add(ready);
     });
   }, []);
-  // Illustrations are rendered to PNG before the book opens, so the reader
-  // WebView never has to draw large vectors.
+  // Image delivery requests SVG conversion for the current chapter and its neighbors.
   const renderSvg = useCallback((job: RasterJob, size: { width: number; height: number }) => {
     const handle = rasterRef.current;
     if (!handle?.ready()) return Promise.reject(new Error('The illustration renderer is not ready.'));
@@ -200,6 +199,7 @@ export default function Reader() {
           files={phase.files}
           book={phase.book}
           readImage={phase.readImage}
+          prepareChapterImages={phase.prepareChapterImages}
           cover={phase.cover}
         />
       )}
@@ -264,6 +264,7 @@ function ReaderScreen({
   files,
   book,
   readImage,
+  prepareChapterImages,
   cover,
 }: {
   bookId?: string;
@@ -273,6 +274,7 @@ function ReaderScreen({
   /** the whole book as one document */
   book: WholeBook;
   readImage: ReadEntry;
+  prepareChapterImages: Extract<SampleBookPhase, { status: 'ready' }>['prepareChapterImages'];
   cover: Parameters<typeof BookCover>[0]['cover'];
 }) {
   // ── reader state lives in the store (React Native owns navigation) ──
@@ -382,15 +384,14 @@ function ReaderScreen({
         : target.chapterIndex
       : chapterIndex;
   const imageChapters = useMemo(
-    () => appliedPreferences.readingMode === 'paginated'
-      ? imageWindow(imageChapter, 2, readableIndices)
-      : imageWindow(imageChapter, 1),
+    () => imageWindow(imageChapter, appliedPreferences.readingMode === 'paginated' ? 2 : 1, readableIndices),
     [appliedPreferences.readingMode, imageChapter, readableIndices],
   );
   const imageDelivery = useImageDelivery({
     meta,
     imageChapters: book.imageChapters,
     readImage,
+    prepareChapterImages,
     chapters: imageChapters,
   });
   const [initialImagesSettled, setInitialImagesSettled] = useState(false);
@@ -624,8 +625,8 @@ function ReaderScreen({
       return;
     }
     if (message.type === 'ready') {
-      imageDelivery.onDocumentReady(message.documentId);
       useReader.getState().browserDocumentReady(message.documentId);
+      imageDelivery.onDocumentReady(message.documentId);
       return;
     }
     if (message.type === 'imagesApplied' || message.type === 'imagesFailed') {
@@ -684,16 +685,16 @@ function ReaderScreen({
       layoutId: message.layoutRevision,
       navigationId: message.navigationRevision,
     };
-    if (message.type === 'visibleImages') {
-      if (state.transaction.documentId === identity.documentId) imageDelivery.onVisibleImages(message.paths);
-      return;
-    }
     if (!matchesIdentity(state.transaction, identity)) return;
     if (message.type === 'geometryChanged') {
       state.invalidateLayout(identity, message.pendingDragPage);
       return;
     }
     if (message.type === 'fontReady') return;
+    if (message.type === 'chapterBoundary') {
+      state.crossChapterBoundary(message.direction, identity, readableIndices);
+      return;
+    }
     if (message.type === 'pages') {
       state.acceptLayoutMeasurement(identity, message);
       return;
@@ -752,8 +753,15 @@ function ReaderScreen({
         message.page === resolved.page &&
         message.pages === state.layoutSnapshot?.pages.length &&
         state.acknowledgeApplied(identity, message.observation ?? null)
-      )
-        persistCommittedObservation(message.observation);
+      ) {
+        const accepted = useReader.getState();
+        if (!message.observation && accepted.displayedTarget) {
+          if (accepted.pendingAiLimit)
+            useAi.getState().setVisibleEnd(accepted.pendingAiLimit.chapterIndex, accepted.pendingAiLimit.charOffset);
+        } else {
+          persistCommittedObservation(message.observation);
+        }
+      }
       return;
     }
     if (message.type === 'tap') {
@@ -977,8 +985,8 @@ function ReaderToolbar({
   const label =
     progress?.mode === 'paginated' && localPage?.pageNumber != null
       ? `page ${localPage.pageNumber} / ${localPage.pageCount}${bookFraction == null ? '' : ` · ${Math.round(bookFraction * 100)}%`}`
-      : progress?.mode === 'continuous'
-        ? `${Math.round(progress.fraction * 100)}%`
+      : progress?.mode === 'continuous' && bookFraction != null
+        ? `${Math.round(bookFraction * 100)}%`
         : ' ';
   const sideWidth = controls.iconButton.targetSize + controls.toolbarMargin;
   const buttonSize = Math.max(1, controls.iconButton.targetSize - 2 * controls.toolbarOutlineWidth);

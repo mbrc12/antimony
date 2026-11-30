@@ -14,17 +14,21 @@
 - Zustand stores one canonical `LogicalLocation`. The WebView reports the location at the visible viewport midpoint; image locations use a chapter-scoped element ID or ordinal and normalized vertical position.
 - Paginated navigation and image identity lookup use one `LayoutSnapshot`. The WebView supplies measured pages and chapter-scoped anchors. Zustand owns the snapshot.
 - The paginated snapshot covers a window of readable spine items: the current item and its immediate readable neighbors. A spine item is an EPUB reading-order document, not necessarily a table-of-contents chapter.
-- The WebView keeps all sections in the document but excludes sections outside the window from paginated layout. Continuous mode displays all sections.
+- The WebView keeps all sections in the document but excludes sections outside the active layout window. Continuous mode lays out one spine item at a time.
 - Each paginated section keeps its margins within its own formatting context. This prevents collapsing margins from shifting the chapter when its window position changes.
 - After a turn crosses a spine-item boundary, the WebView shifts the window and preserves the visible page position. It sends the new snapshot and page to Zustand after the turn settles.
 - A jump outside the current window selects and measures the target window before the reader resolves the target. Contents jumps stay instant.
 - The toolbar reports the page number and page count within the current spine item. Its separate book percentage uses the visible text end and digest lengths across the book.
-- Continuous layout measurements place absolute chapter starts, chapter-scoped ID/name anchors, chapter digest lengths, current scroll position, and scroll limit in the same `LayoutSnapshot`. Contents navigation centers either the chapter start or the measured fragment anchor, within the scroll bounds. Zustand chooses the target; the WebView applies the requested alignment.
+- Continuous layout measurements include the active chapter start and its ID/name anchors. The snapshot also stores every chapter's digest length, the scroll position, and the scroll limit.
+- Contents navigation centers a chapter start or fragment within the active chapter. Zustand chooses the target; the WebView applies it.
+- A continued outward touch at a continuous chapter boundary fills a circular progress indicator. At full progress, it requests the readable neighbor without waiting for release.
+- Continuous mode leaves space below the chapter equal to half the viewport width. Forward entry uses the next chapter's top; backward entry uses the previous chapter's measured bottom.
+- Continuous placement waits for the target chapter's images to load, fail, or become unavailable before measuring its height.
 - A reflow captures the current midpoint, measures a new snapshot, and restores the captured location or latest explicit target. The settings drawer stays open while this happens.
 - `src/reader/transaction.ts` owns the pending semantic target and the capture, measurement, and application phases. Document, layout, and navigation identities reject stale results.
 - The browser's application acknowledgment carries the midpoint and visible end together. Accepting it consumes the target and updates the position and AI boundary.
 - In continuous mode, the browser captures the image at the viewport midpoint, or a nearby visible text position. It restores a logical location by resolving it against the current document and centering it within scroll bounds.
-- An acknowledgment without a viewport sample completes continuous placement without replacing or saving the last observed position. The reader keeps a conservative AI boundary until a valid observation arrives.
+- An acknowledgment without a viewport sample records the displayed chapter without replacing or saving the last observed position. The reader keeps a conservative AI boundary until a valid observation arrives.
 - If a continuous target cannot be resolved, the browser reports a failed resolution. The reader ends that operation without recording it as a successful placement.
 - Paginated mode currently uses a target-specific fallback when geometry cannot be sampled; its behavior is outside the continuous-mode redesign.
 - Opening AI requests an immediate viewport sample, including for selected text. If the sample is unavailable, stale, or times out, the spoiler boundary falls back to chapter 0, offset 0.

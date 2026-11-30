@@ -89,6 +89,29 @@ describe('resolveTarget', () => {
     });
   });
 
+  it('resolves paginated chapter-end targets to the last page owned by that chapter', () => {
+    assert.deepEqual(resolveTarget({ kind: 'chapter-end', chapterIndex: 1 }, 'paginated', snapshot), {
+      mode: 'paginated', page: 3, matched: true,
+    });
+  });
+
+  it('resolves boundary starts at top and chapter ends at the measured scroll limit', () => {
+    assert.deepEqual(resolveTarget({ kind: 'chapter-boundary-start', chapterIndex: 1 }, 'continuous', snapshot), {
+      mode: 'continuous', command: { type: 'scroll', top: 800, alignment: 'top' }, matched: true,
+    });
+    const bounded = createLayoutSnapshot({
+      pages: [], chapterStarts: [], chapterLengths: [10], continuousChapterStarts: [0],
+      continuousScrollLimit: 432,
+    });
+    assert.deepEqual(resolveTarget({ kind: 'chapter-end', chapterIndex: 0 }, 'continuous', bounded), {
+      mode: 'continuous', command: { type: 'scroll', top: 432, alignment: 'top' }, matched: true,
+    });
+    assert.equal(resolveTarget({ kind: 'chapter-end', chapterIndex: 1 }, 'continuous', bounded).matched, false);
+    assert.deepEqual(resolveTarget({ kind: 'chapter-boundary-start', chapterIndex: 1 }, 'paginated', snapshot), {
+      mode: 'paginated', page: 2, matched: true,
+    });
+  });
+
   it('uses target-specific chapter-start fallbacks, never a prior saved location', () => {
     const missingAnchor: SemanticTarget = { kind: 'anchor', chapterIndex: 2, name: 'absent' };
     assert.deepEqual(resolveTarget(missingAnchor, 'paginated', snapshot), { mode: 'paginated', page: 4, matched: false });

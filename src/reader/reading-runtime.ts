@@ -37,6 +37,15 @@ function load(id){
     .replace(/<(?=\/script|!--)/gi, '\\x3c');
 }
 
-export function readerRuntimeOptions(pageDirection: ReaderOptions['pageDirection'], documentId = ''): ReaderOptions {
-  return { pageDirection, documentId, ...config.pagination };
+export function readerRuntimeOptions(
+  pageDirection: ReaderOptions['pageDirection'],
+  documentId = '',
+  initialChapter?: number,
+): ReaderOptions {
+  return {
+    pageDirection, documentId, initialChapter,
+    boundaryDurationMs: config.reader.chapterBoundaryDurationMs,
+    boundaryPauseMs: config.reader.chapterBoundaryPauseMs,
+    ...config.pagination,
+  };
 }

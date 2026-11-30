@@ -25,7 +25,7 @@ export interface AiSelection {
 }
 export type Destination =
   | { kind: 'page'; page: number }
-  | { kind: 'scroll'; top: number; alignment?: 'center' }
+  | { kind: 'scroll'; top: number; alignment?: 'top' | 'center' }
   | { kind: 'offset'; chapterIndex: number; offset: number; alignment: 'top' | 'center' }
   | { kind: 'image'; location: Extract<LogicalLocation, { kind: 'image' }> };
 
@@ -75,6 +75,8 @@ interface ReaderState {
   visibleEndText: ReadingPosition | null;
   pendingAiLimit: ReadingPosition | null;
   visibleChapter: number;
+  /** Last semantically placed continuous target when no browser sample was available. */
+  displayedTarget: SemanticTarget | null;
   aiSelection: AiSelection | null;
   begin(options: {
     chapterIndex: number;
@@ -122,6 +124,7 @@ interface ReaderState {
   gotoOffset(chapterIndex: number, offset: number, chapterStart?: boolean): void;
   gotoAnchor(name: string, chapterIndex: number): void;
   gotoImage(location: Extract<LogicalLocation, { kind: 'image' }>): void;
+  crossChapterBoundary(direction: -1 | 1, identity: Identity, readableIndices: readonly number[]): boolean;
   currentChapter(): number;
   toggleChrome(): void;
   setAiSelection(selection: AiSelection | null): void;
@@ -150,8 +153,23 @@ function observationPatch(observation: ReaderObservation): Partial<ReaderState> 
   };
 }
 
+function semanticTargetChapter(target: SemanticTarget, fallback: number): number {
+  if (target.kind === 'location') return target.location.chapterIndex;
+  if (target.kind === 'page') return fallback;
+  return target.chapterIndex;
+}
+
 function safeTextLocation(chapterIndex: number, charOffset = 0): LogicalLocation {
   return { kind: 'text', chapterIndex, charOffset: Math.max(0, charOffset) };
+}
+
+function earlierLimit(
+  current: ReadingPosition | null,
+  candidate: ReadingPosition,
+): ReadingPosition {
+  if (!current || candidate.chapterIndex < current.chapterIndex
+    || (candidate.chapterIndex === current.chapterIndex && candidate.charOffset < current.charOffset)) return candidate;
+  return current;
 }
 
 function targetLimit(state: ReaderState, target: SemanticTarget): ReadingPosition {
@@ -347,11 +365,14 @@ const layoutKeys: (keyof ReaderPreferences)[] = [
 export const useReader = create<ReaderState>((set, get) => {
   function navigate(target: SemanticTarget, animate = false, direction: 1 | -1 = 1) {
     const state = get();
-    const targetChapter = target.kind === 'chapter-start' || target.kind === 'anchor'
+    const targetChapter = target.kind === 'chapter-start' || target.kind === 'chapter-boundary-start' || target.kind === 'chapter-end' || target.kind === 'anchor'
       ? target.chapterIndex
       : target.kind === 'location' ? target.location.chapterIndex : null;
-    const chapterMeasured = targetChapter === null || state.appliedPreferences.readingMode !== 'paginated'
-      || (state.layoutSnapshot !== null && state.layoutSnapshot.chapterStarts[targetChapter] != null);
+    const chapterMeasured = targetChapter === null || (state.layoutSnapshot !== null && (
+      state.appliedPreferences.readingMode === 'continuous'
+        ? state.layoutSnapshot.continuousChapterStarts[targetChapter] != null
+        : state.layoutSnapshot.chapterStarts[targetChapter] != null
+    ));
     const snapshotReady =
       (state.transaction.phase === 'following' || state.transaction.phase === 'applying') &&
       state.layoutSnapshot !== null && chapterMeasured;
@@ -401,6 +422,7 @@ export const useReader = create<ReaderState>((set, get) => {
     visibleEndText: null,
     pendingAiLimit: null,
     visibleChapter: 0,
+    displayedTarget: null,
     aiSelection: null,
     begin({ chapterIndex, preferences, saved }) {
       const location: LogicalLocation = saved
@@ -421,6 +443,7 @@ export const useReader = create<ReaderState>((set, get) => {
         visibleEnd: null,
         visibleEndText: null,
         visibleChapter: chapterIndex,
+        displayedTarget: null,
         paging: { page: 1, pages: null },
         priorPage: 1,
         localTurn: null,
@@ -475,9 +498,11 @@ export const useReader = create<ReaderState>((set, get) => {
         ...(changed
           ? {
               localTurn: null,
-              pendingAiLimit: transaction.target
-                ? targetLimit(state, transaction.target)
-                : targetLimit(state, { kind: 'location', location: state.location }),
+              pendingAiLimit: earlierLimit(
+                state.pendingAiLimit,
+                targetLimit(state, state.displayedTarget ?? transaction.target
+                  ?? { kind: 'location', location: state.location }),
+              ),
             }
           : {}),
         ...(transaction.phase !== 'capturing' ? { appliedPreferences: preferences } : {}),
@@ -493,14 +518,16 @@ export const useReader = create<ReaderState>((set, get) => {
         transaction: reduceTransaction(state.transaction, {
           type: 'document-changed',
           documentId,
-          target: state.transaction.target ?? { kind: 'location', location: state.location },
+          target: state.transaction.target ?? state.displayedTarget ?? { kind: 'location', location: state.location },
         }),
         appliedPreferences: state.preferences,
         layoutSnapshot: null,
         fontReady: false,
-        pendingAiLimit: state.transaction.target
-          ? targetLimit(state, state.transaction.target)
-          : targetLimit(state, { kind: 'location', location: state.location }),
+        pendingAiLimit: earlierLimit(
+          state.pendingAiLimit,
+          targetLimit(state, state.displayedTarget ?? state.transaction.target
+            ?? { kind: 'location', location: state.location }),
+        ),
       });
     },
     capturePosition(identity, location) {
@@ -532,8 +559,13 @@ export const useReader = create<ReaderState>((set, get) => {
         type: 'captured',
         ...identity,
         location: location ?? fallback,
+        ...(location === null && state.displayedTarget ? { semanticTarget: state.displayedTarget } : {}),
       });
-      if (transaction !== state.transaction) set({ transaction, appliedPreferences: state.preferences });
+      if (transaction !== state.transaction) set({
+        transaction,
+        appliedPreferences: state.preferences,
+        ...(location !== null ? { displayedTarget: null } : {}),
+      });
     },
     invalidateLayout(identity, pendingDragPage) {
       const state = get();
@@ -549,9 +581,11 @@ export const useReader = create<ReaderState>((set, get) => {
         transaction,
         localTurn: null,
         deferPageUntilApplied: pendingDragPage !== undefined || state.deferPageUntilApplied,
-        pendingAiLimit: transaction.target
-          ? targetLimit(state, transaction.target)
-          : targetLimit(state, { kind: 'location', location: state.location }),
+        pendingAiLimit: earlierLimit(
+          state.pendingAiLimit,
+          targetLimit(state, state.displayedTarget ?? transaction.target
+            ?? { kind: 'location', location: state.location }),
+        ),
       });
     },
     acceptLayoutMeasurement(identity, measurement) {
@@ -611,7 +645,7 @@ export const useReader = create<ReaderState>((set, get) => {
         return false;
       const patch = observationPatch(observation);
       if (!patch) return false;
-      set({ ...patch, pendingAiLimit: null });
+      set({ ...patch, displayedTarget: null, pendingAiLimit: null });
       return true;
     },
     acknowledgeApplied(identity, observation, progress) {
@@ -622,9 +656,10 @@ export const useReader = create<ReaderState>((set, get) => {
         !state.transaction.target
       )
         return false;
+      const unsampledSemanticPlacement = !observation && state.displayedTarget !== null;
       const continuousWithoutObservation =
         state.appliedPreferences.readingMode === 'continuous' && !observation;
-      if (!observation && !continuousWithoutObservation) {
+      if (!observation && !continuousWithoutObservation && !unsampledSemanticPlacement) {
         observation = fallbackObservation(state, state.transaction.target);
       }
       const transaction = reduceTransaction(state.transaction, { type: 'applied', ...identity });
@@ -644,8 +679,16 @@ export const useReader = create<ReaderState>((set, get) => {
           : state.paging;
       set({
         ...observed,
+        ...(continuousWithoutObservation
+          ? {
+              visibleChapter: semanticTargetChapter(state.transaction.target, state.visibleChapter),
+              displayedTarget: state.transaction.target,
+            }
+          : unsampledSemanticPlacement
+            ? { visibleChapter: semanticTargetChapter(state.displayedTarget!, state.visibleChapter) }
+            : { displayedTarget: null }),
         transaction,
-        pendingAiLimit: continuousWithoutObservation ? state.pendingAiLimit : null,
+        pendingAiLimit: continuousWithoutObservation || unsampledSemanticPlacement ? state.pendingAiLimit : null,
         deferPageUntilApplied: false,
         initialPositionApplied: true,
         paging,
@@ -726,10 +769,13 @@ export const useReader = create<ReaderState>((set, get) => {
         state.localTurn?.pending
       )
         return false;
-      if (!state.pendingAiLimit && sameObservation(state, { location, fraction, visibleEnd, visibleEndText }))
+      if (!state.pendingAiLimit && sameObservation(state, { location, fraction, visibleEnd, visibleEndText })) {
+        if (state.displayedTarget) set({ displayedTarget: null });
         return false;
+      }
       set({
         location,
+        displayedTarget: null,
         locationFraction: fraction,
         visibleChapter: location.chapterIndex,
         pendingAiLimit: null,
@@ -774,6 +820,23 @@ export const useReader = create<ReaderState>((set, get) => {
     },
     gotoImage(location) {
       navigate({ kind: 'location', location });
+    },
+    crossChapterBoundary(direction, identity, readableIndices) {
+      const state = get();
+      if (!matchesIdentity(state.transaction, identity)
+        || state.transaction.phase !== 'following'
+        || state.appliedPreferences.readingMode !== 'continuous'
+        || state.localTurn?.pending) return false;
+      const current = state.visibleChapter;
+      const ordered = [...new Set(readableIndices.filter(Number.isSafeInteger))].sort((a, b) => a - b);
+      const currentPosition = ordered.indexOf(current);
+      if (currentPosition < 0) return false;
+      const neighbor = ordered[currentPosition + direction];
+      if (neighbor === undefined) return false;
+      navigate(direction > 0
+        ? { kind: 'chapter-boundary-start', chapterIndex: neighbor }
+        : { kind: 'chapter-end', chapterIndex: neighbor });
+      return true;
     },
     currentChapter() {
       const state = get();

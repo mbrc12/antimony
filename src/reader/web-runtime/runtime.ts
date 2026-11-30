@@ -7,6 +7,7 @@
  */
 
 import { resolveGesture } from './gesture';
+import { ContinuousBoundaryController } from './continuous-boundary';
 import {
   cleanText,
   digestState,
@@ -32,6 +33,12 @@ export interface ReaderOptions {
   documentId: string;
   /** Page-turn axis, mirroring the host's stored reading flow. */
   pageDirection: PageDirection;
+  /** Spine item shown before the first continuous layout. */
+  initialChapter?: number;
+  /** Outward drag time required to cross a continuous chapter boundary. */
+  boundaryDurationMs: number;
+  /** Gaps between touch updates beyond this do not count as dragging. */
+  boundaryPauseMs: number;
   /** Slide page-turn duration in milliseconds. */
   slideMs: number;
   /** Crossfade page-turn duration in milliseconds. */
@@ -130,6 +137,15 @@ interface Appearance {
   tintMatrix: string | null;
 }
 
+interface LayoutPreparation {
+  layoutRevision: number;
+  navigationRevision: number;
+  flow: FlowState;
+  vars: Record<string, string>;
+  font: { faces: string; stack: string };
+  windowChapter?: number;
+}
+
 interface ImageEntry {
   path: string;
   dataUrl: string;
@@ -213,8 +229,8 @@ export type ReaderMessage =
   | { type: 'geometryChanged'; layoutRevision: number; pendingDragPage?: number }
   | { type: 'observationRequested'; requestId: number; observation: ReaderObservation | null }
   | { type: 'motionFinished'; requestId: number }
+  | { type: 'chapterBoundary'; direction: -1 | 1 }
   | { type: 'progress'; progress: ReadingProgress }
-  | { type: 'visibleImages'; paths: string[] }
   | {
       type: 'pageTurn';
       phase: 'start' | 'settled';
@@ -284,14 +300,7 @@ export interface ReaderApi {
   capturePosition(identity: { layoutRevision: number; navigationRevision: number }): void;
   requestObservation(request: { requestId: number }): void;
   finishMotion(request: { requestId: number }): void;
-  prepareLayout(command: {
-    layoutRevision: number;
-    navigationRevision: number;
-    flow: FlowState;
-    vars: Record<string, string>;
-    font: { faces: string; stack: string };
-    windowChapter?: number;
-  }): void;
+  prepareLayout(command: LayoutPreparation): void;
   digestLength(): number;
   selectionDigest(): DigestRange | null;
 }
@@ -311,6 +320,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
   const root = document.documentElement;
   const viewport = must(document.getElementById('reader-scroll'));
   const content = must(document.getElementById('reader-content'));
+  const boundaryIndicator = document.getElementById('reader-boundary-progress');
+  const boundaryArc = boundaryIndicator?.querySelector<SVGCircleElement>('.boundary-arc') ?? null;
   root.dataset.pageDirection = options.pageDirection;
   const fontSheet = must(document.getElementById('reader-font')) as HTMLStyleElement;
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -705,6 +716,8 @@ export function installReader(options: ReaderOptions): ReaderApi {
     if (emitMeasurement) post({ type: 'pages', ...lastPageMeasurement });
   }
 
+  let continuousChapterLengths: number[] | null = null;
+
   function measureContinuousLayout(): void {
     const sections = queryAll<HTMLElement>(content, '[data-chapter]');
     const chapterCount = sections.reduce(
@@ -712,21 +725,25 @@ export function installReader(options: ReaderOptions): ReaderApi {
       0,
     );
     const chapterStarts = new Array<number | null>(chapterCount).fill(null);
-    const lengths = new Array<number>(chapterCount).fill(0);
+    if (!continuousChapterLengths) {
+      continuousChapterLengths = new Array<number>(chapterCount).fill(0);
+      for (const section of sections) {
+        const digest = digestState();
+        walkDigest(section, digest, (node, state) => state.add(cleanText(node.nodeValue ?? '')));
+        continuousChapterLengths[Number(section.dataset.chapter)] = digest.length;
+      }
+    }
     const anchors: ContinuousAnchor[] = [];
     const topPadding = parseFloat(getComputedStyle(document.body).paddingTop) || 0;
     const scrollTop = scrolling().scrollTop;
     for (const section of sections) {
+      if (section.hidden) continue;
       const chapterIndex = Number(section.dataset.chapter);
       const sectionRects = Array.from(section.getClientRects()).filter((rect) => rect.width || rect.height);
       const sectionRect = sectionRects[0] || section.getBoundingClientRect();
       if (sectionRect.width || sectionRect.height) {
         chapterStarts[chapterIndex] = Math.max(0, scrollTop + sectionRect.top - topPadding);
       }
-      const digest = digestState();
-      walkDigest(section, digest, (node, state) => state.add(cleanText(node.nodeValue ?? '')));
-      lengths[chapterIndex] = digest.length;
-
       const seen = new Set<string>();
       const elements: Element[] = [
         ...(matchesSelector(section, '[id], [name]') ? [section] : []),
@@ -747,12 +764,13 @@ export function installReader(options: ReaderOptions): ReaderApi {
     post({
       type: 'continuousLayout',
       layoutRevision,
-      measurement: { chapterStarts, chapterLengths: lengths, anchors, scrollTop, scrollLimit: scrollLimit() },
+      measurement: { chapterStarts, chapterLengths: continuousChapterLengths, anchors, scrollTop, scrollLimit: scrollLimit() },
     });
   }
 
   let fontLayoutPending = false;
   let preparationId = 0;
+  let pendingContinuousPreparation: LayoutPreparation | null = null;
   function measure(): void {
     if (fontLayoutPending) return;
     measuring = true;
@@ -785,6 +803,18 @@ export function installReader(options: ReaderOptions): ReaderApi {
   let stableLocation: ReaderLocation | null = null;
   let turnId = 0;
   let activeMotion: ActiveMotion | null = null;
+  const continuousBoundary = new ContinuousBoundaryController({
+    durationMs: options.boundaryDurationMs,
+    pauseMs: options.boundaryPauseMs,
+  });
+  let continuousTouchId: number | null = null;
+  let completedContinuousTouchId: number | null = null;
+
+  function cancelContinuousTouch(): void {
+    continuousBoundary.cancel();
+    continuousTouchId = null;
+    if (boundaryIndicator) boundaryIndicator.hidden = true;
+  }
   let pendingDragPage: number | null = null;
   let lastAnimKey = -1;
   let navigationRevision = 0;
@@ -850,8 +880,6 @@ export function installReader(options: ReaderOptions): ReaderApi {
       rebaseChapterWindow(destinationChapter, currentPage);
     flushDeferredImageSets();
     if (localId != null) emitDeferredGeometryChanged();
-    emitVisibleImages();
-    scheduleVisibleImages();
     postLocation();
     flushGeometryChanged();
     if (localId == null && queuedTurn?.awaitingReflow) queuedTurn.awaitingReflow = false;
@@ -1040,40 +1068,6 @@ export function installReader(options: ReaderOptions): ReaderApi {
 
   let geometryFrame: number | null = null;
   let geometryDeferred = false;
-  let visibleImagesFrame: number | null = null;
-  let lastVisibleImagePaths: string | null = null;
-
-  function emitVisibleImages(): void {
-    const viewportRect = viewport.getBoundingClientRect();
-    const left = Math.max(0, viewportRect.left);
-    const right = Math.min(window.innerWidth, viewportRect.right);
-    const top = paginated() ? Math.max(0, viewportRect.top) : 0;
-    const bottom = paginated() ? Math.min(window.innerHeight, viewportRect.bottom) : window.innerHeight;
-    const paths: string[] = [];
-    const seen = new Set<string>();
-    for (const image of Array.from(document.images)) {
-      const path = image.getAttribute('data-src');
-      if (!path || image.getAttribute('data-image-loading') !== 'true' || seen.has(path)) continue;
-      const rect = image.getBoundingClientRect();
-      if (!(rect.width > 0 && rect.height > 0)) continue;
-      if (rect.right <= left || rect.left >= right || rect.bottom <= top || rect.top >= bottom) continue;
-      seen.add(path);
-      paths.push(path);
-    }
-    const key = JSON.stringify([layoutRevision, navigationRevision, paths]);
-    if (key === lastVisibleImagePaths) return;
-    lastVisibleImagePaths = key;
-    post({ type: 'visibleImages', paths });
-  }
-
-  function scheduleVisibleImages(): void {
-    if (visibleImagesFrame != null) return;
-    visibleImagesFrame = requestAnimationFrame(() => {
-      visibleImagesFrame = null;
-      emitVisibleImages();
-    });
-  }
-
   function scheduleGeometryChanged(): void {
     if ((queuedTurn || drag) && paginated()) geometryCapturePending = true;
     if (queuedTurn && geometryRequestPosted) return;
@@ -1128,19 +1122,13 @@ export function installReader(options: ReaderOptions): ReaderApi {
 
   function setChapterWindow(activeChapter: number | undefined, mode: ReadingMode): number | null {
     const sections = queryAll<HTMLElement>(content, '[data-chapter]');
-    if (mode === 'continuous') {
-      for (const section of sections) {
-        section.hidden = false;
-        section.dataset.windowVisible = 'true';
-      }
-      activeWindowChapter = null;
-      return null;
-    }
     const readable = sections.map((section) => Number(section.dataset.chapter));
-    const requested = activeChapter ?? readable[0] ?? 0;
+    const requested = activeChapter ?? activeWindowChapter ?? readable[0] ?? 0;
     const position = readable.indexOf(requested);
     const active = position < 0 ? (readable[0] ?? null) : readable[position];
-    const selected = position < 0 ? readable.slice(0, 2) : readable.slice(Math.max(0, position - 1), position + 2);
+    const selected = mode === 'continuous'
+      ? (active == null ? [] : [active])
+      : position < 0 ? readable.slice(0, 2) : readable.slice(Math.max(0, position - 1), position + 2);
     const visible = new Set(selected);
     activeWindowChapter = active;
     for (const section of sections) {
@@ -1162,7 +1150,15 @@ export function installReader(options: ReaderOptions): ReaderApi {
     const section = queryAll<HTMLElement>(content, '[data-chapter]')
       .find((candidate) => Number(candidate.dataset.chapter) === chapter);
     return !section || queryAll<HTMLImageElement>(section, 'img')
-      .every((image) => image.getAttribute('data-image-loading') !== 'true');
+      .every((image) => image.getAttribute('data-image-loading') !== 'true'
+        && (!image.getAttribute('src') || image.complete !== false));
+  }
+
+  function resumeContinuousPreparation(): void {
+    const command = pendingContinuousPreparation;
+    if (!command) return;
+    const chapter = command.windowChapter ?? activeWindowChapter;
+    if (chapter == null || chapterImagesReady(chapter)) prepareLayout(command);
   }
 
   function turnReady(page: number): boolean {
@@ -1190,14 +1186,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
     renderPage(page, root.dataset.pageTransition, pending.id);
   }
 
-  function prepareLayout(command: {
-    layoutRevision: number;
-    navigationRevision: number;
-    flow: FlowState;
-    vars: Record<string, string>;
-    font: { faces: string; stack: string };
-    windowChapter?: number;
-  }): void {
+  function prepareLayout(command: LayoutPreparation): void {
     const { layoutRevision: nextLayout, navigationRevision: nextNavigation, flow, vars, font, windowChapter } = command;
     if (
       !Number.isSafeInteger(nextLayout) ||
@@ -1206,6 +1195,13 @@ export function installReader(options: ReaderOptions): ReaderApi {
       nextNavigation < navigationRevision
     )
       return;
+    cancelContinuousTouch();
+    const targetChapter = windowChapter ?? activeWindowChapter;
+    if (flow.readingMode === 'continuous' && targetChapter != null && !chapterImagesReady(targetChapter)) {
+      pendingContinuousPreparation = command;
+      return;
+    }
+    pendingContinuousPreparation = null;
     layoutRevision = nextLayout;
     navigationRevision = nextNavigation;
     stableLocation = null;
@@ -1249,6 +1245,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
     const { layoutRevision: captureLayout, navigationRevision: captureNavigation } = identity;
     if (!Number.isSafeInteger(captureLayout) || !Number.isSafeInteger(captureNavigation)
       || captureLayout < layoutRevision || captureNavigation < navigationRevision) return;
+    cancelContinuousTouch();
     if (drag) endTouch(true);
     if (queuedTurn && geometryCapturePending && captureNavigation >= navigationRevision) {
       queuedTurn.awaitingReflow = true;
@@ -1587,8 +1584,6 @@ export function installReader(options: ReaderOptions): ReaderApi {
     pagePlaced = true;
     hasPlacedPage = true;
     reveal();
-    emitVisibleImages();
-    scheduleVisibleImages();
     post({
       type: 'resolutionFailed',
       commandRevision: revision ?? navigationRevision,
@@ -2007,6 +2002,87 @@ export function installReader(options: ReaderOptions): ReaderApi {
     );
   }
 
+  function boundaryInput(touch: TouchPoint, touchCount: number) {
+    return {
+      x: touch.clientX,
+      y: touch.clientY,
+      scrollTop: scrolling().scrollTop,
+      maxScroll: scrollLimit(),
+      timeMs: performance.now(),
+      touchCount,
+      selecting: window.getSelection()?.isCollapsed === false,
+    };
+  }
+
+  function updateContinuousBoundary(touch: TouchPoint, touchCount: number): void {
+    continuousBoundary.update(boundaryInput(touch, touchCount));
+    const progress = continuousBoundary.progress();
+    if (!progress) {
+      if (boundaryIndicator) boundaryIndicator.hidden = true;
+      return;
+    }
+    const chapters = queryAll<HTMLElement>(content, '[data-chapter]')
+      .map((section) => Number(section.dataset.chapter));
+    const index = activeWindowChapter == null ? -1 : chapters.indexOf(activeWindowChapter);
+    const direction = progress.direction === 'next' ? 1 : -1;
+    if (index < 0 || chapters[index + direction] == null) {
+      cancelContinuousTouch();
+      return;
+    }
+    if (boundaryIndicator) boundaryIndicator.hidden = false;
+    if (boundaryArc) boundaryArc.style.strokeDashoffset = String(1 - progress.fraction);
+    if (!continuousBoundary.takeCompleted()) return;
+    completedContinuousTouchId = continuousTouchId;
+    cancelContinuousTouch();
+    post({ type: 'chapterBoundary', direction });
+  }
+
+  document.addEventListener('touchstart', (event) => {
+    if (paginated() || !pagePlaced || fontLayoutPending || pendingContinuousPreparation || root.dataset.pending != null)
+      return;
+    if (event.touches.length !== 1) {
+      cancelContinuousTouch();
+      return;
+    }
+    const touch = event.touches[0];
+    continuousTouchId = touch.identifier;
+    continuousBoundary.begin(boundaryInput(touch, event.touches.length));
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (event) => {
+    if (continuousTouchId == null) return;
+    const touch = Array.from(event.touches).find((item) => item.identifier === continuousTouchId);
+    if (!touch || event.touches.length !== 1) {
+      cancelContinuousTouch();
+      return;
+    }
+    updateContinuousBoundary(touch, event.touches.length);
+  }, { passive: true });
+
+  document.addEventListener('touchend', (event) => {
+    if (completedContinuousTouchId != null) {
+      const released = Array.from(event.changedTouches ?? []).find((item) => item.identifier === completedContinuousTouchId);
+      if (released) {
+        suppressedClicks.push({ x: released.clientX, y: released.clientY, expires: performance.now() + 450 });
+        completedContinuousTouchId = null;
+      } else if (!event.touches.length) {
+        completedContinuousTouchId = null;
+      }
+    }
+    if (continuousTouchId == null) return;
+    const touch = Array.from(event.changedTouches ?? []).find((item) => item.identifier === continuousTouchId);
+    if (!touch) {
+      if (!event.touches.length) cancelContinuousTouch();
+      return;
+    }
+    updateContinuousBoundary(touch, 1);
+    cancelContinuousTouch();
+  });
+  document.addEventListener('touchcancel', () => {
+    completedContinuousTouchId = null;
+    cancelContinuousTouch();
+  });
+
   document.addEventListener(
     'touchstart',
     (event) => {
@@ -2122,15 +2198,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
   window.addEventListener(
     'scroll',
     () => {
-      if (!paginated()) {
-        post({ type: 'progress', progress: continuousProgress() });
-        postLocation();
-        scheduleVisibleImages();
-      }
+      if (!paginated()) postLocation();
     },
     { passive: true },
   );
   window.addEventListener('resize', () => {
+    cancelContinuousTouch();
     if (paginated() && hasPlacedPage) {
       const motion = activeMotion;
       const committedTarget = motion && (motion.localId != null || motion.dragged) ? motion.page : null;
@@ -2158,21 +2231,20 @@ export function installReader(options: ReaderOptions): ReaderApi {
     image.addEventListener('load', () => {
       image.removeAttribute('data-image-loading');
       const visible = imageAffectsVisibleLayout(image);
-      if (visible) scheduleGeometryChanged();
-      scheduleVisibleImages();
+      if (visible && !pendingContinuousPreparation) scheduleGeometryChanged();
+      resumeContinuousPreparation();
       if (!visible) resumeQueuedTurn();
     });
     image.addEventListener('error', () => {
       image.removeAttribute('data-image-loading');
       const visible = imageAffectsVisibleLayout(image);
-      if (visible) scheduleGeometryChanged();
-      scheduleVisibleImages();
+      if (visible && !pendingContinuousPreparation) scheduleGeometryChanged();
+      resumeContinuousPreparation();
       if (!visible) resumeQueuedTurn();
     });
   }
 
   function imageAffectsVisibleLayout(image: HTMLImageElement): boolean {
-    if (!paginated()) return true;
     const chapter = chapterOf(image);
     if (chapter < 0) return true;
     return queryAll<HTMLElement>(content, '[data-chapter]')
@@ -2206,7 +2278,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
       for (const path of paths) {
         for (const image of imagesByPath.get(path) ?? []) image.removeAttribute('data-image-loading');
       }
-      scheduleVisibleImages();
+      resumeContinuousPreparation();
       resumeQueuedTurn();
     },
     setImages(entries: ImageEntry[]): Promise<void[]> {
@@ -2227,6 +2299,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
     resolveImage,
     requestObservation,
     finishMotion({ requestId }): void {
+      cancelContinuousTouch();
       if (queuedTurn) {
         queuedTurn = null;
         geometryCapturePending = false;
@@ -2253,6 +2326,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
       alignment?: Alignment,
     ): void {
       if (paginated() || !acceptNavigation(revision)) return;
+      cancelContinuousTouch();
       const targetTop = Number(top) || 0;
       const centeredTop = alignment === 'center' ? targetTop - visibleViewportMidpoint() : targetTop;
       scrolling().scrollTop = clamp(centeredTop, 0, scrollLimit());
@@ -2263,8 +2337,6 @@ export function installReader(options: ReaderOptions): ReaderApi {
       else stableLocation = sampled?.observation.location ?? null;
       reveal();
       emitDeferredGeometryChanged();
-      emitVisibleImages();
-      scheduleVisibleImages();
       if (commandRevision != null)
         post({
           type: 'scrollApplied',
@@ -2291,6 +2363,7 @@ export function installReader(options: ReaderOptions): ReaderApi {
   };
   host.__reader = api;
   if (root.dataset.hyphenate === 'false') stripHyphens();
+  setChapterWindow(options.initialChapter, paginated() ? 'paginated' : 'continuous');
   // Force initial style/layout with the embedded font faces before awaiting the
   // font set; this makes fonts.ready cover the face used for the first map.
   content.getBoundingClientRect();

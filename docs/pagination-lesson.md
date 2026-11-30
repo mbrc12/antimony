@@ -12,7 +12,7 @@
 
 1. Antimony reads the EPUB's spine, the ordered list of content files. It prepares each readable chapter as HTML.
 2. It wraps each chapter in a section with a chapter index. These indices preserve the relationship between rendered content and the EPUB's reading order.
-3. It combines the sections into one HTML document. Paginated mode lays out the current section and its readable neighbors. Continuous mode lays out all sections.
+3. It combines the sections into one HTML document. Paginated mode lays out the current section and its readable neighbors. Continuous mode lays out the current section only.
 4. Image references are retained as paths for later delivery. Known dimensions provide layout hints, but an image can still change its box when it loads.
 5. The selected reader font and layout settings determine how the document should be rendered. A different font or viewport can change the page boundaries without changing the book's text.
 

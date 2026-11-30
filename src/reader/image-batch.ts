@@ -60,38 +60,28 @@ export function chapterImageBatchResult(args: {
   cap?: number;
   /** Paths already delivered or known unavailable in the current document. */
   excludedPaths?: ReadonlySet<string>;
-  /** Arbitrary paths to try before the chapter neighborhood. */
-  priorityPaths?: readonly string[];
 }): ImageBatchResult {
-  const { meta, imageChapters, readImage, chapters, cap = 12, excludedPaths, priorityPaths = [] } = args;
+  const { meta, imageChapters, readImage, chapters, cap = 12, excludedPaths } = args;
   const entries: ImageBatchEntry[] = [];
   const unavailablePaths: string[] = [];
   const seen = new Set(excludedPaths);
   if (cap <= 0) return { entries, unavailablePaths };
-  for (const path of priorityPaths) {
-    if (entries.length >= cap) return { entries, unavailablePaths };
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const source = readImage(path);
-    const delivered = source ? deliveredImage(meta, path, source) : undefined;
-    if (!delivered) {
-      unavailablePaths.push(path);
-      continue;
-    }
-    entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
-  }
   for (const chapter of chapters) {
     for (const [path, owners] of imageChapters) {
       if (entries.length >= cap) return { entries, unavailablePaths };
       if (seen.has(path) || !owners.has(chapter)) continue;
       seen.add(path);
-      const source = readImage(path);
-      const delivered = source ? deliveredImage(meta, path, source) : undefined;
-      if (!delivered) {
-        unavailablePaths.push(path);
-        continue;
+      try {
+        const source = readImage(path);
+        const delivered = source ? deliveredImage(meta, path, source) : undefined;
+        if (delivered) {
+          entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
+          continue;
+        }
+      } catch {
+        // A failed image must not stop the rest of the chapter from loading.
       }
-      entries.push({ path, dataUrl: `data:${delivered.mediaType};base64,${fromByteArray(delivered.bytes)}` });
+      unavailablePaths.push(path);
     }
   }
   return { entries, unavailablePaths };

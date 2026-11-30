@@ -19,6 +19,15 @@ test('the book strip and chapter list include the same linear HTML spine items',
   assert.deepEqual(indices, spineChapters(meta, files).map((chapter) => chapter.index));
 });
 
+test('chapter images do not retain browser lazy loading', () => {
+  const meta = { spine: [{ index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true }], languages: [], toc: [], manifest: {} } as unknown as BookMeta;
+  const html = '<html><body><img src="image.jpg" loading="lazy"><img src="data:image/png;base64,AA==" loading=lazy></body></html>';
+  const book = buildWholeBook({ meta, files: { 'a.xhtml': new TextEncoder().encode(html) } });
+  assert.doesNotMatch(book.body, /\sloading\s*=/);
+  assert.match(book.body, /data-src="image.jpg"/);
+  assert.match(book.body, /src="data:image\/png;base64,AA=="/);
+});
+
 test('image dimensions reserve aspect ratio without duplicating inline styles', () => {
   const spine: SpineItem[] = [
     { index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true },
@@ -31,6 +40,22 @@ test('image dimensions reserve aspect ratio without duplicating inline styles', 
   assert.match(book.body, /width="300" height="200"/);
   assert.match(book.body, /style="width: 100%; height: auto; aspect-ratio: 300 \/ 200"/);
   assert.equal((book.body.match(/\sstyle=/g) ?? []).length, 1);
+});
+
+test('image preparation never reads lazy image entries for dimensions', () => {
+  const meta = { spine: [{ index: 0, id: 'a', href: 'a.xhtml', path: 'a.xhtml', mediaType: 'application/xhtml+xml', properties: [], linear: true, resolved: true }], languages: [], toc: [], manifest: {} } as unknown as BookMeta;
+  const html = '<html><body><img src="lazy.jpg" width="300" height="200"><img src="missing.jpg"></body></html>';
+  let readCount = 0;
+  const book = buildWholeBook({
+    meta,
+    files: { 'a.xhtml': new TextEncoder().encode(html) },
+    readImage: () => { readCount++; throw new Error('must stay lazy'); },
+  });
+
+  assert.equal(readCount, 0);
+  assert.match(book.body, /data-src="lazy.jpg"[^>]*width="300" height="200"[^>]*aspect-ratio: 300 \/ 200/);
+  assert.match(book.body, /data-src="missing.jpg"/);
+  assert.deepEqual([...book.imageChapters.keys()], ['lazy.jpg', 'missing.jpg']);
 });
 
 test('image reservation preserves publisher aspect ratio and multiline styles', () => {

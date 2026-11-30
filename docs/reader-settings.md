@@ -21,15 +21,17 @@
 - Paginated mode adds two choices:
   - Swipe direction: left or right for Horizontal, up or down for Vertical.
   - Page turn: Slide moves the page strip. Fast fade blends the outgoing page into the incoming page where View Transitions are available. Instant skips the animation. Reduce Motion skips page-turn animation.
-- The reader loads the whole book into one browser document. Paginated mode lays out the current readable spine item and its neighbors. Continuous mode lays out the whole document.
+- The reader loads the whole book into one browser document. Paginated mode lays out the current readable spine item and its neighbors. Continuous mode lays out only the current item.
 - The toolbar shows the page number within the current spine item and a separate percentage for the book. Chapter and anchor navigation use chapter-scoped coordinates.
-- In continuous mode, the browser scrolls through chapter boundaries.
+- Continuous mode adds space below the chapter equal to half the viewport width.
+- At either boundary, continued outward touch fills a centered circular progress indicator. A full indicator requests the next or previous readable item without waiting for release.
+- `reader.chapterBoundaryDurationMs` sets the required outward drag time. Pauses do not advance the indicator.
 - The toolbar's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.
 - Chapter labels come from the TOC; a document without a TOC entry is labelled from its file name. `src/reader/chapters.ts` builds both lists.
 - Changing between continuous and paginated reading preserves the captured midpoint, including an image identity and fractional image position. The settings drawer remains open.
 - Changing the page theme wipes the reader content top-to-bottom (`themeWipeMs` in the configuration). Reduce Motion and older WebViews fall back to a short color fade, and the first paint applies without animation.
 - Chapter images are embedded as data URLs so WebView loading does not rely on local-file URL access. Paginated mode caps image height to the usable page and keeps figures together where possible. The default width cap is element-level, so a book's own figure rules (half-page plates, full-width scans) override it.
-- The loading screen shows the book cover and progress while the archive, metadata, text, and layout are prepared. Initial image delivery gets a bounded wait before the reader appears; images are not embedded in the initial HTML.
+- The loading screen shows the book cover and progress while the archive, metadata, text, and layout are prepared. Images are not embedded in the initial HTML. Continuous placement waits for the current chapter's images to settle.
 - Only text entries are unzipped up front (about 235 KB for the sample book). Illustrations are inflated one entry at a time, on first visit to a chapter, and cached for the session — the archive is no longer held expanded in memory.
 - `loadingCoverWidth`, `loadingCoverAspect`, `loadingBarWidth`, `loadingBarHeight`, and `loadingMinMs` under `readerControls` control the loading screen. `loadingMinMs` keeps the cover on screen briefly when loading is fast.
 - Books without a cover show a placeholder block until generated covers land. SVG covers have their own `<style>` rules folded into presentation attributes first, because the SVG renderer ignores stylesheets — without that step, style-driven artwork (such as a cover's title) renders in the default black.
@@ -58,8 +60,8 @@
   - Continuous coordinates use `showScroll(top, navigationRevision, navigationRevision, alignment)`.
   - Continuous text and images use `resolveOffset` or `resolveImage`, then apply the matching returned coordinate with `showScroll`.
   - `pageApplied` or `scrollApplied` carries the midpoint and visible end and consumes the target. `scrollApplied.commandRevision` must equal `navigationRevision`.
-  - Continuous placement also reports the actual scroll fraction after clamping, so the toolbar can show progress before the first user scroll.
+  - Continuous placement also reports the actual chapter scroll fraction after clamping. The toolbar uses the book-wide text percentage instead.
   - Without a viewport sample, continuous placement retains the last observed position and a conservative spoiler boundary. Paginated placement currently uses a target-specific fallback.
 - The browser owns swipe, drag, reversal, and settlement. Native records current and prior pages without issuing a return placement command.
 - `geometryChanged` starts another capture-and-layout transaction. It never creates a second pending target.
-- Saved midpoint location and visible endpoint remain separate. The visible text endpoint supplies saved book percentage and spoiler limits, not reflow placement. The continuous toolbar reports the current scroll fraction.
+- Saved midpoint location and visible endpoint remain separate. The visible text endpoint supplies the book percentage and spoiler limit, not reflow placement. The continuous toolbar shows the book percentage.

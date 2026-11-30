@@ -1,6 +1,7 @@
 import config from '@/theme/config.json';
 import type { ReadingFlow } from './preferences';
 import { browserRuntime, readerRuntimeOptions, type BrowserModule } from './reading-runtime';
+import { initialChapterWindow } from './initial-window';
 
 // Metro compiles browser-only TypeScript to a dependency graph of source strings.
 const { browserModule } = require('./web-runtime/runtime') as { browserModule: BrowserModule };
@@ -14,8 +15,10 @@ export function buildReaderDocument(
   hyphenate?: boolean,
   documentId = '',
   initialFont?: { stack: string; faces: string },
+  initialChapter?: number,
 ): string {
   const lang = language && /^[a-zA-Z0-9-]+$/.test(language) ? language : 'und';
+  const initialBody = initialChapterWindow(body, initialChapter, flow.readingMode);
   return `<!DOCTYPE html>
 <html lang="${lang}" data-pending data-hyphenate="${hyphenate !== false}" data-reading-mode="${flow.readingMode}" data-page-transition="${flow.pageTransition}">
 <head>
@@ -79,8 +82,14 @@ html[data-page-transition="fade"]::view-transition-new(reader-page) {
     </filter>
   </defs>
 </svg>
-<div id="reader-scroll"><div id="reader-content">${body}</div></div>
-<script>${readingRuntime(readerRuntimeOptions(flow.pageDirection, documentId))}</script>
+<div id="reader-scroll"><div id="reader-content">${initialBody}</div></div>
+<div id="reader-boundary-progress" hidden aria-hidden="true">
+  <svg viewBox="0 0 64 64" width="64" height="64">
+    <circle class="boundary-track" cx="32" cy="32" r="30"/>
+    <circle class="boundary-arc" cx="32" cy="32" r="30" pathLength="1"/>
+  </svg>
+</div>
+<script>${readingRuntime(readerRuntimeOptions(flow.pageDirection, documentId, initialChapter))}</script>
 </body>
 </html>`;
 }

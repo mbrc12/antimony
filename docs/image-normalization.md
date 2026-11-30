@@ -1,16 +1,17 @@
 # Image pipeline
 
-- The reader reserves image space in the book HTML without embedding image bytes.
-- The reading WebView reports visible pending images immediately after placement and when visibility changes. The delivery queue prioritizes them, then prefetches the current or pending chapter and its neighbors in bounded batches.
-- A spinner occupies each reserved image box until the image loads, fails, or is unavailable. A batch acknowledgment alone does not indicate that the image has loaded.
-- At startup, the loading screen gives the initial chapter's images a bounded time to decode.
-- For SVG illustrations, the reader uses cached PNGs when available and converts uncached SVGs before opening the book. Books without uncached SVGs do not wait for the conversion WebView.
+- Book HTML keeps image paths and any available dimension hints without embedding image bytes.
+- The delivery queue sends all images in the current or target chapter, then prefetches readable neighbors in bounded batches. It does not scan image visibility.
+- Large batches cross the WebView bridge in small script chunks. A host-side deadline marks an unacknowledged batch unavailable instead of leaving the reader waiting indefinitely.
+- A spinner occupies each pending image box until the image loads, fails, or is unavailable. A batch acknowledgment alone does not indicate that the image has loaded.
+- Continuous placement waits for the target chapter's images to settle before measuring its height.
+- For SVG illustrations, the reader uses cached PNGs when available and converts uncached SVGs on demand for the requested chapter. If conversion fails, it delivers the original SVG.
 
 ## What each piece does
 
 - `src/images/plan.ts` (pure TS, Bun-testable): one plan item per manifest image — intrinsic dimensions (`viewBox` for SVG, header bytes for rasters via `dimensions.ts`), and the tintable flag.
 - `src/images/import.ts`: `extractImages()` — byte-for-byte copy, idempotent (`status: 'cached'` skips existing files). SVG stays SVG; JPEG stays JPEG.
-- `src/reader/book-html.ts` reserves image dimensions. `src/reader/image-batch.ts` sends images as data URLs, so the WebView does not need permission to open local image files.
+- `src/reader/book-html.ts` retains available dimension hints without extracting every image. `src/reader/image-batch.ts` sends images as data URLs, so the WebView does not need permission to open local image files.
 - In paginated mode, the reader scales tall illustrations to fit inside a page without stretching them.
 
 ## Tinting

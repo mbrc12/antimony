@@ -3,6 +3,7 @@ import type { SemanticTarget } from './transaction';
 import {
   continuousAnchorTop,
   continuousChapterStart,
+  continuousChapterMeasured,
   pageOfAnchor,
   pageOfChapterStart,
   pageOfImageLocation,
@@ -15,7 +16,7 @@ export type ReadingMode = 'paginated' | 'continuous';
 
 /** Commands for the browser bridge; location commands retain semantic identity. */
 export type BrowserTargetCommand =
-  | { type: 'scroll'; top: number; alignment: 'center' }
+  | { type: 'scroll'; top: number; alignment: 'top' | 'center' }
   | { type: 'location'; location: LogicalLocation }
   | { type: 'page'; page: number };
 
@@ -44,7 +45,16 @@ function resolvePage(target: SemanticTarget, snapshot: LayoutSnapshot): { page: 
   if (target.kind === 'page') {
     return { page: clampPage(target.page, snapshot.pages.length), matched: snapshot.pages.length > 0 };
   }
-  if (target.kind === 'chapter-start') {
+  if (target.kind === 'chapter-end') {
+    const page = snapshot.pages.reduce(
+      (last, entry) => entry.owner?.chapterIndex === target.chapterIndex ? entry.page : last,
+      0,
+    );
+    return page === 0
+      ? { page: 1, matched: false }
+      : { page: clampPage(page, snapshot.pages.length), matched: true };
+  }
+  if (target.kind === 'chapter-start' || target.kind === 'chapter-boundary-start') {
     const page = pageOfChapterStart(snapshot, target.chapterIndex);
     return page === null
       ? { page: 1, matched: false }
@@ -77,11 +87,17 @@ function resolveContinuous(
 ): { command: BrowserTargetCommand; matched: boolean } {
   if (target.kind === 'page') return { command: { type: 'page', page: Math.max(1, Math.floor(target.page)) }, matched: true };
   if (target.kind === 'location') return { command: { type: 'location', location: target.location }, matched: true };
-  if (target.kind === 'chapter-start') {
+  if (target.kind === 'chapter-start' || target.kind === 'chapter-boundary-start') {
     const top = continuousChapterStart(snapshot, target.chapterIndex);
     return top === null
       ? { command: chapterFallback(target.chapterIndex), matched: false }
-      : { command: { type: 'scroll', top, alignment: 'center' }, matched: true };
+      : { command: { type: 'scroll', top, alignment: target.kind === 'chapter-start' ? 'center' : 'top' }, matched: true };
+  }
+  if (target.kind === 'chapter-end') {
+    const limit = snapshot.continuousScrollLimit;
+    return continuousChapterMeasured(snapshot, target.chapterIndex) && limit !== null
+      ? { command: { type: 'scroll', top: limit, alignment: 'top' }, matched: true }
+      : { command: chapterFallback(target.chapterIndex), matched: false };
   }
   const top = continuousAnchorTop(snapshot, target.chapterIndex, target.name);
   if (top !== null) return { command: { type: 'scroll', top, alignment: 'center' }, matched: true };

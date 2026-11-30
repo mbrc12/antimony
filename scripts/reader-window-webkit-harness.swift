@@ -2,13 +2,25 @@ import AppKit
 import Foundation
 import WebKit
 
+final class Reporter: NSObject, WKScriptMessageHandler {
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard let report = message.body as? String else { fputs("No WebKit report\n", stderr); exit(2) }
+    print(report)
+    exit(0)
+  }
+}
+
 final class Runner: NSObject, WKNavigationDelegate {
   let view: WKWebView
   let window: NSWindow
+  let reporter: Reporter
 
   init(height: CGFloat) {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
+    let receiver = Reporter()
+    configuration.userContentController.add(receiver, name: "done")
+    reporter = receiver
     view = WKWebView(frame: CGRect(x: 0, y: 0, width: 377, height: height), configuration: configuration)
     window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 377, height: height),
       styleMask: .borderless, backing: .buffered, defer: false)
@@ -30,8 +42,8 @@ final class Runner: NSObject, WKNavigationDelegate {
         vars:{}, font:{faces:'',stack:'serif'}, windowChapter:chapter,
       });
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-      const touch = (type, x) => {
-        const point = {identifier:1,clientX:x,clientY:150};
+      const touch = (type, x, y = 150) => {
+        const point = {identifier:1,clientX:x,clientY:y};
         const event = new Event(type, {bubbles:true,cancelable:true});
         Object.defineProperties(event, {
           touches:{value:type === 'touchend' ? [] : [point]},
@@ -89,23 +101,42 @@ final class Runner: NSObject, WKNavigationDelegate {
         prepare('paginated', 3, 3);
         await wait(300);
         const remote = {visible:visible()};
-        prepare('continuous', 4);
+        prepare('continuous', 4, 2);
         await wait(300);
-        window.report = {initial, forward, backward, toc, remote, continuous:{visible:visible()}};
-      })().catch(error => { window.report = {error:String(error)}; });
+        const scroller = document.scrollingElement;
+        reader.showScroll(scroller.scrollHeight - scroller.clientHeight, 0);
+        const gap = parseFloat(getComputedStyle(document.body).paddingBottom);
+        const boundaryAt = messages.length;
+        let touchClock = performance.now();
+        Object.defineProperty(performance, 'now', { configurable:true, value:() => touchClock });
+        touch('touchstart', 100, 250);
+        for (let step = 1; step <= 20; step++) {
+          touchClock += 50;
+          touch('touchmove', 100, 250 - step * 2);
+        }
+        const indicator = document.querySelector('#reader-boundary-progress');
+        const indicatorRect = indicator.getBoundingClientRect();
+        const progress = {
+          hidden:indicator.hidden, dashOffset:indicator.querySelector('.boundary-arc').style.strokeDashoffset,
+          rect:{left:indicatorRect.left, top:indicatorRect.top, width:indicatorRect.width, height:indicatorRect.height},
+          viewport:{width:innerWidth, height:innerHeight},
+        };
+        for (let step = 21; step <= 45; step++) {
+          touchClock += 50;
+          touch('touchmove', 100, 250 - step * 2);
+          if (messages.slice(boundaryAt).some(message => message.type === 'chapterBoundary')) break;
+        }
+        delete performance.now;
+        const boundary = messages.slice(boundaryAt).find(message => message.type === 'chapterBoundary');
+        const completedBeforeRelease = Boolean(boundary);
+        touch('touchend', 100, 160);
+        window.webkit.messageHandlers.done.postMessage(JSON.stringify({initial, forward, backward, toc, remote, continuous:{visible:visible(), boundary, completedBeforeRelease, progress, gap}}));
+      })().catch(error => { window.webkit.messageHandlers.done.postMessage(JSON.stringify({error:String(error)})); });
       return true;
     })()
     """#
     webView.evaluateJavaScript(script) { _, error in
       if let error { fputs("WKWebView fixture failed: \(error)\n", stderr); exit(2) }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-        webView.evaluateJavaScript("JSON.stringify(window.report)") { result, reportError in
-          if let reportError { fputs("WKWebView report failed: \(reportError)\n", stderr); exit(2) }
-          guard let report = result as? String else { fputs("No WebKit report\n", stderr); exit(2) }
-          print(report)
-          exit(0)
-        }
-      }
     }
   }
 }
