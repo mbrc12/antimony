@@ -41,15 +41,31 @@ test('charges next direction at bottom', () => {
   assert.equal(c.takeCompleted(), 'next');
 });
 
-test('reversal resets charge', () => {
+test('reversal cancels the entire touch', () => {
   const c = controller(200);
   c.begin(input(0, 0)); c.update(input(1, 100));
   assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.5 });
   c.update(input(-1, 150));
   assert.equal(c.progress(), null);
   c.update(input(0, 200));
+  assert.equal(c.progress(), null, 'continuing the same touch cannot rearm the boundary');
+  c.begin(input(0, 200)); c.update(input(1, 250));
   assert.deepEqual(c.progress(), { direction: 'previous', fraction: 0.25 });
-  assert.equal(c.takeCompleted(), null);
+});
+
+test('a completed gesture still cancels on immediate reversal in either direction', () => {
+  for (const direction of [-1, 1] as const) {
+    const c = controller(200);
+    const edge = direction === 1 ? 0 : 100;
+    c.begin(input(0, 0, edge));
+    c.update(input(direction * 5, 100, edge));
+    c.update(input(direction * 10, 200, edge));
+    assert.equal(c.takeCompleted(), direction === 1 ? 'previous' : 'next');
+    c.update(input(direction * 20, 250, edge));
+    c.update(input(direction * 19, 260, edge));
+    assert.equal(c.progress(), null, 'even a small reversal after further outward movement cancels');
+    assert.equal(c.takeCompleted(), null);
+  }
 });
 
 test('counts same-touch boundary arrival only by the resisted fraction', () => {

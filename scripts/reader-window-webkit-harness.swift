@@ -111,7 +111,18 @@ final class Runner: NSObject, WKNavigationDelegate {
         let touchClock = performance.now();
         Object.defineProperty(performance, 'now', { configurable:true, value:() => touchClock });
         touch('touchstart', 100, 250);
-        for (let step = 1; step <= 17; step++) {
+        for (let step = 1; step <= 41; step++) {
+          touchClock += 10;
+          touch('touchmove', 100, 250 - step * 2);
+        }
+        const chargedBeforeReversal = !document.querySelector('#reader-boundary-progress').hidden;
+        touchClock += 10;
+        touch('touchmove', 100, 169);
+        const hiddenAfterReversal = document.querySelector('#reader-boundary-progress').hidden;
+        touch('touchend', 100, 169);
+        const navigatedAfterReversal = messages.slice(boundaryAt).some(message => message.type === 'chapterBoundary');
+        touch('touchstart', 100, 250);
+        for (let step = 1; step <= 29; step++) {
           touchClock += 5;
           touch('touchmove', 100, 250 - step * 2);
         }
@@ -120,7 +131,7 @@ final class Runner: NSObject, WKNavigationDelegate {
           hidden:indicator.hidden,
           overlayDisplay:getComputedStyle(indicator).display,
         };
-        for (let step = 18; step <= 20; step++) {
+        for (let step = 30; step <= 32; step++) {
           touchClock += 5;
           touch('touchmove', 100, 250 - step * 2);
         }
@@ -132,7 +143,7 @@ final class Runner: NSObject, WKNavigationDelegate {
           backdrop:{left:backdropRect.left, top:backdropRect.top, width:backdropRect.width, height:backdropRect.height},
           viewport:{width:innerWidth, height:innerHeight}, beforeReveal,
         };
-        for (let step = 21; step <= 58; step++) {
+        for (let step = 33; step <= 82; step++) {
           touchClock += 5;
           touch('touchmove', 100, 250 - step * 2);
         }
@@ -141,7 +152,7 @@ final class Runner: NSObject, WKNavigationDelegate {
         };
         const completedBeforeRelease = messages.slice(boundaryAt).some(message => message.type === 'chapterBoundary');
         const continuousVisible = visible();
-        touch('touchend', 100, 166);
+        touch('touchend', 100, 86);
         const boundary = messages.slice(boundaryAt).find(message => message.type === 'chapterBoundary');
         delete performance.now;
         prepare('continuous', 5, 3);
@@ -151,7 +162,7 @@ final class Runner: NSObject, WKNavigationDelegate {
         scroller.scrollTop = placedTop + 20;
         window.dispatchEvent(new Event('scroll'));
         const ordinaryScrollTop = scroller.scrollTop;
-        window.webkit.messageHandlers.done.postMessage(JSON.stringify({initial, forward, backward, toc, remote, continuous:{visible:continuousVisible, boundary, completedBeforeRelease, progress, fullProgress, gap, placedTop, normalOverflow, ordinaryScrollTop}}));
+        window.webkit.messageHandlers.done.postMessage(JSON.stringify({initial, forward, backward, toc, remote, continuous:{visible:continuousVisible, boundary, completedBeforeRelease, progress, fullProgress, gap, placedTop, normalOverflow, ordinaryScrollTop, chargedBeforeReversal, hiddenAfterReversal, navigatedAfterReversal}}));
       })().catch(error => { window.webkit.messageHandlers.done.postMessage(JSON.stringify({error:String(error)})); });
       return true;
     })()

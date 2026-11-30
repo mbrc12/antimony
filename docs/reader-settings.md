@@ -26,6 +26,7 @@
 - Continuous mode adds space below the chapter equal to half the viewport width.
 - At either boundary, continued outward touch fills a centered circular progress indicator. Its 8-pixel ring fits within a 64-pixel square. An 8-pixel backdrop blur covers the reading viewport while the indicator is visible. The ring has a transparent center.
   - After the indicator fills, release to open the next or previous readable item.
+  - Reversing direction cancels the gesture and immediately hides the indicator and blur.
 - `reader.chapterBoundaryDurationMs` sets the required outward drag time. Pauses do not advance the indicator.
   - `reader.chapterBoundaryIndicatorDelayFraction` sets the initial portion of the drag during which the indicator and blur remain hidden. The visible arc fills over the remaining portion.
 - The toolbar's contents button opens a drawer with two tabs. **Contents** lists the book's TOC flattened with nesting and jumps to the tapped document; **Bookmarks** is an empty placeholder for now. Its height and list indent are `contentsDrawerHeight` and `contentsIndent` under `readerControls`.

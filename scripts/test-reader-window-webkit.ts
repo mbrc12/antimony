@@ -97,12 +97,15 @@ try {
     assert.equal(report.toc.rebased, true, 'the instant jump publishes the new page window');
     assert.deepEqual(report.remote.visible, [2, 3], 'remote TOC-style prepare selects a distant chapter and its neighbor');
     assert.deepEqual(report.continuous.visible, [2], 'continuous mode lays out only its selected chapter');
+    assert.equal(report.continuous.chargedBeforeReversal, true, 'the boundary gesture is visible before reversal');
+    assert.equal(report.continuous.hiddenAfterReversal, true, 'reversal immediately hides the ring and blur');
+    assert.equal(report.continuous.navigatedAfterReversal, false, 'release after reversal does not navigate');
     assert.ok(Math.abs(report.continuous.gap - 377 / 2) < 1, 'trailing gap is half the viewport width');
-    assert.equal(report.continuous.progress.beforeReveal.hidden, true, 'first 85ms shows no ring');
-    assert.equal(report.continuous.progress.beforeReveal.overlayDisplay, 'none', 'first 85ms has no visible page blur');
-    assert.equal(report.continuous.progress.hidden, false, 'the overlay appears after the 30% delay');
-    assert.ok(Math.abs(Number(report.continuous.progress.dashOffset) - (1 - (100 - 600 / 7) / 200)) < 0.015,
-      `the arc advances from zero over the remaining 200ms: ${JSON.stringify(report.continuous.progress)}`);
+    assert.equal(report.continuous.progress.beforeReveal.hidden, true, 'first 145ms shows no ring');
+    assert.equal(report.continuous.progress.beforeReveal.overlayDisplay, 'none', 'first 145ms has no visible page blur');
+    assert.equal(report.continuous.progress.hidden, false, 'the overlay appears after the 150ms delay');
+    assert.ok(Math.abs(Number(report.continuous.progress.dashOffset) - (1 - (160 - 150) / 250)) < 0.015,
+      `the arc advances from zero over the remaining 250ms: ${JSON.stringify(report.continuous.progress)}`);
     assert.deepEqual(report.continuous.progress.backdrop, {
       left: 0, top: 0, width: report.continuous.progress.viewport.width, height: report.continuous.progress.viewport.height,
     }, 'the blur covers the viewport');
@@ -114,7 +117,7 @@ try {
       `indicator vertical placement: ${JSON.stringify(report.continuous.progress)}`);
     assert.equal(report.continuous.completedBeforeRelease, false, 'full charge does not post before touch release');
     assert.equal(report.continuous.fullProgress.hidden, false, 'the filled circle remains visible until release');
-    assert.equal(parseFloat(report.continuous.fullProgress.dashOffset), 0, '200ms of outward dragging fills the circle');
+    assert.equal(parseFloat(report.continuous.fullProgress.dashOffset), 0, '250ms of visible progress fills the circle');
     assert.equal(report.continuous.boundary?.direction, 1, 'release requests the next chapter');
     assert.equal(report.continuous.placedTop, 100, 'the host can place the new chapter');
     assert.equal(report.continuous.normalOverflow, 'auto', 'the new chapter uses ordinary native scrolling');

@@ -2018,10 +2018,12 @@ export function installReader(options: ReaderOptions): ReaderApi {
   }
 
   function updateContinuousBoundary(touch: TouchPoint, touchCount: number): void {
+    const wasCharging = continuousBoundary.progress() != null;
     continuousBoundary.update(boundaryInput(touch, touchCount));
     const progress = continuousBoundary.progress();
     if (!progress) {
-      if (boundaryIndicator) boundaryIndicator.hidden = true;
+      if (wasCharging) cancelContinuousTouch();
+      else if (boundaryIndicator) boundaryIndicator.hidden = true;
       return;
     }
     const chapters = queryAll<HTMLElement>(content, '[data-chapter]')

@@ -60,10 +60,19 @@ export class ContinuousBoundaryController {
     const touch = this.active;
     if (!touch) return;
     if (!this.valid(input) || input.timeMs < touch.timeMs) { this.active = null; return; }
-    if (touch.completed || touch.completionTaken) return;
-
     const dx = input.x - touch.x;
     const dy = input.y - touch.y;
+    if ((touch.direction === 'previous' && dy < 0) || (touch.direction === 'next' && dy > 0)) {
+      this.active = null;
+      return;
+    }
+    if (touch.completed || touch.completionTaken) {
+      touch.x = input.x;
+      touch.y = input.y;
+      touch.scrollTop = input.scrollTop;
+      touch.timeMs = input.timeMs;
+      return;
+    }
     if (dx === 0 && dy === 0) {
       touch.timeMs = input.timeMs;
       touch.scrollTop = input.scrollTop;
